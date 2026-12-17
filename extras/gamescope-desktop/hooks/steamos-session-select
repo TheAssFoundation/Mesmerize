@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Only on the nested Gamescope PATH. Never call a display manager here.
+case "$1" in
+    plasma|desktop|"")
+        if [ -n "$GAMESCOPE_DESKTOP_STATE" ]; then
+            export XDG_STATE_HOME="$GAMESCOPE_DESKTOP_STATE"
+        fi
+        export GAMESCOPE_DESKTOP_EXIT_HOOK=1
+        exec /usr/bin/python3 -B -E -s "$(dirname "$0")/../launcher.py" --exit ;;
+    *) printf '%s\n' 'This shortcut only returns to the running desktop.' >&2; exit 2 ;;
+esac

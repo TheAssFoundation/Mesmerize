@@ -1,354 +1,51 @@
-# COSMIC Desktop
+# Rustoleum
 
-[COSMIC](https://system76.com/cosmic) is a desktop environment offering performance, efficiency, and personalization to empower a wide variety of use cases.
+An independent Linux desktop project based on [System76 COSMIC Epoch 1.12.0](https://github.com/pop-os/cosmic-epoch/tree/8653f82a0094894ef69c685923e5f78371b70f8c). This starting point includes the original upstream Git tag, a new local `main` branch and a [fullscreen Steam launcher](extras/gamescope-desktop/README.md) for testing from an existing KDE or COSMIC desktop.
 
-## Components of COSMIC Desktop
-* [cosmic-applets](https://github.com/pop-os/cosmic-applets)
-* [cosmic-applibrary](https://github.com/pop-os/cosmic-applibrary)
-* [cosmic-bg](https://github.com/pop-os/cosmic-bg)
-* [cosmic-comp](https://github.com/pop-os/cosmic-comp)
-* [cosmic-edit](https://github.com/pop-os/cosmic-edit)
-* [cosmic-files](https://github.com/pop-os/cosmic-files)
-* [cosmic-greeter](https://github.com/pop-os/cosmic-greeter)
-* [cosmic-icons](https://github.com/pop-os/cosmic-icons)
-* [cosmic-idle](https://github.com/pop-os/cosmic-idle)
-* [cosmic-initial-setup](https://github.com/pop-os/cosmic-initial-setup)
-* [cosmic-launcher](https://github.com/pop-os/cosmic-launcher)
-* [cosmic-monitor](https://github.com/pop-os/cosmic-monitor)
-* [cosmic-notifications](https://github.com/pop-os/cosmic-notifications)
-* [cosmic-osd](https://github.com/pop-os/cosmic-osd)
-* [cosmic-osk](https://github.com/pop-os/cosmic-osk)
-* [cosmic-panel](https://github.com/pop-os/cosmic-panel)
-* [cosmic-player](https://github.com/pop-os/cosmic-player)
-* [cosmic-randr](https://github.com/pop-os/cosmic-randr)
-* [cosmic-screenshot](https://github.com/pop-os/cosmic-screenshot)
-* [cosmic-session](https://github.com/pop-os/cosmic-session)
-* [cosmic-settings](https://github.com/pop-os/cosmic-settings)
-* [cosmic-settings-daemon](https://github.com/pop-os/cosmic-settings-daemon)
-* [cosmic-sound-theme](https://github.com/pop-os/cosmic-sound-theme)
-* [cosmic-store](https://github.com/pop-os/cosmic-store)
-* [cosmic-term](https://github.com/pop-os/cosmic-term)
-* [cosmic-theme-editor](https://github.com/pop-os/cosmic-theme-editor)
-* [cosmic-viewer](https://github.com/pop-os/cosmic-viewer)
-* [cosmic-workspaces-epoch](https://github.com/pop-os/cosmic-workspaces-epoch)
-* [xdg-desktop-portal-cosmic](https://github.com/pop-os/xdg-desktop-portal-cosmic)
-* [pop-launcher](https://github.com/pop-os/launcher)
+The shell redesign, native HDR path and a distinct Rustoleum login session are still to be built. The launcher works independently of the Rustoleum build. Installing it creates no login sessions.
 
-### COSMIC libraries/crates
+## Sources
 
-* [cosmic-protocols](https://github.com/pop-os/cosmic-protocols)
-* [cosmic-text](https://github.com/pop-os/cosmic-text)
-* [cosmic-theme](https://github.com/pop-os/cosmic-theme)
-* [cosmic-time](https://github.com/pop-os/cosmic-time)
+The offline snapshot includes the top-level tree, a shallow history boundary and [30 pinned component references](docs/epoch-1.12.0-pins.txt). The setup program normally completes the parent history and initializes components. For an offline check or a retry from this directory, use the following commands.
 
-### COSMIC toolkit for apps and applets
-
-* [libcosmic](https://github.com/pop-os/libcosmic)
-
-## Installing on Pop!\_OS
-
-### Pop!\_OS 24.04
-
-COSMIC DE's first release (Epoch 1) is included in Pop!\_OS 24.04. There are two ways to get the 24.04 release:
-
-- Install it from the [latest release ISO](https://system76.com/cosmic/).
-- Upgrade an existing Pop!\_OS 22.04 installation using the following command: `pop-upgrade release upgrade -f`
-    - If you experience problems during the upgrade, please open an issue in the [pop-upgrade GitHub repository](https://github.com/pop-os/upgrade) or join the [Pop!\_OS Mattermost chat server](https://chat.pop-os.org) for assistance.
-
-COSMIC users, including Pop!_OS users, are welcome to join the [Pop!\_OS Mattermost chat server](https://chat.pop-os.org) to receive news about development. Join the [COSMIC Epoch channel](https://chat.pop-os.org/pop-os/channels/cosmic-epoch) for COSMIC user discussion, or the [Development channel](https://chat.pop-os.org/pop-os/channels/development) for developer-oriented discussion.
-
-### Pop!\_OS 22.04
-
-Due to dependency requirements, **COSMIC Epoch is no longer receiving updates on Pop!\_OS 22.04 LTS.** It's no longer recommended to test COSMIC Epoch on Pop!\_OS 22.04 because the latest bug fixes and features are only available on newer distributions such as Pop!\_OS 24.04.
-
-Individual COSMIC applications work in the default GNOME session of Pop!\_OS 22.04. You can install individual COSMIC applications using the following command:
-
-```
-sudo apt install cosmic-edit cosmic-files cosmic-player cosmic-store cosmic-term
+```bash
+bash scripts/prepare-rustoleum.sh --check
+bash scripts/prepare-rustoleum.sh
 ```
 
-#### Old Release on 22.04
+The second command downloads component repositories and their dependencies declared as submodules. Budget storage for the wallpaper, icon and other repositories. It does not run a build, pull moving component tips, install the desktop, replace a display manager or push. Use `--history-only` to complete parent history without component downloads. The initial setup guard stops on local component edits and pin changes. After development begins, manage pins and local branches with Git directly.
 
-An **older release** of the COSMIC Epoch desktop environment alpha is still available on Pop!\_OS 22.04 LTS. If you encounter bugs while testing COSMIC Epoch on Pop!\_OS 22.04, please check if they exist in Pop!\_OS 24.04 before reporting them. You can install the older release on 22.04 with these instructions:
+See the [upstream build notes](README.upstream.md) and [trademark policy](TRADEMARK.md). Original licenses, copyrights and attribution remain with each component. Review each component's license before redistribution. Original automation and issue templates are archived under `docs/upstream-github/` so an initial push does not activate upstream workflows.
 
-##### Enable Wayland
+## Local development
 
-`sudo nano /etc/gdm3/custom.conf`
+Start private branches in components before edits. A top-level commit records submodule commit IDs only. Keep their patches in this repository until you provide your own component origins or vendor the changed components with license notices.
 
-Change `WaylandEnable` to `true`:
-```
-WaylandEnable=true
-```
-
-Reboot for this change to take effect.
-
-##### Update udev rules for NVIDIA users
-
-```shell
-sudo nano /usr/lib/udev/rules.d/61-gdm.rules
+```bash
+git -C cosmic-comp switch -c rustoleum/display
+# After editing and committing inside cosmic-comp
+mkdir -p patches
+base=$(git rev-parse HEAD:cosmic-comp)
+git -C cosmic-comp format-patch --stdout "$base"..HEAD > patches/cosmic-comp.mbox
+git add patches/cosmic-comp.mbox
 ```
 
-Look for `LABEL="gdm_prefer_xorg"` and `LABEL="gdm_disable_wayland"`. Add `#` to the `RUN` statements so they look like this:
+Review the patch before committing. Keep the public base pointer until every referenced commit is fetchable. To reproduce those local commits on a clean branch at that base, use `git -C cosmic-comp am ../patches/cosmic-comp.mbox`. No empty patch series should be committed.
 
-```
-LABEL="gdm_prefer_xorg"
-#RUN+="/usr/libexec/gdm-runtime-config set daemon PreferredDisplayServer xorg"
-GOTO="gdm_end"
+## Publish later
 
-LABEL="gdm_disable_wayland"
-#RUN+="/usr/libexec/gdm-runtime-config set daemon WaylandEnable false"
-GOTO="gdm_end"
+With a full parent history, review `git status`, the committed files and component pointers. Sign into GitHub CLI under an account with permission to create the repository. When ready, run once from this checkout.
+
+```bash
+gh repo create TheAssFoundation/Rustoleum --private --source=. --remote=origin --push
 ```
 
-Restart gdm
+This creates an independent GitHub repository with the original Git ancestry. Use `--public` only if ready to release. No origin was configured by the local setup. The upstream push URL is disabled.
 
-```shell
-sudo systemctl restart gdm
-```
+## Desktop milestones
 
-##### Install COSMIC
-
-`sudo apt install cosmic-session`
-
-After logging out, click on your user and there will be a sprocket at the bottom right. Change the setting to COSMIC. Proceed to log in.
-
-## Installing on Arch Linux
-Install via [cosmic-session](https://archlinux.org/packages/extra/x86_64/cosmic-session/) or the [cosmic](https://archlinux.org/groups/x86_64/cosmic/) group, e.g.:
-`pacman -S cosmic-session` or `pacman -S cosmic`
-
-Then log out, click on your user, and a sprocket at the bottom right shows an additional entry alongside your desktop environments. Change to COSMIC and proceed with log in.
-For a more detailed discussion, consider the [relevant section in the Arch wiki](https://wiki.archlinux.org/title/COSMIC).
-
-## Installing on Fedora Linux
-
-COSMIC can be installed from the built-in repositories on Fedora 41+:
-
-```
-sudo dnf install @cosmic-desktop-environment
-```
-
-Alternatively, for more up-to-date COSMIC packages (but less quality control), you can use the nightly COPR builds:
-
-```
-sudo dnf copr enable ryanabx/cosmic-epoch && sudo dnf install cosmic-desktop
-```
-
-After installing, log out, click on your user, and use the sprocket in the bottom right to select the COSMIC desktop environment before logging in.
-For more information, check the [Fedora Wiki COSMIC SIG page](https://fedoraproject.org/wiki/SIGs/COSMIC) or the [COPR page](https://copr.fedorainfracloud.org/coprs/ryanabx/cosmic-epoch/).
-
-## Installing on NixOS
-The COSMIC module on NixOS can be enabled by adding the following lines to
-your NixOS configuration file (`configuration.nix` or in your Flake):
-```nix
-{
-  # Enable the COSMIC login manager
-  services.displayManager.cosmic-greeter.enable = true;
-
-  # Enable the COSMIC desktop environment
-  services.desktopManager.cosmic.enable = true;
-}
-```
-
-While some packages like `cosmic-session` might be present in prior versions,
-the modules that add full support for COSMIC were added in **NixOS 25.05**.
-
-You can find more details on the [NixOS Wiki](https://wiki.nixos.org/wiki/COSMIC).
-
-
-## Installing on openSUSE tumbleweed
-Cosmic can be installed by adding X11:COSMIC:Factory repo with opi.
-```
-opi patterns-cosmic
-```
-Select X11:COSMIC:Factory, after installing keep the repo.
-
-Then log out, click on your user, and a sprocket at the bottom right shows an additional entry alongside your desktop environments. Change to COSMIC and proceed with log in.
-For further information, you may check the [OBS page](https://build.opensuse.org/project/show/X11:COSMIC:Factory).
-
-## Installing on Gentoo Linux
-COSMIC can be installed on Gentoo via a custom overlay. Add the overlay using your preferred overlay manager (such as eselect), and then install the desktop environment:
-
-`eselect repository add	cosmic-overlay git https://github.com/fsvm88/cosmic-overlay.git`
-
-Next, synchronize the repository with
-`emaint sync -r cosmic-overlay`
-
-and install the COSMIC desktop environment and its associated themes:
-
-`emerge cosmic-meta pop-theme-meta -av`
-
-Please note that the ebuilds have testing keywords and need to unmasked on stable systems for successful installation.
-
-Then log out, and switch the desktop environment to COSMIC, the procedure depends on your login manager.
-For further information, you may check the [Gentoo Wiki](https://wiki.gentoo.org/wiki/COSMIC) or [Overlay Repository](https://github.com/fsvm88/cosmic-overlay).
-
-## Setup on distributions without packaging of COSMIC components
-
-The COSMIC desktop environment requires a few dependencies. The rustc and just packages of your distro may be too old, so we recommend installing rustc and cargo with rustup, and installing just with cargo.
-(This list does not try to be exhaustive, but rather tries to provide a decent starting point. For detailed instructions, check out the individual projects):
-
-- [just](https://github.com/casey/just)
-- rustc
-- cargo
-- c compiler (cc)
-- make
-- git
-- libwayland
-- mesa (or third-party libEGL/libGL implementations, though interfacing with mesa's libglvnd is generally recommended).
-- libseat
-- libxkbcommon
-- libinput
-- udev
-- dbus
-- libdisplay-info-dev
-- libgstreamer1.0-dev
-- libgstreamer-plugins-base1.0-dev
-
-optionally (though the build-system might currently require these libraries):
-- libsystem
-- libpulse
-- libexpat1
-- libfontconfig
-- libfreetype
-- lld
-- libgbm-dev
-- libclang-dev
-- libpipewire-0.3-dev
-
-Note: `libfontconfig`, `libfreetype`, and `lld` are packages specific to Linux distributions. You may need to find the equivalent version for your distribution if you are not using Pop!_OS.
-
-The required ones can be installed with:
-```
-sudo apt install -y \
-  build-essential \
-  dbus \
-  git \
-  git-lfs \
-  libdbus-1-dev \
-  libdisplay-info-dev \
-  libflatpak-dev \
-  libglvnd-dev \
-  libgstreamer-plugins-base1.0-dev \
-  libgstreamer1.0-dev \
-  libinput-dev \
-  libpam0g-dev \
-  libpixman-1-dev \
-  libseat-dev \
-  libssl-dev \
-  libwayland-dev \
-  libxkbcommon-dev \
-  libdav1d-dev \
-  nasm \
-  rustup \
-  udev
-
-rustup toolchain install stable
-cargo install just
-```
-
-and the optional ones with:
-```
-sudo apt install -y \
-  libclang-dev \
-  libexpat1-dev \
-  libfontconfig-dev \
-  libfreetype-dev \
-  libgbm-dev \
-  libpipewire-0.3-dev \
-  libpulse-dev \
-  libsystemd-dev \
-  lld \
-  mold
-```
-
-They can be installed all at once with:
-```
-sudo apt install -y \
-  build-essential \
-  dbus \
-  git \
-  git-lfs \
-  libclang-dev \
-  libdbus-1-dev \
-  libdisplay-info-dev \
-  libexpat1-dev \
-  libflatpak-dev \
-  libfontconfig-dev \
-  libfreetype-dev \
-  libgbm-dev \
-  libglvnd-dev \
-  libgstreamer-plugins-base1.0-dev \
-  libgstreamer1.0-dev \
-  libinput-dev \
-  libpam0g-dev \
-  libpipewire-0.3-dev \
-  libpixman-1-dev \
-  libpulse-dev \
-  libseat-dev \
-  libssl-dev \
-  libsystemd-dev \
-  libwayland-dev \
-  libxkbcommon-dev \
-  libdav1d-dev \
-  lld \
-  mold \
-  nasm \
-  rustup \
-  udev
-
-rustup toolchain install stable
-cargo install just
-```
-
-### Testing
-
-The easiest way to test COSMIC DE currently is by building a systemd system extension (see `man systemd-sysext`).
-
-```
-git clone --recurse-submodules https://github.com/pop-os/cosmic-epoch
-cd cosmic-epoch
-just sysext
-```
-
-This will create a system-extension called `cosmic-sysext`, which you can move (without renaming!) into e.g. `/var/lib/extensions`.
-After starting systemd-sysext.service (`sudo systemctl enable --now systemd-sysext`) and refreshing (`sudo systemd-sysext refresh`) or rebooting,
-COSMIC will be an available option in your favorite display manager.
-
-If you have SELinux enabled (e.g. on Fedora), the installed extension won't have the correct labels applied.
-To test COSMIC, you can temporarily disable it and restart `gdm` (note that this will close your running programs).
-
-```shell
-sudo setenforce 0
-sudo systemctl restart gdm
-```
-
-**Note**: An extension created this way will be linked against specific libraries on your system and will not work on other distributions.
-It also requires the previously mentioned libraries/dependencies at runtime to be installed in your system (the system extension does not carry these libraries).
-
-**Read-Only Filesystem**: If you're not on an immutable distro you may notice that `/usr/` and `/opt/` are read-only.
-this is caused by `systemd-sysext` being enabled, when you are done testing you can disable `systemd-sysext` (`sudo systemctl disable --now systemd-sysext`)
-
-It is thus not a proper method for long term deployment.
-
-### Packaging
-
-COSMIC DE is packaged for Pop!_OS. For reference, look at the `debian` folders in the projects repositories.
-These and the `justfile` inside this repository may be used as references on how to package COSMIC DE, though no backwards-compatibility guarantees are provided at this stage.
-
-### Versioning
-
-COSMIC DE is a work in progress with many moving pieces.
-We do our best to keep the referenced submodule commits in this repository building and working together; as a consequence, they might not contain the latest updates and features from these repositories (yet).
-
-The commits corresponding with the current release are tagged `epoch-X.Y.Z`, where `X` is the major release and the last two numbers denote incremental minor releases. (During development of new major versions, an additional `-alpha.Y.Z` or `-beta.Y.Z` may be appended.)
-
-COSMIC Epoch version numbers are mainly for the benefit of non-Pop!_OS distributions; Pop!_OS uses its own build system, and typically receives updates to individual submodules before they're tagged as part of a COSMIC Epoch release.
-
-## Translating
-
-To submit translations for COSMIC in your language, please use Weblate: https://hosted.weblate.org/projects/pop-os/ 
-
-## Contact
-- [Mattermost](https://chat.pop-os.org/)
-- [Twitter](https://twitter.com/pop_os_official)
-- [Instagram](https://www.instagram.com/pop_os_official/)
+1. **Baseline** · Run the [comparison checklist](extras/gamescope-desktop/README.md) with the current kernel and existing desktop first. Do not combine a new kernel, compositor and GPU stack in one comparison.
+2. **Shell** · Begin with the panel, launchers, workspace view, settings and keyboard navigation. Give the new session a unique name, icon, configuration directory and startup entry. Stage files in a package root. Keep KDE, stock COSMIC and the login manager available. Register a Rustoleum entry only after its real startup command and components pass an isolated session test.
+3. **VRR** · Preserve [upstream adaptive sync policy](https://github.com/pop-os/cosmic-comp/blob/0681eaf68324d2afd8cac175d1e10a22b7d34cdf/src/backend/kms/mod.rs#L1213-L1248) and the [KMS presentation path](https://github.com/pop-os/cosmic-comp/blob/0681eaf68324d2afd8cac175d1e10a22b7d34cdf/src/backend/kms/surface/mod.rs#L407-L418). Test fixed and changing frame times at 4K120 in direct and composited presentation, then with another monitor and after suspend.
+4. **HDR** · Audit Wayland color management and metadata, Vulkan surface formats and color spaces, linear blending of SDR and HDR content, output transfer function, SDR reference white, display metadata and fallback on unsupported sinks. A [10-bit buffer](https://github.com/pop-os/cosmic-comp/blob/0681eaf68324d2afd8cac175d1e10a22b7d34cdf/src/backend/kms/device.rs#L782-L783) alone cannot establish HDR output. Include captures, overlay planes, monitor hotplug, mixed outputs and a failed modeset rollback. Keep experimental controls opt-in until measured.
+5. **Qualification** · Compare the same client, game, scene, driver, display mode, controller and kernel on each desktop. Only after that repeat on a separately qualified kernel. Save per-run evidence and retain a known-good login route.
