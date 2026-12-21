@@ -1,0 +1,60 @@
+# Mesmerize: cosmic-settings-daemon with one change so GTK follows COSMIC: a COSMIC theme sets the GTK theme
+# of the same name ("Mineral Glass Dark" -> Mineral-Glass-Dark), and a -Dark/-Light pair follows the mode (0001-gtk-theme-follow.patch).
+#
+# Derived from Arch Linux's cosmic-settings-daemon PKGBUILD (Maxime Gauduin, Peter Jung, Mark Wagie;
+# https://gitlab.archlinux.org/archlinux/packaging/packages/cosmic-settings-daemon). cosmic-settings-daemon is
+# by System76 (GPL-3.0-only). Built with cargo directly instead of just/mold, and without Arch's thin-LTO patch:
+# with lld (CachyOS) thin LTO drops libspa's C shim symbols (undefined spa_pod_*_libspa_rs at link).
+# The install steps mirror the upstream justfile.
+pkgname=mesmerize-cosmic-settings-daemon
+pkgver=1.12.0.mz2
+pkgrel=1
+epoch=1
+pkgdesc='Cosmic settings daemon (Mesmerize: GTK -Dark/-Light theme pairs follow the COSMIC mode)'
+arch=(x86_64)
+url=https://github.com/pop-os/cosmic-settings-daemon
+license=(GPL-3.0-only)
+groups=(cosmic)
+depends=(acpid adw-gtk-theme alsa-utils breeze-icons libgcc geoclue glibc libinput libpulse libpipewire
+         playerctl cosmic-sound-theme qt6ct systemd-libs wireplumber xdg-utils)
+makedepends=(clang cargo git libxkbcommon)
+optdepends=('pulseaudio-alsa: Media keys support' 'qt5ct: Theming support for Qt5 apps')
+provides=("cosmic-settings-daemon=1:1.12.0")
+conflicts=(cosmic-settings-daemon)
+_tag=epoch-1.12.0
+_commit=03ea96f3fa0e118491b9186a9a2df94cb6cadbee
+options=(!lto)
+source=("git+https://github.com/pop-os/cosmic-settings-daemon.git#tag=${_tag}"
+        0001-gtk-theme-follow.patch)
+b2sums=('2ac533c9930c677058a227ba4ab2113e1f29fd0042d5cf089f61f0d905001f736275976d19422fb6588ca761f6b13bc709871d7c8ea19de8f4fa714a6b22ad72'
+        'daa1901c3f94d453e5a2182c72865ae185b5ea90dfead560fbd0f89a890fc41d611d85b497dc0e77443add18b1191d3be4cc2e7eecc234e9427cb39560bcb8cb')
+
+prepare() {
+  cd cosmic-settings-daemon
+  [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
+  git apply --check ../0001-gtk-theme-follow.patch
+  git apply ../0001-gtk-theme-follow.patch
+  cargo fetch --locked
+  sed 's/sudo/wheel/g' -i data/polkit-1/rules.d/cosmic-settings-daemon.rules
+}
+
+build() {
+  cd cosmic-settings-daemon
+  export GEOCLUE_AGENT="/usr/lib/geoclue-2.0/demos/agent"
+  cargo build --release --frozen
+}
+
+check() {
+  cd cosmic-settings-daemon
+  export GEOCLUE_AGENT="/usr/lib/geoclue-2.0/demos/agent"
+  cargo test --release --frozen gtk_
+}
+
+package() {
+  cd cosmic-settings-daemon
+  install -Dm0755 target/release/cosmic-settings-daemon "$pkgdir/usr/bin/cosmic-settings-daemon"
+  install -Dm0644 data/system_actions.ron \
+    "$pkgdir/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"
+  install -Dm0644 data/polkit-1/rules.d/cosmic-settings-daemon.rules \
+    "$pkgdir/usr/share/polkit-1/rules.d/cosmic-settings-daemon.rules"
+}
