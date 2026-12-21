@@ -2144,17 +2144,17 @@ class Panel:
         area = self.desktop
         is_kwin = self.backend == "kwin"
         area.add(label("Launchers", True))
-        tahoe = button(
-            "Tahoe", lambda: start([sys.executable, str(FILE), "--tahoe"]), True
-        )
-        tahoe.set_hexpand(True)
-        area.add(
-            row(
-                tahoe,
-                shortcut("KRunner", "krunner"),
-                shortcut("COSMIC", "cosmic-launcher"),
+        # On COSMIC, the native counterparts: App Library for the Tahoe grid, Launcher for KRunner.
+        if self.backend == "cosmic":
+            tahoe = shortcut("Tahoe (App Library)", "cosmic-app-library")
+            runner = shortcut("KRunner (Launcher)", "cosmic-launcher")
+        else:
+            tahoe = button(
+                "Tahoe", lambda: start([sys.executable, str(FILE), "--tahoe"]), True
             )
-        )
+            runner = shortcut("KRunner", "krunner")
+        tahoe.set_hexpand(True)
+        area.add(row(tahoe, runner))
         area.add(label("COSMIC interface", True))
         area.add(
             row(
@@ -2943,6 +2943,9 @@ def main():
         return 0
     if opts.check:
         return report()
+    if opts.tahoe and detect_backend() == "cosmic" and shutil.which("cosmic-app-library"):
+        start(["cosmic-app-library"])
+        return 0
     if opts.tahoe:
         try:
             return launch()
