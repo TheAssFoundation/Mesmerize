@@ -64,16 +64,28 @@ impl GlideSetup {
                 })
             })
             .min_by_key(|setup| setup.config.slowest)
+            .map(|mut setup| {
+                // Steady by default: the output holds its top rate and every
+                // surface shows its newest frame at the next tick.
+                if !tune.idle_glide {
+                    setup.config.slowest = setup.config.fastest;
+                }
+                setup
+            })
     }
 }
 
 /// Owner-tunable pacing settings, read once from the environment:
-/// `MESMERIZE_VRR_GLIDE=0` switches pacing off, `MESMERIZE_VRR_GLIDE_RISE` and
-/// `_FALL` are Hz per second (`inf` jumps), `_HOLD_MS`, `_GUARD_US`, `_MIN_HZ`
-/// (overrides the display's minimum) and `_LOG=1` (a summary every 10 s).
+/// `MESMERIZE_VRR_GLIDE=0` switches pacing off; by default a paced output
+/// stays at its top rate, `MESMERIZE_VRR_GLIDE_IDLE=1` lets it glide down when
+/// nothing moves, tuned by `_RISE` and `_FALL` in Hz per second (`inf` jumps),
+/// `_HOLD_MS`, `_GUARD_US` and `_MIN_HZ` (overrides the display's minimum);
+/// `_LOG=1` writes a summary every 10 s.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlideTuning {
     pub enabled: bool,
+    /// Glide down to a slower rate when nothing moves (off: steady top rate).
+    pub idle_glide: bool,
     pub rise_hz_per_s: f64,
     pub fall_hz_per_s: f64,
     pub hold: Duration,
@@ -105,6 +117,10 @@ impl GlideTuning {
             enabled: !matches!(
                 get("MESMERIZE_VRR_GLIDE").as_deref().map(str::trim),
                 Some("0" | "false" | "off" | "no")
+            ),
+            idle_glide: matches!(
+                get("MESMERIZE_VRR_GLIDE_IDLE").as_deref().map(str::trim),
+                Some("1" | "true" | "on" | "yes")
             ),
             rise_hz_per_s: slew("MESMERIZE_VRR_GLIDE_RISE"),
             fall_hz_per_s: slew("MESMERIZE_VRR_GLIDE_FALL"),
@@ -653,6 +669,27 @@ mod glide_tests {
 
     const MODE_120: Duration = Duration::from_nanos(8_333_333);
 
+    fn idle() -> GlideTuning {
+        tuning(&[("MESMERIZE_VRR_GLIDE_IDLE", "1")])
+    }
+
+    /// The default holds the top rate: every paced frame is one mode interval.
+    #[test]
+    fn steady_by_default() {
+        assert!(!tuning(&[]).idle_glide && idle().idle_glide);
+        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &tuning(&[])).unwrap();
+        assert_eq!(setup.config.slowest, MODE_120);
+        let mut pacer = Pacer::new(setup.config).unwrap();
+        let mut t = Duration::from_secs(1);
+        pacer.presented(t);
+        for _ in 0..1_000 {
+            let plan = pacer.plan(t);
+            assert_eq!(plan.present_at - t, MODE_120);
+            t = plan.present_at;
+            pacer.presented(t);
+        }
+    }
+
     #[test]
     fn defaults() {
         let t = tuning(&[]);
@@ -693,13 +730,13 @@ mod glide_tests {
     /// in a 120 Hz mode: the 50 Hz limits are the stricter ones.
     #[test]
     fn strictest_minimum_wins() {
-        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &tuning(&[])).unwrap();
+        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &idle()).unwrap();
         assert_eq!(setup.min_hz, 50);
         assert_eq!(setup.config.fastest, MODE_120);
         // 50-120: frame insertion above 18.750 ms, off below 16.250 ms
         assert_eq!(setup.lfc_enter_above, Some(Duration::from_micros(18_750)));
         assert_eq!(setup.config.slowest, Duration::from_micros(15_250));
-        let only_48 = GlideSetup::for_amdgpu(&[48], 120, MODE_120, &tuning(&[])).unwrap();
+        let only_48 = GlideSetup::for_amdgpu(&[48], 120, MODE_120, &idle()).unwrap();
         assert_eq!(only_48.config.slowest, Duration::from_micros(16_083));
         assert!(setup.config.slowest < only_48.config.slowest);
     }
@@ -719,7 +756,7 @@ mod glide_tests {
 
     #[test]
     fn paced_frames_stay_below_the_driver_threshold() {
-        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &tuning(&[])).unwrap();
+        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &idle()).unwrap();
         let mut pacer = Pacer::new(setup.config).unwrap();
         let mut t = Duration::from_secs(1);
         pacer.note_activity(t);
