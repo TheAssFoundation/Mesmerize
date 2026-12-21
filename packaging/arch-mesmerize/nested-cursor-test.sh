@@ -10,6 +10,9 @@
 # EI socket (com.system76.CosmicComp.Ei), because a nested compositor only
 # gets pointer events from the real mouse otherwise.
 #   nested-cursor-test.sh COSMIC_COMP SHOT EIPOINTER OUTDIR
+# SHOT: tools/shot (cargo build there). EIPOINTER: eipointer.c here, built with
+#   gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
+# Needs kwin_wayland, Xwayland and a client (CLIENT, e.g. a zenity dialog).
 # Starts with cursor_theme Some("$FROM_THEME") (and XCURSOR_THEME the same),
 # then writes Some("$TO_THEME") to the Dark theme's cursor_theme key the way
 # cosmic-settings does, and captures the output with the cursor
