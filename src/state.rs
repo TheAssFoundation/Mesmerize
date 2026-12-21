@@ -586,7 +586,11 @@ impl LockedBackend<'_> {
             .filter(|x| *x != output.current_location());
             output.change_current_state(mode, transform, scale.map(Scale::Fractional), location);
 
-            output.set_adaptive_sync(final_config.0.vrr);
+            // KMS must compare against the previous applied VRR
+            // state before notifying its rendering thread.
+            if !matches!(self, LockedBackend::Kms(_)) {
+                output.set_adaptive_sync(final_config.0.vrr);
+            }
         }
 
         match self {
