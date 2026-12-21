@@ -321,6 +321,7 @@ impl Timings {
         if at.saturating_sub(since) >= Duration::from_secs(10) {
             if GlideTuning::get().log {
                 info!(
+                    target: "cosmic_comp::vrr",
                     frames = stats.frames,
                     shortest_ms = stats.shortest.unwrap_or_default().as_secs_f64() * 1e3,
                     longest_ms = stats.longest.as_secs_f64() * 1e3,

@@ -955,6 +955,7 @@ impl SurfaceThreadState {
         };
         match &glide {
             Some(glide) => info!(
+                target: "cosmic_comp::vrr",
                 output = self.output.name(),
                 ?min_hz,
                 ?freesync_range,
