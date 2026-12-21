@@ -571,6 +571,7 @@ fn load_theme(helper: &cosmic_config::Config) -> Theme {
 }
 
 fn set_gnome_theme_look(theme: &Theme) {
+    set_gnome_gtk_theme_for(theme.name.clone(), theme.is_dark);
     set_gnome_icon_theme(theme.icon_theme.clone());
     set_gnome_font_name(theme.font.family.clone(), "font-name");
     set_gnome_font_name(theme.mono_font.family.clone(), "monospace-font-name");
@@ -642,19 +643,7 @@ fn set_gnome_desktop_interface(is_dark: bool) {
         // Follow the mode with the GTK theme too: adw-gtk3 as before, and any theme installed as a
         // "-Dark"/"-Light" pair (for example Mineral-Glass-Dark and Mineral-Glass-Light) switches to its twin.
         // Other themes are left alone.
-        let current = tokio::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
-            .output()
-            .await
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .trim_matches('\'')
-                    .to_owned()
-            })
-            .unwrap_or_default();
+        let current = gnome_gtk_theme().await;
         if let Some(theme) = gtk_theme_for_mode(&current, is_dark, gtk_theme_installed) {
             if theme != current {
                 let _res = tokio::process::Command::new("gsettings")
@@ -664,6 +653,89 @@ fn set_gnome_desktop_interface(is_dark: bool) {
             }
         }
     });
+}
+
+/// A COSMIC theme with a GTK theme of the same name (spaces as dashes, so "Mineral Glass Dark" ->
+/// "Mineral-Glass-Dark") sets that GTK theme when installed. The name it set is remembered, so picking a theme
+/// without one afterwards puts GTK back to adw-gtk3 (or leaves it alone when adw-gtk3 is not installed);
+/// a GTK theme the user chose is never replaced by this.
+fn set_gnome_gtk_theme_for(theme_name: String, is_dark: bool) {
+    tokio::spawn(async move {
+        let current = gnome_gtk_theme().await;
+        let marker =
+            dirs::state_dir().map(|dir| dir.join("cosmic-settings-daemon/gtk-theme-followed"));
+        let followed = marker
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|name| name.trim().to_owned());
+        let Some(choice) = gtk_theme_for_name(
+            &theme_name,
+            &current,
+            is_dark,
+            followed.as_deref(),
+            gtk_theme_installed,
+        ) else {
+            return;
+        };
+        if let Some(path) = &marker {
+            match &choice {
+                GtkChoice::Follow(name) => {
+                    _ = path.parent().map(std::fs::create_dir_all);
+                    _ = std::fs::write(path, name);
+                }
+                GtkChoice::Revert(_) => _ = std::fs::remove_file(path),
+            }
+        }
+        let (GtkChoice::Follow(name) | GtkChoice::Revert(name)) = choice;
+        if name != current {
+            let _res = tokio::process::Command::new("gsettings")
+                .args(["set", "org.gnome.desktop.interface", "gtk-theme", &name])
+                .status()
+                .await;
+        }
+    });
+}
+
+async fn gnome_gtk_theme() -> String {
+    tokio::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_matches('\'')
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Debug, PartialEq)]
+enum GtkChoice {
+    /// The GTK theme named like the COSMIC theme.
+    Follow(String),
+    /// Back to adw-gtk3 after leaving a theme that was followed by name.
+    Revert(String),
+}
+
+fn gtk_theme_for_name(
+    theme_name: &str,
+    current: &str,
+    is_dark: bool,
+    followed: Option<&str>,
+    installed: impl Fn(&str) -> bool,
+) -> Option<GtkChoice> {
+    let named = theme_name.split_whitespace().collect::<Vec<_>>().join("-");
+    if !named.is_empty() && installed(&named) {
+        return Some(GtkChoice::Follow(named));
+    }
+    if followed.is_some_and(|name| !name.is_empty() && name == current) {
+        let adw = if is_dark { "adw-gtk3-dark" } else { "adw-gtk3" };
+        return installed(adw).then(|| GtkChoice::Revert(adw.to_owned()));
+    }
+    None
 }
 
 /// Whether a GTK theme of this name is installed in any theme folder GTK searches.
@@ -883,5 +955,109 @@ mod gtk_twin_tests {
             gtk_theme_for_mode("BazDark", false, &installed).as_deref(),
             Some("BazLight")
         );
+    }
+}
+
+#[cfg(test)]
+mod gtk_name_tests {
+    use super::{GtkChoice, gtk_theme_for_name};
+
+    fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |name| names.contains(&name)
+    }
+    const ALL: &[&str] = &[
+        "Mineral-Glass-Dark",
+        "Mineral-Glass-Light",
+        "adw-gtk3",
+        "adw-gtk3-dark",
+    ];
+
+    #[test]
+    fn a_theme_named_like_a_gtk_theme_sets_it() {
+        let pick = |name, dark| gtk_theme_for_name(name, "adw-gtk3-dark", dark, None, has(ALL));
+        assert_eq!(
+            pick("Mineral Glass Dark", true),
+            Some(GtkChoice::Follow("Mineral-Glass-Dark".into()))
+        );
+        assert_eq!(
+            pick("Mineral Glass Light", false),
+            Some(GtkChoice::Follow("Mineral-Glass-Light".into()))
+        );
+        assert_eq!(
+            pick("  Mineral  Glass Dark ", true),
+            Some(GtkChoice::Follow("Mineral-Glass-Dark".into()))
+        );
+    }
+
+    #[test]
+    fn leaving_a_followed_theme_goes_back_to_adw_gtk3() {
+        let followed = Some("Mineral-Glass-Dark");
+        assert_eq!(
+            gtk_theme_for_name(
+                "COSMIC Dark",
+                "Mineral-Glass-Dark",
+                true,
+                followed,
+                has(ALL)
+            ),
+            Some(GtkChoice::Revert("adw-gtk3-dark".into()))
+        );
+        assert_eq!(
+            gtk_theme_for_name(
+                "COSMIC Light",
+                "Mineral-Glass-Dark",
+                false,
+                followed,
+                has(ALL)
+            ),
+            Some(GtkChoice::Revert("adw-gtk3".into()))
+        );
+        // adw-gtk3 not installed: leave it.
+        assert_eq!(
+            gtk_theme_for_name(
+                "COSMIC Dark",
+                "Mineral-Glass-Dark",
+                true,
+                followed,
+                has(&["Mineral-Glass-Dark"])
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_users_own_gtk_choice_is_kept() {
+        // not set by name (no marker), or changed by the user since then
+        assert_eq!(
+            gtk_theme_for_name("COSMIC Dark", "Orchis-Dark", true, None, has(ALL)),
+            None
+        );
+        assert_eq!(
+            gtk_theme_for_name(
+                "COSMIC Dark",
+                "Orchis-Dark",
+                true,
+                Some("Mineral-Glass-Dark"),
+                has(ALL)
+            ),
+            None
+        );
+        // no GTK theme of that name installed
+        assert_eq!(
+            gtk_theme_for_name(
+                "Mineral Glass Dark",
+                "adw-gtk3-dark",
+                true,
+                None,
+                has(&["adw-gtk3-dark"])
+            ),
+            None
+        );
+        assert_eq!(
+            gtk_theme_for_name("", "adw-gtk3-dark", true, None, has(ALL)),
+            None
+        );
+        // a name with a path in it is never treated as installed
+        assert!(!super::gtk_theme_installed("../Mineral-Glass-Dark"));
     }
 }
