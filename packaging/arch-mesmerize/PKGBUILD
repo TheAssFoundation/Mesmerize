@@ -19,7 +19,7 @@
 # mirror of libdisplay-info.
 
 pkgname=mesmerize-cosmic-hdr
-pkgver=1.12.0+hdr1.mz3
+pkgver=1.12.0+hdr1.mz4
 pkgrel=1
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')
@@ -51,8 +51,9 @@ install=mesmerize-cosmic-hdr.install
 _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
 # cosmic-hdr main 8a5313f8c (packaging, tools, docs)
 _top=${COSMIC_HDR_TOP:-8a5313f8c9be75dc9e5911827ca28b734c1dad9a}
-# mesmerize/comp = comp/hdr c2cba4adc + cursor theme fix f41065b12 + KMS VRR ordering fix 99a100869
-_comp=${COSMIC_HDR_COMP:-99a100869ef65fc6c4875386d760e0e03e9e0981}
+# mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+# + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6
+_comp=${COSMIC_HDR_COMP:-eb2678bd6545d6b38c3d18962bd31533d55cde3d}
 # mesmerize/smithay = smithay/hdr 4180cb02c
 _smithay=${COSMIC_HDR_SMITHAY:-4180cb02c8e6b96fc25a6b2d5a919152f4c3b297}
 # mesmerize/settings = settings/hdr 7946b8b1c
