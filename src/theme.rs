@@ -622,17 +622,13 @@ fn set_gnome_button_layout(show_maximize: bool, show_minimize: bool) {
 }
 
 fn set_gnome_desktop_interface(is_dark: bool) {
-    let (color_scheme, adw_theme, adw_theme_path) = if is_dark {
-        (
-            "prefer-dark",
-            "adw-gtk3-dark",
-            "/usr/share/themes/adw-gtk3-dark",
-        )
+    let color_scheme = if is_dark {
+        "prefer-dark"
     } else {
-        ("prefer-light", "adw-gtk3", "/usr/share/themes/adw-gtk3")
+        "prefer-light"
     };
 
-    tokio::spawn(async {
+    tokio::spawn(async move {
         let _res = tokio::process::Command::new("gsettings")
             .args([
                 "set",
@@ -642,16 +638,91 @@ fn set_gnome_desktop_interface(is_dark: bool) {
             ])
             .status()
             .await;
-    });
 
-    if Path::new(adw_theme_path).exists() {
-        tokio::spawn(async {
-            let _res = tokio::process::Command::new("gsettings")
-                .args(["set", "org.gnome.desktop.interface", "gtk-theme", adw_theme])
-                .status()
-                .await;
-        });
+        // Follow the mode with the GTK theme too: adw-gtk3 as before, and any theme installed as a
+        // "-Dark"/"-Light" pair (for example Mineral-Glass-Dark and Mineral-Glass-Light) switches to its twin.
+        // Other themes are left alone.
+        let current = tokio::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+            .output()
+            .await
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .trim_matches('\'')
+                    .to_owned()
+            })
+            .unwrap_or_default();
+        if let Some(theme) = gtk_theme_for_mode(&current, is_dark, gtk_theme_installed) {
+            if theme != current {
+                let _res = tokio::process::Command::new("gsettings")
+                    .args(["set", "org.gnome.desktop.interface", "gtk-theme", &theme])
+                    .status()
+                    .await;
+            }
+        }
+    });
+}
+
+/// Whether a GTK theme of this name is installed in any theme folder GTK searches.
+fn gtk_theme_installed(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') {
+        return false;
     }
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join(".themes"));
+    }
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+    dirs.extend(data_home.map(|dir| dir.join("themes")));
+    let data_dirs =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    dirs.extend(
+        data_dirs
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(|d| Path::new(d).join("themes")),
+    );
+    dirs.iter().any(|dir| dir.join(name).is_dir())
+}
+
+/// The GTK theme to use in this mode, given the current one. `None` leaves the setting alone.
+fn gtk_theme_for_mode(
+    current: &str,
+    is_dark: bool,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let adw = if is_dark { "adw-gtk3-dark" } else { "adw-gtk3" };
+    if current.is_empty() || current == "adw-gtk3" || current == "adw-gtk3-dark" {
+        return installed(adw).then(|| adw.to_owned());
+    }
+    // "<base><sep><Dark|Light>" in any letter case, with "-", "_" or no separator.
+    let lower = current.to_ascii_lowercase();
+    let (stem_len, suffix) = ["dark", "light"].iter().find_map(|s| {
+        lower
+            .strip_suffix(s)
+            .map(|rest| (rest.len(), &current[rest.len()..]))
+    })?;
+    let base = &current[..stem_len];
+    if base.is_empty() {
+        return None;
+    }
+    let want = if is_dark { "dark" } else { "light" };
+    let cased = if suffix.chars().all(|c| c.is_ascii_uppercase()) {
+        want.to_ascii_uppercase()
+    } else if suffix.starts_with(|c: char| c.is_ascii_uppercase()) {
+        let mut w = want.to_owned();
+        w[..1].make_ascii_uppercase();
+        w
+    } else {
+        want.to_owned()
+    };
+    let twin = format!("{base}{cased}");
+    installed(&twin).then_some(twin)
 }
 
 fn set_gnome_icon_theme(theme: String) {
@@ -739,4 +810,78 @@ fn set_flatpak_overrides() {
                 .await;
         }
     });
+}
+
+#[cfg(test)]
+mod gtk_twin_tests {
+    use super::gtk_theme_for_mode;
+
+    fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |name| names.contains(&name)
+    }
+
+    #[test]
+    fn dark_light_pairs_switch_to_their_twin() {
+        let installed = has(&[
+            "Mineral-Glass-Dark",
+            "Mineral-Glass-Light",
+            "adw-gtk3",
+            "adw-gtk3-dark",
+        ]);
+        assert_eq!(
+            gtk_theme_for_mode("Mineral-Glass-Dark", false, &installed).as_deref(),
+            Some("Mineral-Glass-Light")
+        );
+        assert_eq!(
+            gtk_theme_for_mode("Mineral-Glass-Light", true, &installed).as_deref(),
+            Some("Mineral-Glass-Dark")
+        );
+        assert_eq!(
+            gtk_theme_for_mode("Mineral-Glass-Dark", true, &installed).as_deref(),
+            Some("Mineral-Glass-Dark")
+        );
+    }
+
+    #[test]
+    fn adw_gtk3_keeps_the_old_behaviour() {
+        let installed = has(&["adw-gtk3", "adw-gtk3-dark"]);
+        assert_eq!(
+            gtk_theme_for_mode("adw-gtk3", true, &installed).as_deref(),
+            Some("adw-gtk3-dark")
+        );
+        assert_eq!(
+            gtk_theme_for_mode("adw-gtk3-dark", false, &installed).as_deref(),
+            Some("adw-gtk3")
+        );
+        assert_eq!(
+            gtk_theme_for_mode("", true, &installed).as_deref(),
+            Some("adw-gtk3-dark")
+        );
+        assert_eq!(gtk_theme_for_mode("", true, has(&[])), None);
+    }
+
+    #[test]
+    fn other_themes_and_missing_twins_are_left_alone() {
+        let installed = has(&["Some-Dark", "Breeze"]);
+        assert_eq!(gtk_theme_for_mode("Breeze", true, &installed), None);
+        assert_eq!(gtk_theme_for_mode("Some-Dark", false, &installed), None);
+        assert_eq!(gtk_theme_for_mode("Dark", false, has(&["Light"])), None);
+    }
+
+    #[test]
+    fn suffix_case_and_separator_are_kept() {
+        let installed = has(&["Foo_light", "BAR-LIGHT", "BazLight"]);
+        assert_eq!(
+            gtk_theme_for_mode("Foo_dark", false, &installed).as_deref(),
+            Some("Foo_light")
+        );
+        assert_eq!(
+            gtk_theme_for_mode("BAR-DARK", false, &installed).as_deref(),
+            Some("BAR-LIGHT")
+        );
+        assert_eq!(
+            gtk_theme_for_mode("BazDark", false, &installed).as_deref(),
+            Some("BazLight")
+        );
+    }
 }
