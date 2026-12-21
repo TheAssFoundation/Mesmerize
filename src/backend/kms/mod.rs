@@ -70,6 +70,7 @@ mod surface;
 use device::*;
 pub(crate) use surface::Surface;
 pub use surface::Timings;
+pub use surface::note_input_activity;
 
 use super::render::{CLEAR_COLOR, CursorMode, output_elements};
 

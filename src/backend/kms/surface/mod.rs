@@ -109,7 +109,32 @@ use std::{
 
 mod hdr_cursor;
 mod timings;
+// Kept as delivered (vrr-glide 0.1.0); `Pacer::current` and `reset` are not
+// needed here, where the pacer is dropped and created again instead.
+#[allow(dead_code)]
+mod vrr_glide;
 pub use self::timings::Timings;
+use self::timings::{GlideSetup, GlideTuning};
+
+/// Monotonic time of the last input event, in nanoseconds (0: none yet). Read
+/// by every surface thread to keep a paced VRR output at its top rate.
+static LAST_INPUT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Marks the user as active now, for VRR pacing.
+pub fn note_input_activity() {
+    let now: Duration = Clock::<Monotonic>::new().now().into();
+    LAST_INPUT_NS.fetch_max(
+        u64::try_from(now.as_nanos()).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
+}
+
+fn last_input_activity() -> Option<Duration> {
+    match LAST_INPUT_NS.load(Ordering::Relaxed) {
+        0 => None,
+        ns => Some(Duration::from_nanos(ns)),
+    }
+}
 
 use super::{
     drm_helpers,
@@ -156,6 +181,9 @@ pub struct SurfaceThreadState {
     state: QueueState,
     paused: bool,
     timings: Timings,
+    /// Tells steady content (video, animation) from occasional updates (a
+    /// blinking text cursor, a clock), to keep a paced output at its top rate.
+    sustained_damage: vrr_glide::SustainedDamage,
     frame_callback_seq: usize,
     thread_sender: Sender<SurfaceCommand>,
 
@@ -688,6 +716,7 @@ fn surface_thread(
         state: QueueState::Idle,
         paused: false,
         timings: Timings::new(None, None, false, target_node),
+        sustained_damage: vrr_glide::SustainedDamage::new(6, Duration::from_millis(400)),
         frame_callback_seq: 0,
         thread_sender,
 
@@ -753,6 +782,10 @@ fn surface_thread(
                     return;
                 }
 
+                let now: Duration = state.clock.now().into();
+                if state.sustained_damage.note(now) {
+                    state.timings.note_activity(now);
+                }
                 state.queue_redraw(false);
             }
             Event::Msg(ThreadCommand::UpdateMirroring(mirroring_output)) => {
@@ -889,20 +922,55 @@ impl SurfaceThreadState {
     }
 
     fn resume(&mut self, compositor: GbmDrmOutput) {
-        let (mode, min_hz) = compositor.with_compositor(|c| {
+        let (mode, min_hz, freesync_range) = compositor.with_compositor(|c| {
+            let connector = c.pending_connectors().into_iter().next().unwrap();
             (
                 c.surface().pending_mode(),
-                drm_helpers::get_minimum_refresh_rate(
-                    c.surface(),
-                    c.pending_connectors().into_iter().next().unwrap(),
-                )
-                .ok()
-                .flatten(),
+                drm_helpers::get_minimum_refresh_rate(c.surface(), connector)
+                    .ok()
+                    .flatten(),
+                drm_helpers::get_amd_freesync_range(c.surface(), connector),
             )
         });
-        let interval =
-            Duration::from_secs_f64(1_000. / drm_helpers::calculate_refresh_rate(mode) as f64);
+        let refresh_mhz = drm_helpers::calculate_refresh_rate(mode);
+        let interval = Duration::from_secs_f64(1_000. / refresh_mhz as f64);
         self.timings.set_refresh_interval(Some(interval));
+
+        // Limits for pacing the desktop under VRR. The thresholds are amdgpu's.
+        // The driver caps the range at the mode's rate; rounding the rate up
+        // and taking the strictest minimum keeps every paced frame short of
+        // the point where the driver inserts frames of its own.
+        let tuning = GlideTuning::get();
+        let glide = if tuning.enabled && self.timings.vendor() == Some(0x1002) {
+            let mins: Vec<u32> = match tuning.min_hz {
+                Some(min) => vec![min],
+                None => min_hz
+                    .into_iter()
+                    .chain(freesync_range.map(|(min, _)| min))
+                    .collect(),
+            };
+            GlideSetup::for_amdgpu(&mins, refresh_mhz.div_ceil(1000), interval, tuning)
+        } else {
+            None
+        };
+        match &glide {
+            Some(glide) => info!(
+                output = self.output.name(),
+                ?min_hz,
+                ?freesync_range,
+                used_min_hz = glide.min_hz,
+                max_hz = glide.max_hz,
+                slowest_ms = glide.config.slowest.as_secs_f64() * 1e3,
+                "VRR desktop pacing available"
+            ),
+            None => debug!(
+                output = self.output.name(),
+                ?min_hz,
+                ?freesync_range,
+                "no VRR desktop pacing"
+            ),
+        }
+        self.timings.set_glide(glide);
 
         const SAFETY_MARGIN: u32 = 2; // Magic two frames margin taken from kwin to not trigger low-framerate-compensation
         let min_min_refresh_interval = Duration::from_secs_f64(1. / 30.); // 30Hz
@@ -1276,7 +1344,8 @@ impl SurfaceThreadState {
             QueueState::WaitingForEstimatedVBlankAndQueued { .. } => unreachable!(),
         };
 
-        if redraw_needed || self.shell.read().animations_going() {
+        // A paced output presents on every tick, changed or not.
+        if redraw_needed || self.timings.pacing() || self.shell.read().animations_going() {
             let vblank_frame = tracy_client::Client::running()
                 .unwrap()
                 .non_continuous_frame(self.vblank_frame_name);
@@ -1498,6 +1567,19 @@ impl SurfaceThreadState {
             additional_frame_flags |= FrameFlags::SKIP_CURSOR_ONLY_UPDATES;
         };
         self.timings.set_vrr(vrr);
+        // With VRR on the desktop the compositor sets the pace, unless a
+        // fullscreen application does. Mirroring gets no presentation
+        // feedback here, so it is not paced.
+        self.timings
+            .set_pacing(vrr && !has_active_fullscreen && self.mirroring.is_none());
+        if self.timings.pacing() {
+            if animations_going {
+                self.timings.note_activity(self.clock.now().into());
+            }
+            if let Some(input) = last_input_activity() {
+                self.timings.note_activity(input);
+            }
+        }
         self.timings.elements_done(&self.clock);
 
         // we can't use the elements after `compositor.render_frame`,
@@ -1746,6 +1828,9 @@ impl SurfaceThreadState {
                 (cursor_plane && self.mirroring.is_none()).then_some(&mut self.hdr_cursor),
                 cursor_changed,
             );
+            if self.timings.pacing() {
+                elements.insert(0, paced_frame_damage());
+            }
 
             if let Err(err) = compositor.with_compositor(|c| c.use_vrr(vrr)) {
                 warn!("Unable to set adaptive VRR state: {}", err);
@@ -1760,6 +1845,9 @@ impl SurfaceThreadState {
             )
         } else {
             self.hdr_cursor.clear();
+            if self.timings.pacing() {
+                elements.insert(0, paced_frame_damage());
+            }
             if let Err(err) = compositor.with_compositor(|c| c.use_vrr(vrr)) {
                 warn!("Unable to set adaptive VRR state: {}", err);
             }
@@ -2378,6 +2466,14 @@ fn send_screencopy_result<'a>(
     }
 
     Ok(())
+}
+
+/// One pixel of damage that draws nothing. While the output is paced it goes
+/// on top of every frame, so that no frame is empty and the primary plane
+/// flips on every tick: amdgpu does not update its VRR timing on cursor-only
+/// commits.
+fn paced_frame_damage<'a>() -> CosmicElement<GlMultiRenderer<'a>> {
+    CosmicElement::Damage(DamageElement::new(Rectangle::from_size((1, 1).into())))
 }
 
 /// `cursor_plane`: where the cursor of an HDR output is kept in the display's
