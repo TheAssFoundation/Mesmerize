@@ -233,6 +233,16 @@ impl State {
         ) {
             crate::wayland::handlers::output_power::set_all_surfaces_dpms_on(self);
         }
+        // Keeps outputs paced under VRR at their top rate while the user is
+        // active (see `backend::kms::surface::timings`).
+        if !matches!(
+            &event,
+            InputEvent::DeviceAdded { .. }
+                | InputEvent::DeviceRemoved { .. }
+                | InputEvent::Special(_)
+        ) {
+            crate::backend::kms::note_input_activity();
+        }
 
         use smithay::backend::input::Event;
         match event {

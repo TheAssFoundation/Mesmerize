@@ -4,7 +4,9 @@ use smithay::{
     backend::drm::DrmNode,
     utils::{Clock, Monotonic, Time},
 };
-use tracing::{debug, error};
+use tracing::{debug, error, info};
+
+use super::vrr_glide::{self, Config as GlideConfig, Pacer};
 
 const BASE_SAFETY_MARGIN: Duration = Duration::from_millis(3);
 const SAMPLE_TIME_WINDOW: usize = 5;
@@ -15,8 +17,130 @@ pub struct Timings {
     vrr: bool,
     vendor: Option<u32>,
 
+    /// Limits for desktop pacing under VRR on this output (amdgpu only).
+    glide: Option<GlideSetup>,
+    /// Present while the compositor sets the pace of this output.
+    pacer: Option<Pacer>,
+    glide_stats: GlideStats,
+
     pub pending_frame: Option<PendingFrame>,
     pub previous_frames: VecDeque<Frame>,
+}
+
+/// Pacing limits for one mode of one output.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlideSetup {
+    pub config: GlideConfig,
+    /// Gap above which amdgpu starts inserting frames of its own, if it does.
+    pub lfc_enter_above: Option<Duration>,
+    /// The minimum rate the limits were taken from.
+    pub min_hz: u32,
+    pub max_hz: u32,
+}
+
+impl GlideSetup {
+    /// The strictest limits over every minimum rate the display reports: the
+    /// driver may use any one of them, and a higher minimum never allows a
+    /// longer frame than the driver accepts.
+    pub fn for_amdgpu(
+        mins: &[u32],
+        max_hz: u32,
+        interval: Duration,
+        tune: &GlideTuning,
+    ) -> Option<GlideSetup> {
+        mins.iter()
+            .filter_map(|&min| {
+                let mut config = GlideConfig::for_amdgpu_panel(min, max_hz, tune.guard).ok()?;
+                config.fastest = interval;
+                config.rise_hz_per_s = tune.rise_hz_per_s;
+                config.fall_hz_per_s = tune.fall_hz_per_s;
+                config.hold = tune.hold;
+                (config.slowest > config.fastest).then_some(GlideSetup {
+                    config,
+                    lfc_enter_above: vrr_glide::amdgpu_lfc_zone(min, max_hz)
+                        .map(|zone| zone.enter_above),
+                    min_hz: min,
+                    max_hz,
+                })
+            })
+            .min_by_key(|setup| setup.config.slowest)
+    }
+}
+
+/// Owner-tunable pacing settings, read once from the environment:
+/// `MESMERIZE_VRR_GLIDE=0` switches pacing off, `MESMERIZE_VRR_GLIDE_RISE` and
+/// `_FALL` are Hz per second (`inf` jumps), `_HOLD_MS`, `_GUARD_US`, `_MIN_HZ`
+/// (overrides the display's minimum) and `_LOG=1` (a summary every 10 s).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlideTuning {
+    pub enabled: bool,
+    pub rise_hz_per_s: f64,
+    pub fall_hz_per_s: f64,
+    pub hold: Duration,
+    pub guard: Duration,
+    pub min_hz: Option<u32>,
+    pub log: bool,
+}
+
+impl GlideTuning {
+    /// Distance kept below the driver's threshold. Larger than the 300 µs the
+    /// pacing module was tested with, because the flip time here also carries
+    /// the error of the render-time estimate.
+    pub const DEFAULT_GUARD: Duration = Duration::from_millis(1);
+
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> GlideTuning {
+        let num = |key: &str| get(key).and_then(|v| v.trim().parse::<f64>().ok());
+        let slew = |key: &str| {
+            num(key)
+                .filter(|v| *v > 0.0)
+                .unwrap_or(GlideConfig::AMD_RAMP_HZ_PER_S)
+        };
+        let ms = |key: &str, default: Duration, scale: f64| {
+            num(key)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| Duration::from_secs_f64(v * scale))
+                .unwrap_or(default)
+        };
+        GlideTuning {
+            enabled: !matches!(
+                get("MESMERIZE_VRR_GLIDE").as_deref().map(str::trim),
+                Some("0" | "false" | "off" | "no")
+            ),
+            rise_hz_per_s: slew("MESMERIZE_VRR_GLIDE_RISE"),
+            fall_hz_per_s: slew("MESMERIZE_VRR_GLIDE_FALL"),
+            hold: ms(
+                "MESMERIZE_VRR_GLIDE_HOLD_MS",
+                GlideConfig::DEFAULT_HOLD,
+                1e-3,
+            ),
+            guard: ms("MESMERIZE_VRR_GLIDE_GUARD_US", Self::DEFAULT_GUARD, 1e-6),
+            min_hz: num("MESMERIZE_VRR_GLIDE_MIN_HZ")
+                .filter(|v| *v >= 1.0 && *v < 1000.0)
+                .map(|v| v as u32),
+            log: matches!(
+                get("MESMERIZE_VRR_GLIDE_LOG").as_deref().map(str::trim),
+                Some("1" | "true" | "on" | "yes")
+            ),
+        }
+    }
+
+    pub fn get() -> &'static GlideTuning {
+        static TUNING: std::sync::OnceLock<GlideTuning> = std::sync::OnceLock::new();
+        TUNING.get_or_init(|| GlideTuning::from_lookup(|key| std::env::var(key).ok()))
+    }
+}
+
+/// What the paced gaps looked like, for the optional log.
+#[derive(Debug, Default)]
+struct GlideStats {
+    since: Option<Duration>,
+    previous: Option<Duration>,
+    last_gap: Option<Duration>,
+    frames: u64,
+    longest: Duration,
+    shortest: Option<Duration>,
+    over_threshold: u64,
+    largest_step: f64,
 }
 
 #[derive(Debug)]
@@ -88,6 +212,10 @@ impl Timings {
             vrr,
             vendor,
 
+            glide: None,
+            pacer: None,
+            glide_stats: GlideStats::default(),
+
             pending_frame: None,
             previous_frames: VecDeque::new(),
         }
@@ -122,6 +250,98 @@ impl Timings {
         self.vrr
     }
 
+    /// Vendor id of the GPU this output renders on.
+    pub fn vendor(&self) -> Option<u32> {
+        self.vendor
+    }
+
+    /// Sets the pacing limits for the current mode. A running pacer with other
+    /// limits is dropped and starts again at the top rate.
+    pub fn set_glide(&mut self, glide: Option<GlideSetup>) {
+        if glide != self.glide {
+            self.pacer = None;
+            self.glide_stats = GlideStats::default();
+        }
+        self.glide = glide;
+    }
+
+    pub fn glide(&self) -> Option<&GlideSetup> {
+        self.glide.as_ref()
+    }
+
+    /// Switches compositor-driven pacing on or off. On only takes effect when
+    /// the output has pacing limits.
+    pub fn set_pacing(&mut self, on: bool) {
+        if !on {
+            self.pacer = None;
+            self.glide_stats.previous = None;
+            self.glide_stats.last_gap = None;
+        } else if self.pacer.is_none()
+            && let Some(glide) = self.glide
+        {
+            self.pacer = Pacer::new(glide.config).ok();
+        }
+    }
+
+    pub fn pacing(&self) -> bool {
+        self.pacer.is_some()
+    }
+
+    /// Marks the user or the content as busy at `now` (monotonic).
+    pub fn note_activity(&mut self, now: Duration) {
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.note_activity(now);
+        }
+    }
+
+    fn record_glide(&mut self, at: Duration) {
+        let Some(glide) = self.glide else { return };
+        if self.pacer.is_none() {
+            return;
+        }
+        let stats = &mut self.glide_stats;
+        let previous = stats.previous.replace(at);
+        if let Some(prev) = previous
+            && at > prev
+        {
+            let gap = at - prev;
+            stats.frames += 1;
+            stats.longest = stats.longest.max(gap);
+            stats.shortest = Some(stats.shortest.map_or(gap, |s| s.min(gap)));
+            if glide.lfc_enter_above.is_some_and(|limit| gap > limit) {
+                stats.over_threshold += 1;
+            }
+            if let Some(last) = stats.last_gap {
+                let step = (gap.as_secs_f64() / last.as_secs_f64() - 1.0).abs();
+                stats.largest_step = stats.largest_step.max(step);
+            }
+            stats.last_gap = Some(gap);
+        }
+        let since = *stats.since.get_or_insert(at);
+        if at.saturating_sub(since) >= Duration::from_secs(10) {
+            if GlideTuning::get().log {
+                info!(
+                    frames = stats.frames,
+                    shortest_ms = stats.shortest.unwrap_or_default().as_secs_f64() * 1e3,
+                    longest_ms = stats.longest.as_secs_f64() * 1e3,
+                    slowest_planned_ms = glide.config.slowest.as_secs_f64() * 1e3,
+                    lfc_threshold_ms = glide.lfc_enter_above.map_or(0.0, |d| d.as_secs_f64() * 1e3),
+                    gaps_over_lfc_threshold = stats.over_threshold,
+                    largest_step_percent = stats.largest_step * 100.0,
+                    min_hz = glide.min_hz,
+                    max_hz = glide.max_hz,
+                    "vrr glide: last 10 s"
+                );
+            }
+            *stats = GlideStats {
+                since: Some(at),
+                previous: stats.previous,
+                last_gap: stats.last_gap,
+                ..GlideStats::default()
+            };
+        }
+    }
+
     pub fn start_render(&mut self, clock: &Clock<Monotonic>) {
         self.pending_frame = Some(PendingFrame {
             render_start: clock.now(),
@@ -153,6 +373,11 @@ impl Timings {
     }
 
     pub fn presented(&mut self, value: Time<Monotonic>) {
+        let at: Duration = value.into();
+        self.record_glide(at);
+        if let Some(pacer) = self.pacer.as_mut() {
+            pacer.presented(at);
+        }
         if let Some(frame) = self.pending_frame.take() {
             let new_frame = Frame {
                 render_start: frame.render_start,
@@ -282,6 +507,12 @@ impl Timings {
     pub fn next_presentation_time(&self, clock: &Clock<Monotonic>) -> Duration {
         let mut now = clock.now().into();
 
+        // The compositor sets the pace: present at the planned time, with or
+        // without new content.
+        if let Some(pacer) = self.pacer.as_ref() {
+            return pacer.plan(now).present_at.saturating_sub(now);
+        }
+
         let Some(refresh_interval_ns) = self.refresh_interval_ns else {
             return Duration::ZERO;
         };
@@ -376,6 +607,22 @@ impl Timings {
             return Duration::ZERO;
         }
 
+        // Paced: under VRR a flip that arrives after the minimum frame time is
+        // shown at once, so a frame meant to be longer than the minimum starts
+        // rendering just one submit time early, without the safety margin
+        // (that would make every paced frame about 3 ms short). At the top
+        // rate the hardware holds an early flip, so the margin stays.
+        if let Some(pacer) = self.pacer.as_ref() {
+            let plan = pacer.plan(clock.now().into());
+            let submit = self.avg_submittime(SAMPLE_TIME_WINDOW).unwrap_or(baseline);
+            let margin = if plan.interval > pacer.config().fastest {
+                submit
+            } else {
+                submit + BASE_SAFETY_MARGIN
+            };
+            return estimated_presentation_time.saturating_sub(margin);
+        }
+
         // HACK: Nvidia returns `page_flip`/`commit` early, so we have no information to optimize latency on submission.
         if self.vendor == Some(0x10de) {
             return Duration::ZERO;
@@ -387,5 +634,103 @@ impl Timings {
 
         let margin = avg_submittime + BASE_SAFETY_MARGIN;
         estimated_presentation_time.saturating_sub(margin)
+    }
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::*;
+
+    fn tuning(pairs: &[(&str, &str)]) -> GlideTuning {
+        GlideTuning::from_lookup(|key| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    const MODE_120: Duration = Duration::from_nanos(8_333_333);
+
+    #[test]
+    fn defaults() {
+        let t = tuning(&[]);
+        assert!(t.enabled && !t.log);
+        assert_eq!(t.rise_hz_per_s, 65.0);
+        assert_eq!(t.fall_hz_per_s, 65.0);
+        assert_eq!(t.hold, Duration::from_millis(1_500));
+        assert_eq!(t.guard, Duration::from_millis(1));
+        assert_eq!(t.min_hz, None);
+    }
+
+    #[test]
+    fn overrides_and_rejects() {
+        let t = tuning(&[
+            ("MESMERIZE_VRR_GLIDE", "0"),
+            ("MESMERIZE_VRR_GLIDE_RISE", "inf"),
+            ("MESMERIZE_VRR_GLIDE_FALL", "-3"),
+            ("MESMERIZE_VRR_GLIDE_HOLD_MS", "250"),
+            ("MESMERIZE_VRR_GLIDE_GUARD_US", "500"),
+            ("MESMERIZE_VRR_GLIDE_MIN_HZ", "48"),
+            ("MESMERIZE_VRR_GLIDE_LOG", "1"),
+        ]);
+        assert!(!t.enabled && t.log);
+        assert!(t.rise_hz_per_s.is_infinite());
+        assert_eq!(t.fall_hz_per_s, 65.0, "a negative slew falls back");
+        assert_eq!(t.hold, Duration::from_millis(250));
+        assert_eq!(t.guard, Duration::from_micros(500));
+        assert_eq!(t.min_hz, Some(48));
+        let bad = tuning(&[
+            ("MESMERIZE_VRR_GLIDE_HOLD_MS", "nan"),
+            ("MESMERIZE_VRR_GLIDE_MIN_HZ", "0"),
+        ]);
+        assert_eq!(bad.hold, Duration::from_millis(1_500));
+        assert_eq!(bad.min_hz, None);
+    }
+
+    /// A TV whose range limits say 50 Hz and whose FreeSync block says 48 Hz,
+    /// in a 120 Hz mode: the 50 Hz limits are the stricter ones.
+    #[test]
+    fn strictest_minimum_wins() {
+        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &tuning(&[])).unwrap();
+        assert_eq!(setup.min_hz, 50);
+        assert_eq!(setup.config.fastest, MODE_120);
+        // 50-120: frame insertion above 18.750 ms, off below 16.250 ms
+        assert_eq!(setup.lfc_enter_above, Some(Duration::from_micros(18_750)));
+        assert_eq!(setup.config.slowest, Duration::from_micros(15_250));
+        let only_48 = GlideSetup::for_amdgpu(&[48], 120, MODE_120, &tuning(&[])).unwrap();
+        assert_eq!(only_48.config.slowest, Duration::from_micros(16_083));
+        assert!(setup.config.slowest < only_48.config.slowest);
+    }
+
+    #[test]
+    fn no_limits_no_pacing() {
+        assert_eq!(
+            GlideSetup::for_amdgpu(&[], 120, MODE_120, &tuning(&[])),
+            None
+        );
+        // a range too narrow to pace in
+        assert_eq!(
+            GlideSetup::for_amdgpu(&[118], 120, MODE_120, &tuning(&[])),
+            None
+        );
+    }
+
+    #[test]
+    fn paced_frames_stay_below_the_driver_threshold() {
+        let setup = GlideSetup::for_amdgpu(&[50, 48], 120, MODE_120, &tuning(&[])).unwrap();
+        let mut pacer = Pacer::new(setup.config).unwrap();
+        let mut t = Duration::from_secs(1);
+        pacer.note_activity(t);
+        pacer.presented(t);
+        let mut longest = Duration::ZERO;
+        for _ in 0..1_000 {
+            let plan = pacer.plan(t);
+            longest = longest.max(plan.present_at - t);
+            t = plan.present_at;
+            pacer.presented(t);
+        }
+        assert_eq!(longest, setup.config.slowest);
+        assert!(longest < setup.lfc_enter_above.unwrap());
     }
 }

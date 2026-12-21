@@ -330,6 +330,92 @@ pub fn get_minimum_refresh_rate(
     Ok(None)
 }
 
+/// The refresh range in the AMD FreeSync vendor block (OUI 00-00-1A) of the
+/// display on `connector`, which amdgpu uses for HDMI displays instead of the
+/// range limits descriptor.
+pub fn get_amd_freesync_range(
+    device: &impl ControlDevice,
+    connector: connector::Handle,
+) -> Option<(u32, u32)> {
+    amd_freesync_range(&edid_blob(device, connector).ok()?)
+}
+
+/// Reads the AMD vendor-specific data block from the CTA-861 extensions of a
+/// raw EDID: payload OUI 1A 00 00, version, feature caps, minimum and maximum
+/// refresh rate in Hz.
+pub fn amd_freesync_range(edid: &[u8]) -> Option<(u32, u32)> {
+    const BLOCK: usize = 128;
+    for ext in edid.chunks_exact(BLOCK).skip(1) {
+        // CTA-861 extension, revision 3 or later
+        if ext[0] != 0x02 || ext[1] < 3 {
+            continue;
+        }
+        let end = usize::from(ext[2]).clamp(4, BLOCK - 1);
+        let mut i = 4;
+        while i < end {
+            let tag = ext[i] >> 5;
+            let len = usize::from(ext[i] & 0x1f);
+            let payload = ext.get(i + 1..i + 1 + len)?;
+            if tag == 3 && len >= 7 && payload[..3] == [0x1a, 0x00, 0x00] {
+                let (min, max) = (u32::from(payload[5]), u32::from(payload[6]));
+                return (min > 0 && max > min).then_some((min, max));
+            }
+            i += 1 + len;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod freesync_range_tests {
+    use super::amd_freesync_range;
+
+    /// A base block followed by one CTA extension holding `blocks`.
+    fn edid_with(blocks: &[&[u8]]) -> Vec<u8> {
+        let mut edid = vec![0u8; 256];
+        let ext = &mut edid[128..];
+        ext[0] = 0x02;
+        ext[1] = 3;
+        let mut at = 4;
+        for block in blocks {
+            ext[at..at + block.len()].copy_from_slice(block);
+            at += block.len();
+        }
+        ext[2] = at as u8;
+        edid
+    }
+
+    #[test]
+    fn finds_the_amd_block_after_others() {
+        // a video data block, then AMD version 3, caps 3, 48-240 Hz
+        let edid = edid_with(&[
+            &[0x43, 0x10, 0x76, 0x61],
+            &[
+                0x6a, 0x1a, 0x00, 0x00, 0x03, 0x03, 0x30, 0xf0, 0x00, 0x20, 0x60,
+            ],
+        ]);
+        assert_eq!(amd_freesync_range(&edid), Some((48, 240)));
+    }
+
+    #[test]
+    fn ignores_other_vendors_and_bad_ranges() {
+        let hdmi = edid_with(&[&[0x67, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, 0x78]]);
+        assert_eq!(amd_freesync_range(&hdmi), None);
+        let inverted = edid_with(&[&[0x67, 0x1a, 0x00, 0x00, 0x01, 0x00, 0x90, 0x30]]);
+        assert_eq!(amd_freesync_range(&inverted), None);
+        assert_eq!(amd_freesync_range(&[0u8; 128]), None);
+    }
+
+    #[test]
+    fn survives_a_block_running_past_the_end() {
+        let mut edid = edid_with(&[]);
+        edid[128 + 2] = 127;
+        edid[128 + 4] = 0x7f; // vendor block claiming 31 bytes at the very end
+        edid[128 + 100] = 0x7f;
+        assert_eq!(amd_freesync_range(&edid), None);
+    }
+}
+
 pub fn get_max_bpc(
     dev: &impl ControlDevice,
     conn: connector::Handle,
