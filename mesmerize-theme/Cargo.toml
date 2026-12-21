@@ -1,0 +1,16 @@
+[package]
+name = "mesmerize-theme"
+version = "0.1.0"
+edition = "2024"
+description = "List and switch COSMIC theme bundles from scripts (Mesmerize Desk), through cosmic-settings' own bundle store"
+license = "GPL-3.0-only"
+
+[dependencies]
+cosmic-theme-bundle-config = { path = "../cosmic-settings/theme-bundle-config" }
+cosmic-config = { git = "https://github.com/pop-os/libcosmic" }
+cosmic-theme = { git = "https://github.com/pop-os/libcosmic" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
