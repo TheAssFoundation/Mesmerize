@@ -31,6 +31,9 @@ pub fn init_logger() -> Result<()> {
         .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap())
         // HDR state changes are rare and worth having in a release build's journal.
         .add_directive(Directive::from_str("cosmic_comp::hdr=info").unwrap())
+        // VRR desktop pacing: its limits per mode, and the optional summary of
+        // the paced frames (MESMERIZE_VRR_GLIDE_LOG=1).
+        .add_directive(Directive::from_str("cosmic_comp::vrr=info").unwrap())
         // So are modesets: which connectors, which mode, and whether new HDR
         // metadata needed one.
         .add_directive(Directive::from_str("smithay::backend::drm::surface::atomic=info").unwrap());
