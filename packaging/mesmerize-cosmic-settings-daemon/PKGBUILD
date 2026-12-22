@@ -1,5 +1,7 @@
-# Mesmerize: cosmic-settings-daemon with one change so GTK follows COSMIC: a COSMIC theme sets the GTK theme
-# of the same name ("Mineral Glass Dark" -> Mineral-Glass-Dark), and a -Dark/-Light pair follows the mode (0001-gtk-theme-follow.patch).
+# Mesmerize: cosmic-settings-daemon with GTK, KDE and Qt following COSMIC (0001-mesmerize-theme-follow.patch):
+# a COSMIC theme sets the GTK theme of the same name ("Mineral Glass Dark" -> Mineral-Glass-Dark), a -Dark/-Light
+# pair follows the mode, and with COSMIC Settings' "KDE and Qt apps follow the theme" the KDE colour scheme twin
+# and the COSMIC icon theme follow too.
 #
 # Derived from Arch Linux's cosmic-settings-daemon PKGBUILD (Maxime Gauduin, Peter Jung, Mark Wagie;
 # https://gitlab.archlinux.org/archlinux/packaging/packages/cosmic-settings-daemon). cosmic-settings-daemon is
@@ -7,7 +9,7 @@
 # with lld (CachyOS) thin LTO drops libspa's C shim symbols (undefined spa_pod_*_libspa_rs at link).
 # The install steps mirror the upstream justfile.
 pkgname=mesmerize-cosmic-settings-daemon
-pkgver=1.12.0.mz2
+pkgver=1.12.0.mz3
 pkgrel=1
 epoch=1
 pkgdesc='Cosmic settings daemon (Mesmerize: GTK -Dark/-Light theme pairs follow the COSMIC mode)'
@@ -25,15 +27,15 @@ _tag=epoch-1.12.0
 _commit=03ea96f3fa0e118491b9186a9a2df94cb6cadbee
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-settings-daemon.git#tag=${_tag}"
-        0001-gtk-theme-follow.patch)
+        0001-mesmerize-theme-follow.patch)
 b2sums=('2ac533c9930c677058a227ba4ab2113e1f29fd0042d5cf089f61f0d905001f736275976d19422fb6588ca761f6b13bc709871d7c8ea19de8f4fa714a6b22ad72'
-        'daa1901c3f94d453e5a2182c72865ae185b5ea90dfead560fbd0f89a890fc41d611d85b497dc0e77443add18b1191d3be4cc2e7eecc234e9427cb39560bcb8cb')
+        '821d0ba4636e77fbda75092021e42402ce02127fcdbc98aeabb3fcdf7f17f3561b551cedc89b27d29033202d4eba359697d6e2e6d3532579cf26fea3b8fa4316')
 
 prepare() {
   cd cosmic-settings-daemon
   [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
-  git apply --check ../0001-gtk-theme-follow.patch
-  git apply ../0001-gtk-theme-follow.patch
+  git apply --check ../0001-mesmerize-theme-follow.patch
+  git apply ../0001-mesmerize-theme-follow.patch
   cargo fetch --locked
   sed 's/sudo/wheel/g' -i data/polkit-1/rules.d/cosmic-settings-daemon.rules
 }
@@ -47,7 +49,7 @@ build() {
 check() {
   cd cosmic-settings-daemon
   export GEOCLUE_AGENT="/usr/lib/geoclue-2.0/demos/agent"
-  cargo test --release --frozen gtk_
+  cargo test --release --frozen -- gtk_ kde_ twin
 }
 
 package() {
