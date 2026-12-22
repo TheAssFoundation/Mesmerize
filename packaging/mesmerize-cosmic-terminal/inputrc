@@ -1,0 +1,12 @@
+# Mesmerize readline defaults (package mesmerize-readline-defaults), loaded through INPUTRC from
+# /etc/profile.d/mesmerize-readline.sh. Readline normally reads ~/.inputrc or else /etc/inputrc;
+# this file reads both, in this order: the distribution's /etc/inputrc, the Mesmerize clipboard
+# default below, then your own ~/.inputrc (a missing one is skipped silently), which may change it.
+$include /etc/inputrc
+
+# Ctrl+V is the desktop paste key and the terminal handles it. Readline's legacy quoted-insert on
+# Ctrl+V would take the start of a bracketed paste literally (the "^[[200~" garbage), so Ctrl+V is
+# bound to nothing here. Bracketed paste itself is readline's default and is left alone.
+"\C-v": ""
+
+$include ~/.inputrc
