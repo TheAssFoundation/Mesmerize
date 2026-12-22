@@ -47,6 +47,58 @@ impl MenuAction for TabAction {
     }
 }
 
+/// Mesmerize: the "Live wallpaper" flyout (Kron Shuffle + Flux). Hidden when Kron is not installed.
+fn live_wallpaper_menu(state: &crate::kron::State) -> Option<menu::Item<TabAction, String>> {
+    if !state.installed {
+        return None;
+    }
+    let button = |label: String, action: Action| menu::Item::Button(label, None, TabAction(action));
+    let disabled =
+        |label: String, action: Action| menu::Item::ButtonDisabled(label, None, TabAction(action));
+    let mut items = Vec::new();
+    let now = match (&state.current, state.playing) {
+        (Some(name), Some(_)) => fl!("live-wallpaper-now", name = crate::kron::short(name, 34)),
+        (_, None) => fl!("live-wallpaper-no-player"),
+        (None, Some(_)) => fl!("live-wallpaper-nothing"),
+    };
+    items.push(disabled(now, Action::KronNowPlaying));
+    items.push(menu::Item::Divider);
+    if state.shuffling {
+        items.push(button(fl!("live-wallpaper-next"), Action::KronNext));
+    } else {
+        items.push(disabled(fl!("live-wallpaper-next"), Action::KronNext));
+    }
+    match state.playing {
+        Some(true) => items.push(button(fl!("live-wallpaper-pause"), Action::KronPlayPause)),
+        Some(false) => items.push(button(fl!("live-wallpaper-play"), Action::KronPlayPause)),
+        None => items.push(disabled(fl!("live-wallpaper-pause"), Action::KronPlayPause)),
+    }
+    items.push(menu::Item::Divider);
+    items.push(menu::Item::CheckBox(
+        fl!("live-wallpaper-shuffle"),
+        None,
+        state.shuffling,
+        TabAction(Action::KronShuffle),
+    ));
+    items.push(menu::Item::CheckBox(
+        fl!("live-wallpaper-autostart"),
+        None,
+        state.autostart,
+        TabAction(Action::KronAutostart),
+    ));
+    items.push(button(fl!("live-wallpaper-restart"), Action::KronRestart));
+    items.push(menu::Item::Divider);
+    if state.folder.is_some() {
+        items.push(button(fl!("live-wallpaper-folder"), Action::KronOpenFolder));
+    } else {
+        items.push(disabled(
+            fl!("live-wallpaper-folder"),
+            Action::KronOpenFolder,
+        ));
+    }
+    Some(menu::Item::Folder(fl!("live-wallpaper"), items))
+}
+
 pub fn context_menu(
     tab: &Tab,
     key_binds: &HashMap<KeyBind, Action>,
@@ -294,6 +346,9 @@ pub fn context_menu(
                         fl!("change-wallpaper"),
                         Action::CosmicSettingsWallpaper,
                     ));
+                    if let Some(item) = live_wallpaper_menu(&crate::kron::snapshot()) {
+                        children.push(item);
+                    }
                     children.push(menu_item(
                         fl!("desktop-appearance"),
                         Action::CosmicSettingsDesktop,

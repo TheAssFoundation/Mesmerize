@@ -139,6 +139,13 @@ pub enum Action {
     CosmicSettingsDesktop,
     CosmicSettingsDisplays,
     CosmicSettingsWallpaper,
+    KronNext,
+    KronNowPlaying,
+    KronOpenFolder,
+    KronPlayPause,
+    KronRestart,
+    KronShuffle,
+    KronAutostart,
     DesktopViewOptions,
     Delete,
     EditHistory,
@@ -212,6 +219,13 @@ impl Action {
             Self::CosmicSettingsDesktop => Message::CosmicSettings("desktop"),
             Self::CosmicSettingsDisplays => Message::CosmicSettings("displays"),
             Self::CosmicSettingsWallpaper => Message::CosmicSettings("wallpaper"),
+            Self::KronNext => Message::Kron(crate::kron::Control::Next),
+            Self::KronNowPlaying => Message::None,
+            Self::KronOpenFolder => Message::Kron(crate::kron::Control::OpenFolder),
+            Self::KronPlayPause => Message::Kron(crate::kron::Control::PlayPause),
+            Self::KronRestart => Message::Kron(crate::kron::Control::Restart),
+            Self::KronShuffle => Message::Kron(crate::kron::Control::Shuffle),
+            Self::KronAutostart => Message::Kron(crate::kron::Control::Autostart),
             Self::Delete => Message::Delete(entity_opt),
             Self::DesktopViewOptions => Message::DesktopViewOptions,
             Self::EditHistory => Message::ToggleContextPage(ContextPage::EditHistory),
@@ -343,6 +357,9 @@ pub enum Message {
     CopyTo(Option<Entity>),
     CopyToResult(DialogResult),
     CosmicSettings(&'static str),
+    Kron(crate::kron::Control),
+    KronRefresh,
+    KronRefreshed(Result<crate::kron::State, String>),
     Cut(Option<Entity>),
     Delete(Option<Entity>),
     DesktopConfig(DesktopConfig),
@@ -2991,6 +3008,33 @@ impl Application for App {
                     }
                 }
             }
+            Message::Kron(control) => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::kron::run(control))
+                            .await
+                            .unwrap_or_else(|err| Err(err.to_string()))
+                    },
+                    |result| cosmic::action::app(Message::KronRefreshed(result)),
+                );
+            }
+            Message::KronRefresh => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(crate::kron::query)
+                            .await
+                            .map_err(|err| err.to_string())
+                    },
+                    |result| cosmic::action::app(Message::KronRefreshed(result)),
+                );
+            }
+            Message::KronRefreshed(result) => match result {
+                Ok(state) => crate::kron::store(state),
+                Err(err) => {
+                    log::warn!("live wallpaper control failed: {err}");
+                    return self.update(Message::KronRefresh);
+                }
+            },
             Message::Delete(entity_opt) => {
                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
                 if let Some(tab) = self.tab_model.data::<Tab>(entity) {
@@ -4452,6 +4496,14 @@ impl Application for App {
                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
                 // The context menu opens on right-button release, so refresh paste availability now
                 let right_click = matches!(tab_message, tab::Message::RightClick(..));
+                // Mesmerize: the desktop menu shows the live wallpaper state; read it while the button is down
+                let desktop_right_click = matches!(
+                    tab_message,
+                    tab::Message::RightClick(..) | tab::Message::RightClickBackground
+                ) && self
+                    .tab_model
+                    .data::<Tab>(entity)
+                    .is_some_and(|tab| matches!(tab.mode, tab::Mode::Desktop));
 
                 let tab_commands = match self.tab_model.data_mut::<Tab>(entity) {
                     Some(tab) => tab.update(tab_message, self.modifiers),
@@ -4461,6 +4513,9 @@ impl Application for App {
                 let mut commands = Vec::new();
                 if right_click {
                     commands.push(self.update(Message::CheckClipboard));
+                }
+                if desktop_right_click {
+                    commands.push(self.update(Message::KronRefresh));
                 }
                 for tab_command in tab_commands {
                     match tab_command {
@@ -4763,9 +4818,10 @@ impl Application for App {
                             for path in &*recently_trashed {
                                 for item in &items {
                                     if let ItemMetadata::Trash { ref entry, .. } = item.metadata
-                                        && &entry.original_path == path {
-                                            paths.push(entry.clone());
-                                        }
+                                        && &entry.original_path == path
+                                    {
+                                        paths.push(entry.clone());
+                                    }
                                 }
                             }
                         }

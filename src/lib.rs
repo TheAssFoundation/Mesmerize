@@ -23,6 +23,7 @@ pub mod dialog;
 pub mod format_time;
 pub mod item;
 mod key_bind;
+mod kron;
 pub(crate) mod large_image;
 pub(crate) mod load_image;
 mod localize;

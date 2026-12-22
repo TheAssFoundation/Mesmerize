@@ -356,6 +356,19 @@ change-wallpaper = Change wallpaper...
 desktop-appearance = Desktop appearance...
 display-settings = Display settings...
 
+## Mesmerize: live wallpaper (Kron Shuffle + Flux)
+live-wallpaper = Live wallpaper
+live-wallpaper-now = Now playing: {$name}
+live-wallpaper-nothing = Nothing playing
+live-wallpaper-no-player = Flux is not running
+live-wallpaper-next = Next video
+live-wallpaper-pause = Pause
+live-wallpaper-play = Play
+live-wallpaper-shuffle = Shuffle videos
+live-wallpaper-autostart = Start at login
+live-wallpaper-restart = Restart shuffle
+live-wallpaper-folder = Open video folder...
+
 # Menu
 
 ## File
