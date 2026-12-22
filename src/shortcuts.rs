@@ -159,6 +159,8 @@ pub struct Shortcuts(pub BTreeMap<Binding, KeyBindAction>);
 pub enum BindingSource {
     Default,
     Custom,
+    /// Mesmerize: a desktop clipboard key the terminal always owns (see [`reserved_action`])
+    Reserved,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -167,37 +169,142 @@ pub struct ResolvedBinding {
     pub source: BindingSource,
 }
 
+impl Binding {
+    /// Mesmerize: one spelling per key. Capture stores letters upper case ("C") while the shipped
+    /// defaults used to be lower case ("c"); both match the same key press, so without this a
+    /// custom entry and a default could both be bound and the hash order decided which one ran.
+    pub fn canonical(&self) -> Self {
+        let mut modifiers = Vec::new();
+        for modifier in [
+            ModifierName::Ctrl,
+            ModifierName::Shift,
+            ModifierName::Alt,
+            ModifierName::Super,
+        ] {
+            if self.modifiers.contains(&modifier) {
+                modifiers.push(modifier);
+            }
+        }
+        let key = if self.key.len() == 1 && self.key.chars().all(|c| c.is_ascii_alphabetic()) {
+            self.key.to_ascii_uppercase()
+        } else {
+            self.key.clone()
+        };
+        Self { modifiers, key }
+    }
+}
+
+/// Mesmerize desktop clipboard defaults: Ctrl+C copies the selection or, with nothing selected,
+/// sends ^C (SIGINT); Ctrl+V pastes the clipboard (bracketed when the program asked for it).
+/// Custom shortcuts cannot rebind or disable these two keys.
+pub fn reserved_bindings() -> [(Binding, KeyBindAction); 2] {
+    let ctrl = |key: &str| Binding {
+        modifiers: vec![ModifierName::Ctrl],
+        key: key.to_string(),
+    };
+    [
+        (ctrl("C"), KeyBindAction::CopyOrSigint),
+        (ctrl("V"), KeyBindAction::Paste),
+    ]
+}
+
+/// The fixed action of a reserved binding, if `binding` is one.
+pub fn reserved_action(binding: &Binding) -> Option<KeyBindAction> {
+    let binding = binding.canonical();
+    reserved_bindings()
+        .into_iter()
+        .find(|(reserved, _)| *reserved == binding)
+        .map(|(_, action)| action)
+}
+
+fn canonical_shortcuts(shortcuts: Shortcuts) -> Shortcuts {
+    Shortcuts(
+        shortcuts
+            .0
+            .into_iter()
+            .map(|(binding, action)| (binding.canonical(), action))
+            .collect(),
+    )
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ShortcutsConfig {
     defaults: Shortcuts,
+    /// As saved in the config (never rewritten here); see [`ShortcutsConfig::effective_custom`].
     pub custom: Shortcuts,
 }
 
 impl ShortcutsConfig {
     pub fn new(custom: Shortcuts) -> Self {
+        for (binding, action) in &custom.0 {
+            if let Some(reserved) = reserved_action(binding)
+                && reserved != *action
+            {
+                log::warn!(
+                    "custom shortcut {} = {:?} ignored: Mesmerize reserves it for {:?}",
+                    binding_display(binding),
+                    action,
+                    reserved
+                );
+            }
+        }
         Self {
-            defaults: fallback_shortcuts(),
+            defaults: canonical_shortcuts(fallback_shortcuts()),
             custom,
         }
     }
 
+    /// The custom entries that take effect: canonical spelling, reserved keys left out. Two saved
+    /// spellings of one key ("C" and "c") resolve to the later one in sorted order, with a warning.
+    fn effective_custom(&self) -> BTreeMap<Binding, KeyBindAction> {
+        let mut effective = BTreeMap::new();
+        for (binding, action) in &self.custom.0 {
+            if reserved_action(binding).is_some() {
+                continue;
+            }
+            let canonical = binding.canonical();
+            if let Some(previous) = effective.insert(canonical.clone(), *action)
+                && previous != *action
+            {
+                log::warn!(
+                    "custom shortcut {} saved twice: {:?} replaces {:?}",
+                    binding_display(&canonical),
+                    action,
+                    previous
+                );
+            }
+        }
+        effective
+    }
+
     pub fn key_binds(&self) -> HashMap<KeyBind, Action> {
         let mut binds = HashMap::new();
-        insert_shortcuts(&self.defaults, &mut binds, false);
-        insert_shortcuts(&self.custom, &mut binds, true);
+        insert_shortcuts(self.defaults.0.iter(), &mut binds, false);
+        insert_shortcuts(self.effective_custom().iter(), &mut binds, true);
+        let reserved = reserved_bindings();
+        insert_shortcuts(reserved.iter().map(|(b, a)| (b, a)), &mut binds, false);
         binds
     }
 
     pub fn bindings_for_action(&self, action: KeyBindAction) -> (Vec<ResolvedBinding>, bool) {
+        let custom = self.effective_custom();
         let mut bindings = Vec::new();
+        for (binding, reserved) in reserved_bindings() {
+            if reserved == action {
+                bindings.push(ResolvedBinding {
+                    binding,
+                    source: BindingSource::Reserved,
+                });
+            }
+        }
 
         let mut changed = false;
         for (binding, default_action) in &self.defaults.0 {
-            if *default_action != action {
+            if *default_action != action || reserved_action(binding).is_some() {
                 continue;
             }
 
-            match self.custom.0.get(binding) {
+            match custom.get(binding) {
                 Some(KeyBindAction::Disable) => {
                     changed = true;
                 }
@@ -207,8 +314,10 @@ impl ShortcutsConfig {
                             binding: binding.clone(),
                             source: BindingSource::Custom,
                         });
-                        changed = true;
                     }
+                    // Mesmerize: a default key taken by another action is a change too, so the
+                    // reset button shows (reset_action already gives the key back).
+                    changed = true;
                 }
                 None => bindings.push(ResolvedBinding {
                     binding: binding.clone(),
@@ -217,7 +326,7 @@ impl ShortcutsConfig {
             }
         }
 
-        for (binding, custom_action) in &self.custom.0 {
+        for (binding, custom_action) in &custom {
             if *custom_action == action
                 && !bindings.iter().any(|resolved| resolved.binding == *binding)
             {
@@ -233,23 +342,28 @@ impl ShortcutsConfig {
     }
 
     pub fn action_for_binding(&self, binding: &Binding) -> Option<KeyBindAction> {
-        if let Some(action) = self.custom.0.get(binding) {
+        if let Some(reserved) = reserved_action(binding) {
+            return Some(reserved);
+        }
+        let binding = binding.canonical();
+        if let Some(action) = self.effective_custom().get(&binding) {
             if *action == KeyBindAction::Disable {
                 return None;
             }
             return Some(*action);
         }
 
-        self.defaults.0.get(binding).copied()
+        self.defaults.0.get(&binding).copied()
     }
 
     pub fn reset_action(&mut self, reset_action: KeyBindAction) {
+        let defaults = &self.defaults;
         self.custom.0.retain(|binding, action| {
             if *action == reset_action {
                 // Remove any matching bindings
                 return false;
             }
-            if let Some(default_action) = self.defaults.0.get(binding)
+            if let Some(default_action) = defaults.0.get(&binding.canonical())
                 && *default_action == reset_action
             {
                 // Remove binding that overrode a default
@@ -411,13 +525,13 @@ pub fn binding_from_key(modifiers: Modifiers, key: Key) -> Option<Binding> {
     })
 }
 
-fn insert_shortcuts(
-    shortcuts: &Shortcuts,
+fn insert_shortcuts<'a>(
+    shortcuts: impl Iterator<Item = (&'a Binding, &'a KeyBindAction)>,
     binds: &mut HashMap<KeyBind, Action>,
     allow_disable: bool,
 ) {
-    for (binding, action) in &shortcuts.0 {
-        let key_bind = match binding.to_key_bind() {
+    for (binding, action) in shortcuts {
+        let key_bind = match binding.canonical().to_key_bind() {
             Some(key_bind) => key_bind,
             None => {
                 log::warn!("invalid key binding: {:?}", binding);
@@ -451,66 +565,26 @@ fn fallback_shortcuts() -> Shortcuts {
         }};
     }
 
-    // Standard key bindings
-    bind!([Ctrl, Shift], "A", SelectAll);
-    bind!([Ctrl, Shift], "C", Copy);
-    bind!([Ctrl], "c", CopyOrSigint);
-    bind!([Ctrl, Shift], "F", Find);
-    bind!([Ctrl, Shift], "N", WindowNew);
-    bind!([Ctrl, Shift], "Q", WindowClose);
-    bind!([Ctrl, Shift], "T", TabNew);
-    bind!([Ctrl, Shift], "V", Paste);
-    bind!([Shift], "Insert", PastePrimary);
-    bind!([Ctrl, Shift], "W", TabClose);
-    bind!([Ctrl], ",", Settings);
+    // Mesmerize desktop defaults (the owner's terminal set): conventional desktop shortcuts first.
+    // Ctrl+A/F/T/W and friends take precedence over the shell's Emacs keys on purpose; Ctrl+C and
+    // Ctrl+V are also reserved (see reserved_bindings), so custom shortcuts cannot change them.
+    bind!([Ctrl], "A", SelectAll);
+    bind!([Ctrl], "C", CopyOrSigint);
+    bind!([Ctrl], "V", Paste);
+    bind!([Ctrl], "F", Find);
+    bind!([Ctrl], "T", TabNew);
+    bind!([Ctrl], "W", TabClose);
+    bind!([Shift], "F1", Settings);
     bind!([], "F11", ToggleFullscreen);
 
-    // Ctrl+Alt+D splits horizontally, Ctrl+Alt+R splits vertically, Ctrl+Shift+X maximizes split
-    //TODO: Adjust bindings as desired by UX
-    bind!([Ctrl, Alt], "d", PaneSplitHorizontal);
-    bind!([Ctrl, Alt], "r", PaneSplitVertical);
-    bind!([Ctrl, Shift], "X", PaneToggleMaximized);
-    #[cfg(feature = "password_manager")]
-    bind!([Ctrl, Alt], "p", PasswordManager);
-
     // Ctrl+Tab and Ctrl+Shift+Tab cycle through tabs
-    // Ctrl+Tab is not a special key for terminals and is free to use
     bind!([Ctrl], "Tab", TabNext);
     bind!([Ctrl, Shift], "Tab", TabPrev);
 
-    // Ctrl+Shift+PageUp/Down move tabs left and right
-    bind!([Ctrl, Shift], "PageUp", TabMoveLeft);
-    bind!([Ctrl, Shift], "PageDown", TabMoveRight);
-
-    // Ctrl+Shift+# activates tabs by index
-    bind!([Ctrl, Shift], "1", TabActivate0);
-    bind!([Ctrl, Shift], "2", TabActivate1);
-    bind!([Ctrl, Shift], "3", TabActivate2);
-    bind!([Ctrl, Shift], "4", TabActivate3);
-    bind!([Ctrl, Shift], "5", TabActivate4);
-    bind!([Ctrl, Shift], "6", TabActivate5);
-    bind!([Ctrl, Shift], "7", TabActivate6);
-    bind!([Ctrl, Shift], "8", TabActivate7);
-    bind!([Ctrl, Shift], "9", TabActivate8);
-
-    // Ctrl+0, Ctrl+-, and Ctrl+= are not special keys for terminals and are free to use
+    // Zoom
     bind!([Ctrl], "0", ZoomReset);
     bind!([Ctrl], "-", ZoomOut);
     bind!([Ctrl], "=", ZoomIn);
-    bind!([Ctrl], "+", ZoomIn);
-
-    // Ctrl+Arrows and Ctrl+HJKL move between splits
-    bind!([Ctrl, Shift], "ArrowLeft", PaneFocusLeft);
-    bind!([Ctrl, Shift], "H", PaneFocusLeft);
-    bind!([Ctrl, Shift], "ArrowDown", PaneFocusDown);
-    bind!([Ctrl, Shift], "J", PaneFocusDown);
-    bind!([Ctrl, Shift], "ArrowUp", PaneFocusUp);
-    bind!([Ctrl, Shift], "K", PaneFocusUp);
-    bind!([Ctrl, Shift], "ArrowRight", PaneFocusRight);
-    bind!([Ctrl, Shift], "L", PaneFocusRight);
-
-    // CTRL+Alt+L clears the scrollback.
-    bind!([Ctrl, Alt], "L", ClearScrollback);
 
     Shortcuts(shortcuts)
 }
@@ -585,4 +659,152 @@ fn is_modifier_only_key(key: &Key) -> bool {
                 | Named::Super
         )
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(modifiers: &[ModifierName], key: &str) -> Binding {
+        Binding {
+            modifiers: modifiers.to_vec(),
+            key: key.to_string(),
+        }
+    }
+
+    fn sorted(config: &ShortcutsConfig) -> Vec<String> {
+        let mut binds: Vec<String> = config
+            .key_binds()
+            .into_iter()
+            .map(|(key_bind, action)| format!("{key_bind:?} => {action:?}"))
+            .collect();
+        binds.sort();
+        binds
+    }
+
+    /// Which actions a key press would run (any spelling of the key).
+    fn actions_for(config: &ShortcutsConfig, modifiers: Modifiers, key: &str) -> Vec<Action> {
+        config
+            .key_binds()
+            .into_iter()
+            .filter(|(key_bind, _)| key_bind.matches(modifiers, &Key::Character(key.into()), None))
+            .map(|(_, action)| action)
+            .collect()
+    }
+
+    fn owner_file() -> Shortcuts {
+        ron::from_str(include_str!("testdata/owner-shortcuts-2026-12-21.ron")).unwrap()
+    }
+
+    #[test]
+    fn owner_file_resolves_to_the_shipped_defaults() {
+        // The owner's saved custom shortcuts (2026-12-21) are the Mesmerize defaults, except that
+        // their Ctrl+C = Copy entry (copy only, no SIGINT) gives way to the reserved copy-or-SIGINT.
+        let owner = ShortcutsConfig::new(owner_file());
+        let shipped = ShortcutsConfig::new(Shortcuts::default());
+        assert_eq!(sorted(&owner), sorted(&shipped));
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_v_cannot_be_rebound_or_disabled() {
+        let mut custom = BTreeMap::new();
+        custom.insert(binding(&[ModifierName::Ctrl], "c"), KeyBindAction::Disable);
+        custom.insert(binding(&[ModifierName::Ctrl], "C"), KeyBindAction::Copy);
+        custom.insert(binding(&[ModifierName::Ctrl], "v"), KeyBindAction::Disable);
+        custom.insert(binding(&[ModifierName::Ctrl], "V"), KeyBindAction::TabNew);
+        let config = ShortcutsConfig::new(Shortcuts(custom));
+        for key in ["c", "C"] {
+            assert_eq!(
+                actions_for(&config, Modifiers::CTRL, key),
+                vec![Action::CopyOrSigint]
+            );
+        }
+        for key in ["v", "V"] {
+            assert_eq!(
+                actions_for(&config, Modifiers::CTRL, key),
+                vec![Action::Paste]
+            );
+        }
+        let ctrl_c = binding(&[ModifierName::Ctrl], "c");
+        assert_eq!(
+            config.action_for_binding(&ctrl_c),
+            Some(KeyBindAction::CopyOrSigint)
+        );
+        let (copy, _) = config.bindings_for_action(KeyBindAction::Copy);
+        assert!(
+            copy.is_empty(),
+            "the ignored Ctrl+C = Copy entry must not be listed: {copy:?}"
+        );
+        let (paste, _) = config.bindings_for_action(KeyBindAction::Paste);
+        assert_eq!(paste[0].source, BindingSource::Reserved);
+    }
+
+    #[test]
+    fn a_captured_spelling_replaces_the_default_instead_of_doubling_it() {
+        // Capture saves "T"; the default is the same key. One binding, the custom one, must remain.
+        let mut custom = BTreeMap::new();
+        custom.insert(binding(&[ModifierName::Ctrl], "T"), KeyBindAction::ZoomIn);
+        let config = ShortcutsConfig::new(Shortcuts(custom));
+        assert_eq!(
+            actions_for(&config, Modifiers::CTRL, "t"),
+            vec![Action::ZoomIn]
+        );
+        let lower = binding(&[ModifierName::Ctrl], "t");
+        assert_eq!(
+            config.action_for_binding(&lower),
+            Some(KeyBindAction::ZoomIn)
+        );
+        let (tab_new, changed) = config.bindings_for_action(KeyBindAction::TabNew);
+        assert!(tab_new.is_empty() && changed);
+    }
+
+    #[test]
+    fn no_key_press_has_two_actions() {
+        for config in [
+            ShortcutsConfig::new(Shortcuts::default()),
+            ShortcutsConfig::new(owner_file()),
+        ] {
+            let binds = config.key_binds();
+            for (a, _) in &binds {
+                let twins = binds
+                    .keys()
+                    .filter(|b| {
+                        a.modifiers == b.modifiers
+                            && format!("{:?}", a.key).eq_ignore_ascii_case(&format!("{:?}", b.key))
+                    })
+                    .count();
+                assert_eq!(twins, 1, "{a:?} is bound more than once");
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_defaults() {
+        let config = ShortcutsConfig::new(Shortcuts::default());
+        let c = Modifiers::CTRL;
+        for (key, action) in [
+            ("a", Action::SelectAll),
+            ("c", Action::CopyOrSigint),
+            ("f", Action::Find),
+            ("t", Action::TabNew),
+            ("v", Action::Paste),
+            ("w", Action::TabClose),
+            ("-", Action::ZoomOut),
+            ("=", Action::ZoomIn),
+            ("0", Action::ZoomReset),
+        ] {
+            assert_eq!(actions_for(&config, c, key), vec![action], "Ctrl+{key}");
+        }
+        // The old Ctrl+Shift clipboard keys are gone: those key presses go to the program.
+        for key in ["C", "V"] {
+            assert!(
+                actions_for(&config, c | Modifiers::SHIFT, key).is_empty(),
+                "Ctrl+Shift+{key}"
+            );
+        }
+        assert!(
+            actions_for(&config, c, "u").is_empty(),
+            "Ctrl+U stays with the shell"
+        );
+    }
 }

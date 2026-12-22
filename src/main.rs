@@ -525,6 +525,8 @@ pub struct App {
     profile_expanded: Option<ProfileId>,
     show_advanced_font_settings: bool,
     shortcut_capture: Option<shortcuts::KeyBindAction>,
+    /// Mesmerize: the last capture landed on a reserved clipboard key (action, binding)
+    shortcut_reserved: Option<(shortcuts::KeyBindAction, shortcuts::Binding)>,
     shortcut_conflict: Option<ShortcutConflict>,
     shortcut_conflict_overlay_restore: Option<bool>,
     shortcut_search_focus: Cell<bool>,
@@ -662,6 +664,7 @@ impl App {
 
     fn shortcut_page_toggle(&mut self) {
         self.shortcut_capture = None;
+        self.shortcut_reserved = None;
         self.clear_shortcut_conflict();
         self.shortcut_search_focus
             .set(self.core.window.show_context);
@@ -1082,21 +1085,50 @@ impl App {
                 } else {
                     for resolved in bindings {
                         list = list.list_item_padding(pad_binding);
-                        list = list.add(
-                            widget::settings::item::builder(shortcuts::binding_display(
-                                &resolved.binding,
-                            ))
-                            .control(
-                                widget::button::custom(icon_cache_get("edit-delete-symbolic", 16))
+                        let item = widget::settings::item::builder(shortcuts::binding_display(
+                            &resolved.binding,
+                        ));
+                        if resolved.source == shortcuts::BindingSource::Reserved {
+                            // Mesmerize: fixed clipboard key, shown with a lock instead of delete
+                            list = list.add(item.control(widget::tooltip(
+                                icon_cache_get("changes-prevent-symbolic", 16),
+                                widget::text::body(fl!("shortcut-reserved-tooltip")),
+                                widget::tooltip::Position::Top,
+                            )));
+                        } else {
+                            list = list.add(
+                                item.control(
+                                    widget::button::custom(icon_cache_get(
+                                        "edit-delete-symbolic",
+                                        16,
+                                    ))
                                     .class(style::Button::Icon)
-                                    .on_press(Message::ShortcutRemove(
-                                        resolved.binding.clone(),
-                                        resolved.source,
-                                    )),
-                            ),
-                        );
+                                    .on_press(
+                                        Message::ShortcutRemove(
+                                            resolved.binding.clone(),
+                                            resolved.source,
+                                        ),
+                                    ),
+                                ),
+                            );
+                        }
                         list = list.divider_padding(div_binding);
                     }
+                }
+
+                if let Some((reserved_for, binding)) = &self.shortcut_reserved
+                    && *reserved_for == action
+                {
+                    let fixed = shortcuts::reserved_action(binding)
+                        .map(shortcuts::action_label)
+                        .unwrap_or_default();
+                    list = list.list_item_padding(pad_binding);
+                    list = list.add(widget::text::body(fl!(
+                        "shortcut-reserved",
+                        binding = shortcuts::binding_display(binding),
+                        action = fixed
+                    )));
+                    list = list.divider_padding(div_binding);
                 }
 
                 if self.shortcut_capture == Some(action) {
@@ -1882,6 +1914,7 @@ impl Application for App {
             profile_expanded: None,
             show_advanced_font_settings: false,
             shortcut_capture: None,
+            shortcut_reserved: None,
             shortcut_conflict: None,
             shortcut_conflict_overlay_restore: None,
             shortcut_search_focus: Cell::new(true),
@@ -2447,6 +2480,14 @@ impl Application for App {
                 if let Some(action) = self.shortcut_capture {
                     if let Some(binding) = shortcuts::binding_from_key(modifiers, key) {
                         self.shortcut_capture = None;
+                        // Mesmerize: Ctrl+C / Ctrl+V are not up for reassignment; say so instead
+                        // of saving an entry that would be ignored.
+                        if let Some(reserved) = shortcuts::reserved_action(&binding) {
+                            if reserved != action {
+                                self.shortcut_reserved = Some((action, binding));
+                            }
+                            return Task::none();
+                        }
                         if let Some(existing_action) =
                             self.shortcuts_config.action_for_binding(&binding)
                         {
@@ -2521,9 +2562,11 @@ impl Application for App {
             }
             Message::ShortcutCaptureCancel => {
                 self.shortcut_capture = None;
+                self.shortcut_reserved = None;
             }
             Message::ShortcutCaptureStart(action) => {
                 self.shortcut_capture = Some(action);
+                self.shortcut_reserved = None;
             }
             Message::ShortcutConflictCancel => {
                 self.clear_shortcut_conflict();
@@ -2545,6 +2588,7 @@ impl Application for App {
                     shortcuts::BindingSource::Custom => {
                         self.shortcuts_config.custom.0.remove(&binding);
                     }
+                    shortcuts::BindingSource::Reserved => return Task::none(),
                 }
                 self.save_shortcuts_custom();
             }
