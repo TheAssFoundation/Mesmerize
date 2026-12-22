@@ -110,6 +110,30 @@ pub enum InputBackendId {
     VirtualKeyboard,
 }
 
+/// Implicit pointer grab, per seat: while a button is held, the pointer keeps the surface (and its origin)
+/// that received the press, so motion and the release still reach it when the cursor leaves that surface.
+/// Wayland clients expect this; without it a drag started in a popup loses its release when the cursor
+/// crosses into another surface.
+#[derive(Default)]
+pub struct HeldPointerFocus(std::sync::Mutex<HeldPointerState>);
+
+#[derive(Default)]
+struct HeldPointerState {
+    buttons: u32,
+    focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
+}
+
+/// The press target while at least one button is held, if any.
+pub(crate) fn held_pointer_focus(seat: &Seat<State>) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
+    let held = seat.user_data().get::<HeldPointerFocus>()?;
+    let state = held.0.lock().ok()?;
+    if state.buttons > 0 {
+        state.focus.clone()
+    } else {
+        None
+    }
+}
+
 /// Used for debouncing focus updates due to pointer motion, if after the focus change is
 /// triggered the event will cancel if the pointer moves to the original target
 #[derive(Debug)]
@@ -682,6 +706,8 @@ impl State {
                             .map(|(target, pos)| (target, pos.as_logical()))
                     };
 
+                    // Implicit grab: while a button is held, motion stays with the press target.
+                    let new_under = held_pointer_focus(&seat).or(new_under);
                     drop(shell);
                     if pointer_confined && new_under.is_none() {
                         ptr.frame(self);
@@ -802,6 +828,8 @@ impl State {
                     let serial = SERIAL_COUNTER.next_serial();
                     let under = State::surface_under(position, &output, &self.common.shell.write())
                         .map(|(target, pos)| (target, pos.as_logical()));
+                    // Implicit grab, absolute devices (EI, tablets): motion stays with the press target.
+                    let under = held_pointer_focus(&seat).or(under);
 
                     let ptr = seat.get_pointer().unwrap();
                     ptr.motion(
@@ -1079,6 +1107,29 @@ impl State {
                 }
 
                 let ptr = seat.get_pointer().unwrap();
+                // Implicit grab bookkeeping: remember where the first press landed, count held buttons.
+                seat.user_data().insert_if_missing(HeldPointerFocus::default);
+                if let Some(held) = seat.user_data().get::<HeldPointerFocus>()
+                    && let Ok(mut held) = held.0.lock()
+                {
+                    match event.state() {
+                        ButtonState::Pressed => {
+                            if held.buttons == 0 {
+                                let shell = self.common.shell.read();
+                                held.focus = State::surface_under(
+                                    ptr.current_location().as_global(),
+                                    &seat.active_output(),
+                                    &shell,
+                                )
+                                .map(|(target, pos)| (target, pos.as_logical()));
+                            }
+                            held.buttons += 1;
+                        }
+                        ButtonState::Released => {
+                            held.buttons = held.buttons.saturating_sub(1);
+                        }
+                    }
+                }
                 if pass_event {
                     ptr.button(
                         self,

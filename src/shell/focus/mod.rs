@@ -889,6 +889,8 @@ fn update_pointer_focus(state: &mut State, seat: &Seat<State>) {
         let under = State::surface_under(position, &output, &shell)
             .map(|(target, pos)| (target, pos.as_logical()));
         drop(shell);
+        // Implicit grab: while a button is held, the press target keeps the pointer focus.
+        let under = crate::input::held_pointer_focus(seat).or(under);
 
         if pointer.current_focus().as_ref() != under.as_ref().map(|(target, _)| target) {
             pointer.motion(
