@@ -2,7 +2,7 @@
 name = "mesmerize-theme"
 version = "0.1.0"
 edition = "2024"
-description = "List and switch COSMIC theme bundles from scripts (Mesmerize Desk), through cosmic-settings' own bundle store"
+description = "List and switch COSMIC theme bundles from scripts, through cosmic-settings' own bundle store"
 license = "GPL-3.0-only"
 
 [dependencies]
