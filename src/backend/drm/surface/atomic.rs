@@ -818,23 +818,73 @@ impl AtomicDrmSurface {
                         })?
                         .interface();
 
-                    // see: https://gitlab.freedesktop.org/drm/amd/-/issues/2200#note_2159982
-                    // Currently setting VRR for HDMI connectors will cause flickering despite not needing `ALLOW_MODESET`
-                    // TODO: Once the kernel is fixed, do actual test commits with and without `ALLOW_MODESET`.
-                    return Ok(
-                        match ValueType::Boolean.convert_value(value).as_boolean().unwrap() {
-                            true if interface == Interface::HDMIA || interface == Interface::HDMIB => {
-                                VrrSupport::RequiresModeset
-                            }
-                            true => VrrSupport::Supported,
-                            false => VrrSupport::NotSupported,
-                        },
-                    );
+                    let capable = ValueType::Boolean.convert_value(value).as_boolean().unwrap();
+                    let hdmi = interface == Interface::HDMIA || interface == Interface::HDMIB;
+                    // Ask the kernel instead of assuming: a TEST_ONLY commit that
+                    // toggles VRR_ENABLED without `ALLOW_MODESET`. Whether a display
+                    // blanks on such a toggle (some HDMI TVs do, see
+                    // https://gitlab.freedesktop.org/drm/amd/-/issues/2200) is not
+                    // visible to software; that is the compositor's policy to apply.
+                    let toggle = if capable {
+                        self.vrr_toggle_without_modeset(&props)
+                    } else {
+                        None
+                    };
+                    return Ok(classify_vrr_support(capable, toggle, hdmi));
                 }
             }
         }
 
         Ok(VrrSupport::NotSupported)
+    }
+
+    /// Whether the kernel accepts toggling `VRR_ENABLED` on this CRTC without a
+    /// modeset, by a TEST_ONLY commit of the current state with VRR flipped.
+    /// `None` when that can not be tested now: the surface is inactive or a
+    /// change (a modeset) is still pending.
+    fn vrr_toggle_without_modeset(&self, prop_mapping: &PropMapping) -> Option<bool> {
+        let current = self.state.read().unwrap();
+        let pending = self.pending.read().unwrap();
+        if !current.active || *current != *pending || pending.connectors.is_empty() {
+            return None;
+        }
+        let test_buffer = self.create_test_buffer(pending.mode.size(), self.plane).ok()?;
+        let plane_config = PlaneState {
+            handle: self.plane,
+            config: Some(PlaneConfig {
+                src: Rectangle::from_size(pending.mode.size().into()).to_f64(),
+                dst: Rectangle::from_size(
+                    (pending.mode.size().0 as i32, pending.mode.size().1 as i32).into(),
+                ),
+                transform: Transform::Normal,
+                alpha: 1.0,
+                damage_clips: None,
+                fb: test_buffer.fb,
+                fence: None,
+            }),
+        };
+        let req = AtomicRequest::build_request(
+            prop_mapping,
+            self.crtc,
+            Some(pending.blob),
+            !pending.vrr,
+            Some(pending.color_raw),
+            &pending.connectors,
+            &[],
+            [&plane_config],
+        )
+        .ok()?;
+        let accepted = self
+            .fd
+            .atomic_commit(AtomicCommitFlags::TEST_ONLY, req.build().ok()?)
+            .is_ok();
+        debug!(
+            crtc = ?self.crtc,
+            from = pending.vrr,
+            accepted,
+            "VRR toggle without modeset, TEST_ONLY"
+        );
+        Some(accepted)
     }
 
     pub fn vrr_enabled(&self) -> bool {
@@ -1965,6 +2015,21 @@ impl<'a> AtomicRequest<'a> {
     }
 }
 
+/// VRR support from what the kernel reports: `capable` is the connector's
+/// `vrr_capable`, `toggle_without_modeset` the result of a TEST_ONLY commit
+/// toggling `VRR_ENABLED` without `ALLOW_MODESET` (`None`: not testable now).
+/// Only when the toggle could not be tested does an HDMI connector keep the
+/// former conservative answer, since some HDMI TVs blank on a toggle.
+fn classify_vrr_support(capable: bool, toggle_without_modeset: Option<bool>, hdmi: bool) -> VrrSupport {
+    match (capable, toggle_without_modeset) {
+        (false, _) => VrrSupport::NotSupported,
+        (true, Some(true)) => VrrSupport::Supported,
+        (true, Some(false)) => VrrSupport::RequiresModeset,
+        (true, None) if hdmi => VrrSupport::RequiresModeset,
+        (true, None) => VrrSupport::Supported,
+    }
+}
+
 #[cfg(test)]
 mod test {
     use crate::{
@@ -1973,6 +2038,25 @@ mod test {
     };
 
     use super::AtomicDrmSurface;
+
+    #[test]
+    fn vrr_support_follows_the_kernel_test() {
+        use super::{VrrSupport::*, classify_vrr_support as c};
+        // not capable: never supported, whatever else is known
+        for hdmi in [false, true] {
+            for toggle in [None, Some(false), Some(true)] {
+                assert_eq!(c(false, toggle, hdmi), NotSupported);
+            }
+        }
+        // the kernel test decides, for HDMI as for anything else
+        assert_eq!(c(true, Some(true), true), Supported);
+        assert_eq!(c(true, Some(true), false), Supported);
+        assert_eq!(c(true, Some(false), true), RequiresModeset);
+        assert_eq!(c(true, Some(false), false), RequiresModeset);
+        // untestable: HDMI stays conservative
+        assert_eq!(c(true, None, true), RequiresModeset);
+        assert_eq!(c(true, None, false), Supported);
+    }
 
     fn is_send<S: Send>() {}
 
