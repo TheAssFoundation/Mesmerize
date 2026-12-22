@@ -119,7 +119,9 @@ pub struct HeldPointerFocus(std::sync::Mutex<HeldPointerState>);
 
 #[derive(Default)]
 struct HeldPointerState {
-    buttons: u32,
+    /// Buttons currently down, by evdev code. A set, not a count: a duplicated press or a
+    /// missed release must not leave the grab stuck on after the button is let go.
+    buttons: Vec<u32>,
     focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
 }
 
@@ -127,7 +129,7 @@ struct HeldPointerState {
 pub(crate) fn held_pointer_focus(seat: &Seat<State>) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
     let held = seat.user_data().get::<HeldPointerFocus>()?;
     let state = held.0.lock().ok()?;
-    if state.buttons > 0 {
+    if !state.buttons.is_empty() {
         state.focus.clone()
     } else {
         None
@@ -1107,14 +1109,20 @@ impl State {
                 }
 
                 let ptr = seat.get_pointer().unwrap();
-                // Implicit grab bookkeeping: remember where the first press landed, count held buttons.
+                // The press target while this button is still held (read before a release clears it).
+                let release_target = if event.state() == ButtonState::Released {
+                    held_pointer_focus(&seat)
+                } else {
+                    None
+                };
+                // Implicit grab bookkeeping: remember where the first press landed, track held buttons.
                 seat.user_data().insert_if_missing(HeldPointerFocus::default);
                 if let Some(held) = seat.user_data().get::<HeldPointerFocus>()
                     && let Ok(mut held) = held.0.lock()
                 {
                     match event.state() {
                         ButtonState::Pressed => {
-                            if held.buttons == 0 {
+                            if held.buttons.is_empty() {
                                 let shell = self.common.shell.read();
                                 held.focus = State::surface_under(
                                     ptr.current_location().as_global(),
@@ -1123,12 +1131,32 @@ impl State {
                                 )
                                 .map(|(target, pos)| (target, pos.as_logical()));
                             }
-                            held.buttons += 1;
+                            if !held.buttons.contains(&button) {
+                                held.buttons.push(button);
+                            }
                         }
                         ButtonState::Released => {
-                            held.buttons = held.buttons.saturating_sub(1);
+                            held.buttons.retain(|b| *b != button);
+                            if held.buttons.is_empty() {
+                                held.focus = None;
+                            }
                         }
                     }
+                }
+                // A release always goes to the press target: if focus drifted meanwhile (popup moved,
+                // focus refreshed), move it back first so the client that got the press gets the release.
+                if let Some((target, loc)) = release_target
+                    && ptr.current_focus().as_ref() != Some(&target)
+                {
+                    ptr.motion(
+                        self,
+                        Some((target, loc)),
+                        &smithay::input::pointer::MotionEvent {
+                            location: ptr.current_location(),
+                            serial,
+                            time: event.time(),
+                        },
+                    );
                 }
                 if pass_event {
                     ptr.button(

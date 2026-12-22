@@ -467,6 +467,8 @@ fn update_focus_state(
 
                 let focus = State::surface_under(new_pos, &output, &shell)
                     .map(|(focus, loc)| (focus, loc.as_logical()));
+                // Implicit grab: a focus refresh while a button is held keeps the press target.
+                let focus = crate::input::held_pointer_focus(seat).or(focus);
                 //drop here to avoid multiple borrows
                 mem::drop(shell);
                 seat.get_pointer().unwrap().motion(
