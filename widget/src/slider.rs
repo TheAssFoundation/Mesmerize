@@ -449,11 +449,11 @@ where
                         shell.capture_event();
                     }
                 }
+                // A drag ends only when the button is released. Leaving or re-entering the
+                // surface keeps the grip, so the value follows the pointer while it is held.
                 Event::Mouse(mouse::Event::ButtonReleased(
                     mouse::Button::Left,
                 ))
-                | Event::Mouse(mouse::Event::CursorLeft)
-                | Event::Mouse(mouse::Event::CursorEntered)
                 | Event::Touch(touch::Event::FingerLifted { .. })
                 | Event::Touch(touch::Event::FingerLost { .. }) => {
                     if state.is_dragging {
@@ -466,20 +466,12 @@ where
                 Event::Mouse(mouse::Event::CursorMoved { .. })
                 | Event::Touch(touch::Event::FingerMoved { .. }) => {
                     if state.is_dragging {
-                        let position = cursor.land().position();
-                        let outside = position.is_none_or(|position| {
-                            !viewport.contains(position)
-                        });
-
-                        if outside {
-                            if let Some(on_release) = self.on_release.clone() {
-                                shell.publish(on_release);
-                            }
-                            state.is_dragging = false;
-                        } else {
-                            let _ = position.and_then(locate).map(change);
-                            shell.capture_event();
+                        // Outside the viewport the position still locates: locate() clamps to the
+                        // range ends, so the value stays at min or max while the button is held.
+                        if let Some(position) = cursor.land().position() {
+                            let _ = locate(position).map(change);
                         }
+                        shell.capture_event();
                     }
                 }
                 Event::Mouse(mouse::Event::WheelScrolled { delta })
