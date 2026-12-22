@@ -12,6 +12,8 @@ pub mod gtk4_output;
 pub mod qt56ct_output;
 /// Module for outputting the Cosmic qt theme type as kdeglobals
 pub mod qt_output;
+/// Module for writing the COSMIC palette as a KDE colour scheme (Mesmerize)
+pub mod kde_colors_output;
 
 pub mod vs_code;
 
