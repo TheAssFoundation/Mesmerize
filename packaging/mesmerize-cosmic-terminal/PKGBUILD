@@ -1,16 +1,13 @@
 # Mesmerize: conventional desktop clipboard in the terminal.
-#  - mesmerize-cosmic-terminal: COSMIC Terminal with the Mesmerize desktop shortcuts. Ctrl+C copies the
-#    selection or, with nothing selected, sends ^C (SIGINT); Ctrl+V pastes (bracketed when the program asks).
-#    Both are reserved: custom shortcuts cannot rebind or disable them, and Settings shows them locked.
-#    Also fixes custom shortcuts silently shadowing defaults ("C" vs "c" spellings of one key).
-#  - mesmerize-readline-defaults: system-wide readline defaults without touching readline's /etc/inputrc:
-#    /etc/profile.d/mesmerize-readline.sh points INPUTRC at /usr/share/mesmerize/readline/inputrc, which
-#    reads /etc/inputrc, drops the legacy Ctrl+V quoted-insert, then reads ~/.inputrc.
+# COSMIC Terminal with the Mesmerize desktop shortcuts. Ctrl+C copies the selection or, with nothing
+# selected, sends ^C (SIGINT); Ctrl+V pastes (bracketed when the program asks). Both are reserved: custom
+# shortcuts cannot rebind or disable them, and Settings shows them locked. Also fixes custom shortcuts
+# silently shadowing defaults ("C" vs "c" spellings of one key). Needs mesmerize-readline, so Bash does
+# not take the Ctrl+V of a paste as quoted-insert.
 #
 # cosmic-term is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
-pkgbase=mesmerize-cosmic-terminal
-pkgname=(mesmerize-cosmic-terminal mesmerize-readline-defaults)
-pkgver=1.12.0.mz1
+pkgname=mesmerize-cosmic-terminal
+pkgver=1.12.0.mz2
 pkgrel=1
 epoch=1
 arch=(x86_64)
@@ -21,13 +18,9 @@ _tag=epoch-1.12.0
 _commit=92b3fb5451e28d27059c2adc5379b6aee420b8c9
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-term.git#tag=${_tag}"
-        0001-desktop-clipboard-defaults.patch
-        mesmerize-readline.sh
-        inputrc)
+        0001-desktop-clipboard-defaults.patch)
 b2sums=('SKIP'
-        '39afb6b8141b67513cb15776109e828516eea908bcd2618d817f6baba5dc62c294d0fcbb6c1dd85b59e4fefca60f25d30c4ac42a3442b422d121b5e3c9193b18'
-        '2541f3f3307050f0acd9e1f329f9bb7336bb4a662d21dc216971b9a04148a3186611fbf5ce7185782029d601ac9dfce68fbd9887a4aa39e3f1ab27d452aff207'
-        'de937056c4960770c1022c47d02dd559755467874db0d715d891c87ded80dfd7fa74837467ba254a973569269ab54c9dafccb8f65c66cc5670efd81a00ece72c')
+        '39afb6b8141b67513cb15776109e828516eea908bcd2618d817f6baba5dc62c294d0fcbb6c1dd85b59e4fefca60f25d30c4ac42a3442b422d121b5e3c9193b18')
 
 prepare() {
   cd cosmic-term
@@ -47,10 +40,10 @@ check() {
   cargo test --release --frozen -- shortcuts::
 }
 
-package_mesmerize-cosmic-terminal() {
+package() {
   pkgdesc='COSMIC terminal emulator (Mesmerize: Ctrl+C copy-or-interrupt, Ctrl+V paste, desktop shortcuts)'
   groups=(cosmic)
-  depends=(libgcc glibc libxkbcommon wayland cosmic-icon-theme mesmerize-readline-defaults)
+  depends=(libgcc glibc libxkbcommon wayland cosmic-icon-theme mesmerize-readline)
   provides=("cosmic-terminal=1:1.12.0")
   conflicts=(cosmic-terminal)
   cd cosmic-term
@@ -64,11 +57,3 @@ package_mesmerize-cosmic-terminal() {
   done
 }
 
-package_mesmerize-readline-defaults() {
-  pkgdesc='Mesmerize readline defaults: Ctrl+V is paste, not quoted-insert (keeps /etc/inputrc and ~/.inputrc)'
-  arch=(any)
-  license=(GPL-3.0-only)
-  depends=(readline)
-  install -Dm0644 mesmerize-readline.sh "$pkgdir/etc/profile.d/mesmerize-readline.sh"
-  install -Dm0644 inputrc "$pkgdir/usr/share/mesmerize/readline/inputrc"
-}

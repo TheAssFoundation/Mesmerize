@@ -1,0 +1,65 @@
+# Mesmerize: GNU readline with the desktop Ctrl+V default.
+# Ctrl+V is the desktop paste key and the terminal handles it (Mesmerize's COSMIC Terminal pastes and never
+# sends ^V). In a terminal that does pass ^V on, stock readline's quoted-insert on Ctrl+V swallows the start
+# of the paste that follows ("^[[200~"). This build binds Ctrl+V to an empty macro in its built-in defaults, so it does nothing (the
+# keymap keeps quoted-insert on Ctrl+Q) and any inputrc can still bind Ctrl+V. Replaces the readline package and
+# ships Arch's stock /etc/inputrc unchanged.
+#
+# GNU readline is by Chet Ramey and the Free Software Foundation (GPL-3.0-or-later). The build steps mirror
+# Arch's readline PKGBUILD. Source: the official readline git at readline-8.3 patch 6 (= Arch's 8.3.006).
+pkgname=mesmerize-readline
+_basever=8.3
+_patchlevel=6
+pkgver=${_basever}.${_patchlevel}.mz1
+pkgrel=1
+pkgdesc='GNU readline library (Mesmerize: Ctrl+V is the terminal paste key, not quoted-insert)'
+arch=(x86_64)
+url=https://tiswww.case.edu/php/chet/readline/rltop.html
+license=(GPL-3.0-or-later)
+depends=(glibc ncurses libncursesw.so)
+makedepends=(git)
+provides=("readline=${_basever}.${_patchlevel}" libhistory.so libreadline.so)
+conflicts=(readline)
+backup=(etc/inputrc)
+options=(!emptydirs)
+_commit=f95e81428a77b37d83e56c0c7099956e8a7adfc8
+source=("readline::git+https://git.savannah.gnu.org/git/readline.git#commit=${_commit}"
+        0001-ctrl-v-desktop-paste.patch
+        inputrc
+        ctrl-v-default.c)
+b2sums=('SKIP'
+        '57bbf9aba69ae6d3d39fc64aa86cc0c79589667c6c3acd8d6adde36736bd538fcb3737c62cc981067699c78eb40c4e2b4daa7e4ef69fe4d13cfad53cfc3867be'
+        '50db43bff430f282175aba4c4259e0b2222bc7e342fbe47b9dcce0172458472e72aebb9852eeafa4d10d4e89f2e1e8bb83b6b5dfc68eeababe699d4b5eae80f7'
+        'SKIP')
+
+prepare() {
+  cd readline
+  git apply --check ../0001-ctrl-v-desktop-paste.patch
+  git apply ../0001-ctrl-v-desktop-paste.patch
+}
+
+build() {
+  cd readline
+  # -fPIC as in Arch (FS#15634)
+  CFLAGS+=" -fPIC"
+  ./configure --prefix=/usr
+  make SHLIB_LIBS=-lncursesw
+}
+
+check() {
+  # The built library, not the installed one: Ctrl+V is an empty macro, Ctrl+Q quoted-insert, and an inputrc
+  # can still rebind Ctrl+V.
+  rm -rf testlib; mkdir testlib
+  ln -s ../readline/shlib/libreadline.so.${_basever} testlib/libreadline.so.8
+  ln -s libreadline.so.8 testlib/libreadline.so
+  cc $CFLAGS -I"$srcdir" -o ctrl-v-default ctrl-v-default.c -L"$srcdir/testlib" -lreadline -lncursesw
+  printf '"\\C-v": quoted-insert\n' > override.inputrc
+  INPUTRC=/dev/null TERM=dumb LD_LIBRARY_PATH="$srcdir/testlib" ./ctrl-v-default override.inputrc
+  [[ $(LD_LIBRARY_PATH="$srcdir/testlib" ldd ctrl-v-default | awk '/libreadline/ {print $3}') == "$srcdir/testlib/libreadline.so.8" ]]
+}
+
+package() {
+  cd readline
+  make DESTDIR="$pkgdir" install
+  install -Dm644 "$srcdir/inputrc" "$pkgdir/etc/inputrc"
+}

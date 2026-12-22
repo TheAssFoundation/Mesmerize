@@ -1,0 +1,69 @@
+From 878c42b043ce3110c9a92d85360d9b53b7bb6ad0 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 23:58:41 -0500
+Subject: [PATCH] Mesmerize desktop default: Ctrl+V does nothing (empty macro),
+ not quoted-insert
+
+Ctrl+V is the desktop paste key and the terminal handles it. Readline's
+quoted-insert on Ctrl+V (also the tty literal-next character) took the start
+of a following bracketed paste literally ("^[[200~"). The empty macro is set
+after the tty special-character bindings, which leave macros alone (an unbound
+Ctrl+V would be rebound or inserted as ^V), and before the init files, so
+/etc/inputrc or ~/.inputrc can still bind it. The keymap keeps quoted-insert
+on Ctrl+Q (the tty takes Ctrl+Q for flow control unless stty -ixon).
+---
+ readline.c | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/readline.c b/readline.c
+index 33b6c13..0b002a2 100644
+--- a/readline.c
++++ b/readline.c
+@@ -94,6 +94,7 @@ static void bind_arrow_keys_internal (Keymap);
+ static void bind_arrow_keys (void);
+ 
+ static void bind_bracketed_paste_prefix (void);
++static void bind_desktop_paste_key (void);
+ 
+ static void readline_default_bindings (void);
+ static void reset_default_bindings (void);
+@@ -1315,6 +1316,10 @@ readline_initialize_everything (void)
+   /* Bind tty characters to readline functions. */
+   readline_default_bindings ();
+ 
++  /* Mesmerize: Ctrl+V is paste, done by the terminal (before the init
++     files, so they can still change it). */
++  bind_desktop_paste_key ();
++
+   /* Initialize the function names. */
+   rl_initialize_funmap ();
+ 
+@@ -1479,6 +1484,25 @@ bind_bracketed_paste_prefix (void)
+ 
+   _rl_keymap = xkeymap;
+ }
++
++/* Mesmerize desktop default: Ctrl+V is the desktop paste key and the
++   terminal handles it. Readline's legacy quoted-insert on Ctrl+V (it is
++   also the tty's literal-next character) would take the start of a
++   following bracketed paste literally, the visible "^[[200~" garbage.
++   Bind Ctrl+V to an empty macro, so it does nothing: the tty special
++   character bindings leave macros alone, while an unbound Ctrl+V would
++   be rebound to quoted-insert or inserted as a literal ^V. The keymap
++   keeps quoted-insert on Ctrl+Q (which the tty takes for flow control
++   unless it is switched off, e.g. stty -ixon), and an inputrc may still
++   bind Ctrl+V to anything. */
++static void
++bind_desktop_paste_key (void)
++{
++  rl_macro_bind ("\\C-v", "", emacs_standard_keymap);
++#if defined (VI_MODE)
++  rl_macro_bind ("\\C-v", "", vi_insertion_keymap);
++#endif
++}
+   
+ /* **************************************************************** */
+ /*								    */
+-- 
+2.56.1
+
