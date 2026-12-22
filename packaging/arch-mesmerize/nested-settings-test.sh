@@ -10,11 +10,14 @@
 #   click X Y          left click at X,Y (logical)
 #   rclick X Y         right click at X,Y
 #   move X Y           move the pointer to X,Y (hover)
+#   ei ACTIONS...      keyboard/pointer actions through eikeys (EIKEYS=path to eikeys.c build):
+#                      move X Y, press, release, key ctrl+v, type text, wait S
 #   scroll X Y DY      scroll by DY at X,Y
 #   sleep SECONDS
 #   state NAME         record the toolkit settings to OUTDIR/NAME.state
 # Outputs: the screenshots, *.state, run.txt, logs. OUTDIR must not exist.
-# SETTINGS may be any COSMIC client: it gets PAGE as its argument (PAGE=- for none, e.g. cosmic-files-applet).
+# SETTINGS may be any COSMIC client: it gets PAGE as its argument (PAGE=- for none, e.g. cosmic-files-applet),
+# or APP_ARGS (a shell-quoted argument list, e.g. for cosmic-term: "-e python3 /path/driver.py").
 # SEED may replace the stub systemctl in $S/bin (first in PATH) or add other stubs there.
 set -euo pipefail
 COMP=$(readlink -f "$1"); SETTINGS=$(readlink -f "$2"); SHOT=$(readlink -f "$3"); EIPTR=$(readlink -f "$4")
@@ -37,7 +40,7 @@ export HOME="$S/home" XDG_CONFIG_HOME="$S/home/.config" XDG_DATA_HOME="$S/home/.
   XDG_STATE_HOME="$S/home/.local/state" XDG_CACHE_HOME="$S/home/.cache" XDG_RUNTIME_DIR="$S/run" \
   PATH="$S/bin:$PATH"
 unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XCURSOR_PATH SESSION_MANAGER
-export S OUT COMP SETTINGS SHOT EIPTR STEPS W H XN C PAGE SEED="${SEED:-}" XRESIZE="${XRESIZE:+$(readlink -f "${XRESIZE}")}"
+export S OUT COMP SETTINGS SHOT EIPTR STEPS W H XN C PAGE SEED="${SEED:-}" XRESIZE="${XRESIZE:+$(readlink -f "${XRESIZE}")}" EIKEYS="${EIKEYS:+$(readlink -f "${EIKEYS}")}" APP_ARGS="${APP_ARGS:-}"
 timeout "${NESTED_TIMEOUT:-240}" dbus-run-session -- bash -euo pipefail -c '
 kwin_wayland --virtual --socket mzk --width "$W" --height "$H" > "$OUT/kwin.log" 2>&1 & k=$!
 for i in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/mzk" ] && break; sleep 0.2; done
@@ -57,7 +60,7 @@ sleep 2
 # The X11 backend opens at its default size; make the output the whole test height (XRESIZE: xresize.c).
 [ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
 sleep 1
-if [ "$PAGE" = - ]; then set --; else set -- "$PAGE"; fi
+if [ -n "${APP_ARGS:-}" ]; then eval "set -- $APP_ARGS"; elif [ "$PAGE" = - ]; then set --; else set -- "$PAGE"; fi
 env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
 sleep 8
 state() {
@@ -79,6 +82,9 @@ while read -r cmd a b d; do
     ""|"#"*) ;;
     shot) env WAYLAND_DISPLAY="$sock" timeout 10 "$SHOT" "$OUT/$a.ppm" >> "$OUT/run.txt" 2>&1 || echo "shot $a failed" >> "$OUT/run.txt" ;;
     click) MZ_PRIVATE_BUS=1 MZ_CLICK=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "click failed" >> "$OUT/run.txt" ;;
+    ei) [ -n "${EIKEYS:-}" ] || { echo "ei step needs EIKEYS (eikeys.c)" >> "$OUT/run.txt"; continue; }
+        # shellcheck disable=SC2086 # the rest of the line is the eikeys action list
+        MZ_PRIVATE_BUS=1 "$EIKEYS" $a $b $d >> "$OUT/run.txt" 2>&1 || echo "ei failed: $a $b $d" >> "$OUT/run.txt" ;;
     rclick) MZ_PRIVATE_BUS=1 MZ_CLICK=right "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "rclick failed" >> "$OUT/run.txt" ;;
     move) MZ_PRIVATE_BUS=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "move failed" >> "$OUT/run.txt" ;;
     scroll) MZ_PRIVATE_BUS=1 MZ_SCROLL="$d" "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "scroll failed" >> "$OUT/run.txt" ;;
