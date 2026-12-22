@@ -166,7 +166,7 @@ pub async fn watch_theme(
     } else {
         &light_helper
     });
-    set_gnome_theme_look(&theme);
+    set_gnome_theme_look(tk.apply_theme_global, &theme);
     sync_gnome_cursor_size();
 
     if tk.apply_theme_global {
@@ -272,7 +272,7 @@ pub async fn watch_theme(
                         } else {
                             &light_helper
                         });
-                        set_gnome_theme_look(&theme);
+                        set_gnome_theme_look(tk.apply_theme_global, &theme);
 
                         if tk.apply_theme_global {
                             if let Err(err) = theme.apply_exports() {
@@ -327,6 +327,8 @@ pub async fn watch_theme(
                             }
 
                             set_gnome_desktop_interface(theme_mode.is_dark);
+                            // Match-all just came on: bring GTK's theme name, icons and fonts into line now.
+                            set_gnome_theme_look(true, &t);
                         } else if let Err(err) = Theme::reset_exports() {
                             log::error!("Failed to reset the cosmic theme exports. {err:?}");
                         }
@@ -346,7 +348,7 @@ pub async fn watch_theme(
                                 },
                             };
                         if theme_mode.is_dark == is_dark {
-                            set_gnome_theme_look(&t);
+                            set_gnome_theme_look(tk.apply_theme_global, &t);
                         }
                         if tk.apply_theme_global {
                             if let Err(err) = t.write_exports() {
@@ -386,7 +388,7 @@ pub async fn watch_theme(
                 if let Err(err) = theme_mode.set_is_dark(&helper, is_dark) {
                     log::error!("Failed to update theme mode {err:?}");
                 }
-                set_gnome_theme_look(&load_theme(if theme_mode.is_dark {
+                set_gnome_theme_look(tk.apply_theme_global, &load_theme(if theme_mode.is_dark {
                     &dark_helper
                 } else {
                     &light_helper
@@ -454,7 +456,7 @@ pub async fn watch_theme(
                 if let Err(err) = theme_mode.set_is_dark(&helper, is_dark) {
                     log::error!("Failed to update theme mode {err:?}");
                 }
-                set_gnome_theme_look(&load_theme(if theme_mode.is_dark {
+                set_gnome_theme_look(tk.apply_theme_global, &load_theme(if theme_mode.is_dark {
                     &dark_helper
                 } else {
                     &light_helper
@@ -526,7 +528,7 @@ pub async fn watch_theme(
                         continue;
                     }
 
-                    set_gnome_theme_look(&load_theme(if theme_mode.is_dark {
+                    set_gnome_theme_look(tk.apply_theme_global, &load_theme(if theme_mode.is_dark {
                         &dark_helper
                     } else {
                         &light_helper
@@ -570,7 +572,12 @@ fn load_theme(helper: &cosmic_config::Config) -> Theme {
     }
 }
 
-fn set_gnome_theme_look(theme: &Theme) {
+/// GTK theme name, icon themes and fonts follow COSMIC only while "Match all applications to desktop
+/// theme" (`apply_theme_global`) is on; with it off they keep what they had.
+fn set_gnome_theme_look(match_all: bool, theme: &Theme) {
+    if !match_all {
+        return;
+    }
     set_gnome_gtk_theme_for(theme.name.clone(), theme.is_dark);
     set_gnome_icon_theme(theme.icon_theme.clone());
     set_kde_icon_theme(theme.icon_theme.clone());
@@ -677,55 +684,37 @@ async fn kde_config(file: &str, group: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a KDE colour scheme of this name is installed.
-fn kde_color_scheme_installed(name: &str) -> bool {
-    if name.is_empty() || name.contains('/') {
-        return false;
-    }
-    let file = format!("color-schemes/{name}.colors");
-    let mut dirs: Vec<std::path::PathBuf> = dirs::data_dir().into_iter().collect();
-    let data_dirs =
-        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    dirs.extend(
-        data_dirs
-            .split(':')
-            .filter(|d| !d.is_empty())
-            .map(std::path::PathBuf::from),
-    );
-    dirs.iter().any(|dir| dir.join(&file).is_file())
-}
-
-/// The KDE colour scheme to use in this mode: the twin of a "-Dark"/"-Light" (or "Dark"/"Light") scheme, and
-/// Breeze when nothing is set. `None` leaves the scheme alone.
-fn kde_color_scheme_for_mode(
-    current: &str,
-    is_dark: bool,
-    installed: impl Fn(&str) -> bool,
-) -> Option<String> {
-    if current.is_empty() {
-        let breeze = if is_dark { "BreezeDark" } else { "BreezeLight" };
-        return installed(breeze).then(|| breeze.to_owned());
-    }
-    twin_for_mode(current, is_dark).filter(|twin| installed(twin))
-}
-
-/// With the switch on, KDE and Qt apps switch colour scheme with the COSMIC mode.
+/// With the switch on, KDE and Qt apps use the COSMIC palette for this mode: the palette is written as a KDE
+/// colour scheme (CosmicDark / CosmicLight) and applied, so KDE, GTK and COSMIC show the same colours.
 async fn set_kde_color_scheme(is_dark: bool) {
     if !kde_follow() {
         return;
     }
-    let current = kde_config("kdeglobals", "General", "ColorScheme").await;
-    let Some(scheme) = kde_color_scheme_for_mode(&current, is_dark, kde_color_scheme_installed)
-    else {
-        return;
+    let helper = if is_dark {
+        CosmicTheme::dark_config()
+    } else {
+        CosmicTheme::light_config()
     };
-    if scheme != current {
-        // plasma-apply-colorscheme writes the colours into kdeglobals and tells running KDE apps.
-        let _res = tokio::process::Command::new("plasma-apply-colorscheme")
-            .arg(&scheme)
-            .status()
-            .await;
-    }
+    let helper = match helper {
+        Ok(helper) => helper,
+        Err(err) => {
+            log::error!("no COSMIC palette for KDE colours: {err}");
+            return;
+        }
+    };
+    let theme = load_theme(&helper);
+    let scheme = match theme.write_kde_colors() {
+        Ok(name) => name,
+        Err(err) => {
+            log::error!("could not write the KDE colour scheme: {err}");
+            return;
+        }
+    };
+    // plasma-apply-colorscheme writes the colours into kdeglobals and tells running KDE apps.
+    let _res = tokio::process::Command::new("plasma-apply-colorscheme")
+        .arg(scheme)
+        .status()
+        .await;
 }
 
 /// With the switch on, KDE and Qt apps use COSMIC's icon theme.
@@ -1159,58 +1148,5 @@ mod gtk_name_tests {
         );
         // a name with a path in it is never treated as installed
         assert!(!super::gtk_theme_installed("../Mineral-Glass-Dark"));
-    }
-}
-
-#[cfg(test)]
-mod kde_scheme_tests {
-    use super::kde_color_scheme_for_mode as pick;
-
-    fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
-        move |name| names.contains(&name)
-    }
-
-    #[test]
-    fn twins_switch_with_the_mode() {
-        let installed = has(&[
-            "MineralGlassDark",
-            "MineralGlassLight",
-            "BreezeDark",
-            "BreezeLight",
-        ]);
-        assert_eq!(
-            pick("MineralGlassDark", false, &installed).as_deref(),
-            Some("MineralGlassLight")
-        );
-        assert_eq!(
-            pick("MineralGlassLight", true, &installed).as_deref(),
-            Some("MineralGlassDark")
-        );
-        assert_eq!(
-            pick("BreezeLight", true, &installed).as_deref(),
-            Some("BreezeDark")
-        );
-        // already right: the same name, which the caller does not reapply
-        assert_eq!(
-            pick("BreezeDark", true, &installed).as_deref(),
-            Some("BreezeDark")
-        );
-    }
-
-    #[test]
-    fn nothing_set_means_breeze() {
-        assert_eq!(
-            pick("", true, has(&["BreezeDark"])).as_deref(),
-            Some("BreezeDark")
-        );
-        assert_eq!(pick("", false, has(&["BreezeDark"])), None);
-    }
-
-    #[test]
-    fn schemes_without_a_twin_are_left_alone() {
-        let installed = has(&["BlackGlass", "KvAdaptaDark", "BreezeClassic"]);
-        assert_eq!(pick("BlackGlass", false, &installed), None);
-        assert_eq!(pick("BreezeClassic", true, &installed), None);
-        assert_eq!(pick("KvAdaptaDark", false, &installed), None);
     }
 }
