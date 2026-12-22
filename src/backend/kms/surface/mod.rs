@@ -175,6 +175,8 @@ pub struct SurfaceThreadState {
     target_node: DrmNode,
     active: Arc<AtomicBool>,
     vrr_mode: AdaptiveSync,
+    /// Automatic was requested before a VRR toggle could be tested.
+    retest_automatic: bool,
     frame_flags: FrameFlags,
     compositor: Option<GbmDrmOutput>,
 
@@ -290,6 +292,7 @@ pub enum ThreadCommand {
     ScheduleRender,
     AdaptiveSyncAvailable(SyncSender<Result<VrrSupport>>),
     UseAdaptiveSync(AdaptiveSync),
+    RetestAutomatic,
     HdrChanged,
     AllowFrameFlags(bool, FrameFlags),
     End,
@@ -550,6 +553,12 @@ impl Surface {
         rx.recv().context("Surface thread died")?
     }
 
+    /// Test toggling VRR once the pending modeset is done (after the next
+    /// vblank) and switch to Automatic if the output allows it.
+    pub fn retest_automatic(&mut self) {
+        let _ = self.thread_command.send(ThreadCommand::RetestAutomatic);
+    }
+
     pub fn use_adaptive_sync(&mut self, vrr: AdaptiveSync) {
         let _ = self
             .thread_command
@@ -716,6 +725,7 @@ fn surface_thread(
         compositor: None,
         frame_flags: FrameFlags::DEFAULT,
         vrr_mode: AdaptiveSync::Disabled,
+        retest_automatic: false,
 
         state: QueueState::Idle,
         paused: false,
@@ -815,6 +825,10 @@ fn surface_thread(
             }
             Event::Msg(ThreadCommand::UseAdaptiveSync(vrr)) => {
                 state.vrr_mode = vrr;
+                state.retest_automatic = false;
+            }
+            Event::Msg(ThreadCommand::RetestAutomatic) => {
+                state.retest_automatic = true;
             }
             Event::Msg(ThreadCommand::HdrChanged) => {
                 // A request that failed is tried again once this output's config
@@ -1241,6 +1255,39 @@ impl SurfaceThreadState {
         }
         if matches!(self.state, QueueState::Idle) {
             return;
+        }
+
+        // A frame went out, so the modeset is done and a VRR toggle can be
+        // tested now.
+        if self.retest_automatic {
+            self.retest_automatic = false;
+            let kernel = compositor
+                .with_compositor(|c| {
+                    c.vrr_supported(c.pending_connectors().into_iter().next().unwrap())
+                })
+                .ok();
+            let support = super::vrr_policy::effective_for(&self.output, kernel);
+            self.output.set_adaptive_sync_support(support);
+            match super::vrr_policy::vrr_request(support, AdaptiveSync::Enabled) {
+                Ok(()) => {
+                    self.vrr_mode = AdaptiveSync::Enabled;
+                    self.output.set_adaptive_sync(AdaptiveSync::Enabled);
+                    info!(
+                        target: "cosmic_comp::vrr",
+                        output = self.output.name(),
+                        support = ?support,
+                        reason = super::vrr_policy::support_reason(kernel, support),
+                        "VRR mode applied after a toggle test: automatic"
+                    );
+                }
+                Err(reason) => warn!(
+                    target: "cosmic_comp::vrr",
+                    output = self.output.name(),
+                    support = ?support,
+                    reason,
+                    "VRR mode refused after a toggle test: automatic, VRR left off"
+                ),
+            }
         }
 
         let now = self.clock.now();

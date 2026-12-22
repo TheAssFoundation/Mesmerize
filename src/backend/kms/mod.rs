@@ -67,6 +67,7 @@ pub mod hdr;
 pub mod icc;
 pub mod render;
 mod surface;
+mod vrr_policy;
 use device::*;
 pub(crate) use surface::Surface;
 pub use surface::Timings;
@@ -1333,7 +1334,7 @@ impl KmsGuard<'_> {
                         std::mem::drop(output_config);
 
                         let compositor_ref = drm.compositors().get(crtc).unwrap().lock().unwrap();
-                        let vrr_support = compositor_ref
+                        let kernel_vrr_support = compositor_ref
                             .vrr_supported(
                                 compositor_ref
                                     .pending_connectors()
@@ -1355,39 +1356,97 @@ impl KmsGuard<'_> {
                             Some(overlay_formats).filter(|f| !f.indexset().is_empty()),
                         );
 
+                        let vrr_support =
+                            vrr_policy::effective_for(&surface.output, kernel_vrr_support);
                         surface.output.set_adaptive_sync_support(vrr_support);
-                        if match vrr_support {
-                            Some(VrrSupport::RequiresModeset) if vrr == AdaptiveSync::Enabled => {
-                                false
+                        info!(
+                            target: "cosmic_comp::vrr",
+                            output = surface.output.name(),
+                            support = ?vrr_support,
+                            reason = vrr_policy::support_reason(kernel_vrr_support, vrr_support),
+                            "VRR support"
+                        );
+                        match vrr_policy::vrr_request(vrr_support, vrr) {
+                            Ok(()) => {
+                                surface.use_adaptive_sync(vrr);
+                                surface.output.set_adaptive_sync(vrr);
                             }
-                            Some(VrrSupport::NotSupported) => false,
-                            _ => true,
-                        } {
-                            surface.use_adaptive_sync(vrr);
-                            surface.output.set_adaptive_sync(vrr);
-                        } else {
-                            surface.use_adaptive_sync(AdaptiveSync::Disabled);
-                            surface.output.config_mut().vrr = AdaptiveSync::Disabled;
-                            surface.output.set_adaptive_sync(AdaptiveSync::Disabled);
+                            Err(_)
+                                if vrr == AdaptiveSync::Enabled
+                                    && kernel_vrr_support == Some(VrrSupport::RequiresModeset) =>
+                            {
+                                // The modeset for this output is still pending, so
+                                // Smithay could not test a toggle yet. Automatic
+                                // stays requested, VRR stays off until the surface
+                                // has tested it after its first frame.
+                                info!(
+                                    target: "cosmic_comp::vrr",
+                                    output = surface.output.name(),
+                                    "Automatic waits for a VRR toggle test after the first frame"
+                                );
+                                surface.use_adaptive_sync(AdaptiveSync::Disabled);
+                                surface.output.set_adaptive_sync(AdaptiveSync::Disabled);
+                                surface.retest_automatic();
+                            }
+                            Err(reason) => {
+                                // The output has to come up: without VRR, and
+                                // said so, not quietly.
+                                warn!(
+                                    target: "cosmic_comp::vrr",
+                                    output = surface.output.name(),
+                                    requested = vrr_policy::mode_name(vrr),
+                                    reason,
+                                    "VRR mode refused, VRR left off"
+                                );
+                                surface.use_adaptive_sync(AdaptiveSync::Disabled);
+                                surface.output.config_mut().vrr = AdaptiveSync::Disabled;
+                                surface.output.set_adaptive_sync(AdaptiveSync::Disabled);
+                            }
                         }
                     } else {
                         let vrr = output_config.0.vrr;
                         std::mem::drop(output_config);
                         if vrr != surface.output.adaptive_sync() {
-                            if match surface.output.adaptive_sync_support() {
-                                Some(VrrSupport::RequiresModeset)
-                                    if vrr == AdaptiveSync::Enabled =>
-                                {
-                                    true
-                                }
-                                Some(VrrSupport::NotSupported) => true,
-                                _ => false,
-                            } {
-                                anyhow::bail!("Requested VRR mode unsupported");
+                            let mut support = surface.output.adaptive_sync_support();
+                            // A support found while a modeset was pending could
+                            // not be tested; ask the kernel again before refusing.
+                            if vrr_policy::vrr_request(support, vrr).is_err()
+                                && support == Some(VrrSupport::RequiresModeset)
+                            {
+                                let kernel = surface.adaptive_sync_support().ok();
+                                support = vrr_policy::effective_for(&surface.output, kernel);
+                                surface.output.set_adaptive_sync_support(support);
+                                info!(
+                                    target: "cosmic_comp::vrr",
+                                    output = surface.output.name(),
+                                    support = ?support,
+                                    reason = vrr_policy::support_reason(kernel, support),
+                                    "VRR support, tested again"
+                                );
+                            }
+                            if let Err(reason) = vrr_policy::vrr_request(support, vrr) {
+                                warn!(
+                                    target: "cosmic_comp::vrr",
+                                    output = surface.output.name(),
+                                    requested = vrr_policy::mode_name(vrr),
+                                    reason,
+                                    "VRR mode refused"
+                                );
+                                anyhow::bail!(
+                                    "Requested VRR mode {} unsupported on {}: {reason}",
+                                    vrr_policy::mode_name(vrr),
+                                    surface.output.name()
+                                );
                             }
 
                             surface.use_adaptive_sync(vrr);
                             surface.output.set_adaptive_sync(vrr);
+                            info!(
+                                target: "cosmic_comp::vrr",
+                                output = surface.output.name(),
+                                mode = vrr_policy::mode_name(vrr),
+                                "VRR mode applied"
+                            );
                         }
 
                         let mut renderer = self
