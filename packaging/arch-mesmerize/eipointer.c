@@ -6,7 +6,7 @@
  * moves the virtual absolute pointer to X,Y (logical), then 8 px right/down,
  * and keeps the device for HOLD_SECONDS. Never point it at the real session bus.
  * Optional, for UI tests: MZ_SCROLL=DY scrolls by DY logical pixels there first,
- * MZ_CLICK=1 then clicks the left button there.
+ * MZ_CLICK=1 then clicks the left button there (MZ_CLICK=right: the right button).
  * Build: gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
  */
 #include <libei.h>
@@ -77,9 +77,10 @@ int main(int argc, char **argv) {
                         fprintf(stderr, "device cannot scroll\n");
                     }
                     if (getenv("MZ_CLICK") && ei_device_has_capability(abs, EI_DEVICE_CAP_BUTTON)) {
-                        ei_device_button_button(abs, BTN_LEFT, true);
+                        int button = strcmp(getenv("MZ_CLICK"), "right") == 0 ? BTN_RIGHT : BTN_LEFT;
+                        ei_device_button_button(abs, button, true);
                         ei_device_frame(abs, ei_now(ei));
-                        ei_device_button_button(abs, BTN_LEFT, false);
+                        ei_device_button_button(abs, button, false);
                         ei_device_frame(abs, ei_now(ei));
                         printf("clicked\n");
                     } else if (getenv("MZ_CLICK")) {

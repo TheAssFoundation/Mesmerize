@@ -8,10 +8,14 @@
 # GTK (dconf), KDE and COSMIC settings into a known state. STEPS is a file of lines:
 #   shot NAME          screenshot of the output to OUTDIR/NAME.ppm
 #   click X Y          left click at X,Y (logical)
+#   rclick X Y         right click at X,Y
+#   move X Y           move the pointer to X,Y (hover)
 #   scroll X Y DY      scroll by DY at X,Y
 #   sleep SECONDS
 #   state NAME         record the toolkit settings to OUTDIR/NAME.state
 # Outputs: the screenshots, *.state, run.txt, logs. OUTDIR must not exist.
+# SETTINGS may be any COSMIC client: it gets PAGE as its argument (PAGE=- for none, e.g. cosmic-files-applet).
+# SEED may replace the stub systemctl in $S/bin (first in PATH) or add other stubs there.
 set -euo pipefail
 COMP=$(readlink -f "$1"); SETTINGS=$(readlink -f "$2"); SHOT=$(readlink -f "$3"); EIPTR=$(readlink -f "$4")
 STEPS=$(readlink -f "$5"); OUT=$6
@@ -53,7 +57,8 @@ sleep 2
 # The X11 backend opens at its default size; make the output the whole test height (XRESIZE: xresize.c).
 [ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
 sleep 1
-env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$PAGE" > "$OUT/settings.log" 2>&1 & st=$!
+if [ "$PAGE" = - ]; then set --; else set -- "$PAGE"; fi
+env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
 sleep 8
 state() {
   { echo "gtk-theme $(gsettings get org.gnome.desktop.interface gtk-theme)"
@@ -74,6 +79,8 @@ while read -r cmd a b d; do
     ""|"#"*) ;;
     shot) env WAYLAND_DISPLAY="$sock" timeout 10 "$SHOT" "$OUT/$a.ppm" >> "$OUT/run.txt" 2>&1 || echo "shot $a failed" >> "$OUT/run.txt" ;;
     click) MZ_PRIVATE_BUS=1 MZ_CLICK=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "click failed" >> "$OUT/run.txt" ;;
+    rclick) MZ_PRIVATE_BUS=1 MZ_CLICK=right "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "rclick failed" >> "$OUT/run.txt" ;;
+    move) MZ_PRIVATE_BUS=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "move failed" >> "$OUT/run.txt" ;;
     scroll) MZ_PRIVATE_BUS=1 MZ_SCROLL="$d" "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "scroll failed" >> "$OUT/run.txt" ;;
     sleep) sleep "$a" ;;
     state) state "$a" ;;
