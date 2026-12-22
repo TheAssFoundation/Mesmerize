@@ -32,5 +32,12 @@ case ${1:-} in
             --test capture_shader --test output_shader --test surface_shader --test yuv_import \
             -- --include-ignored --nocapture
         ;;
-    *) echo "usage: $0 cpu|mesa|gpu" >&2; exit 2 ;;
+    vrr-live)
+        # In the running Mesmerize session, at the display: all three
+        # adaptive sync modes through the CLI, the compositor, the kernel and
+        # the owner's eyes. Changes the output's VRR mode and restores it.
+        shift
+        python3 -B packaging/ci/vrr-modes-live.py "$@"
+        ;;
+    *) echo "usage: $0 cpu|mesa|gpu|vrr-live [vrr-modes-live.py options]" >&2; exit 2 ;;
 esac

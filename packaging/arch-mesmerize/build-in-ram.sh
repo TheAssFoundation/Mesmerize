@@ -56,7 +56,7 @@ if [ "$status" -eq 0 ] && [ "${#pkgs[@]}" -eq 1 ] && [ -f "${pkgs[0]}" ]; then
     echo; echo "readelf NEEDED, cosmic-comp:"; readelf -d "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | grep -E 'NEEDED|RPATH|RUNPATH'
     echo; echo "installed /usr/lib/cosmic-hdr/cosmic-comp (current package) for comparison:"; readelf -d /usr/lib/cosmic-hdr/cosmic-comp | grep -E 'libdisplay'
     echo; echo "cosmic-hdr --version:"; "$pdir/usr/bin/cosmic-hdr" --version
-    echo; echo "commit embedded in compositor:"; grep -a -o 'b984ba913[0-9a-f]*' "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | sort -u
+    echo; echo "commit embedded in compositor:"; comp=$(sed -n 's/^_comp=${COSMIC_HDR_COMP:-\([0-9a-f]*\)}$/\1/p' "$HERE/PKGBUILD"); echo "PKGBUILD _comp $comp"; grep -a -o "${comp:0:9}[0-9a-f]*" "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | sort -u
     echo; echo "file list:"; pacman -Qlp "${pkgs[0]}" | awk '{print $2}' | grep -v '/$'
     echo; echo "package info:"; pacman -Qip "${pkgs[0]}"
     echo; echo "timing:"; cat "$work/logs/timing.txt"
