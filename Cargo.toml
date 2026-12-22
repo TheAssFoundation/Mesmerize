@@ -69,6 +69,14 @@ cctk = { package = "cosmic-client-toolkit", git = "https://github.com/pop-os/cos
 calloop = "0.14.5"
 calloop-wayland-source = "0.4.1"
 
+# Mesmerize: local libcosmic fork with a public KDE colour writer (cosmic-theme kde_colors_output.rs).
+# Local-only until the fork is published; remove this block to build against upstream again.
+[patch.'https://github.com/pop-os/libcosmic']
+libcosmic = { path = "../upstream/libcosmic" }
+cosmic-config = { path = "../upstream/libcosmic/cosmic-config" }
+cosmic-theme = { path = "../upstream/libcosmic/cosmic-theme" }
+iced_futures = { path = "../upstream/libcosmic/iced/futures" }
+
 # For development and testing purposes
 # [patch.'https://github.com/pop-os/libcosmic']
 # libcosmic = { git = "https://github.com/pop-os/libcosmic//", branch = "bundles" }
