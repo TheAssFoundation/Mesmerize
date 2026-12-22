@@ -8,6 +8,7 @@ pub mod drawer;
 pub mod font_config;
 pub mod frosted;
 pub mod icon_themes;
+pub mod look;
 pub mod mode_and_auto;
 pub mod style;
 pub mod theme_bundles;
@@ -26,7 +27,7 @@ use cosmic::iced::Subscription;
 use cosmic::widget::color_picker::ColorPickerUpdate;
 use cosmic::widget::segmented_button::Model;
 use cosmic::widget::{segmented_button, settings};
-use cosmic::{Apply, Element, Task, widget};
+use cosmic::{Apply, Element, Task, surface, widget};
 #[cfg(feature = "wayland")]
 use cosmic_panel_config::CosmicPanelConfig;
 use cosmic_settings_page::{self as page, Section, section};
@@ -79,6 +80,14 @@ pub struct Page {
     tk_config: Option<Config>,
     apply_theme_global: bool,
     day_time: bool,
+
+    // Mesmerize: GTK and KDE/Qt apps beside COSMIC (see `look`).
+    keep_icons: bool,
+    kde_follow: bool,
+    look: look::Look,
+    gtk_labels: Vec<String>,
+    gtk_selected: Option<usize>,
+    look_error: Option<String>,
 }
 
 impl Default for Page {
@@ -129,6 +138,12 @@ impl From<theme_manager::Manager> for Page {
             tk_config,
             apply_theme_global: cosmic::config::apply_theme_global(),
             day_time: true,
+            keep_icons: look::flag(look::KEEP_ICONS),
+            kde_follow: look::flag(look::KDE_FOLLOW),
+            look: look::Look::default(),
+            gtk_labels: Vec::new(),
+            gtk_selected: None,
+            look_error: None,
         }
     }
 }
@@ -196,6 +211,14 @@ pub enum Message {
     FrostedSystemInterface(bool),
     FrostedWindows(bool),
     WallpaperPage,
+
+    KeepIcons(bool),
+    KdeFollow(bool),
+    GtkStyle(usize),
+    LookLoaded(look::Look),
+    LookChanged(Result<(), String>),
+    MatchToolkits,
+    Surface(surface::Action<crate::app::Message>),
 }
 
 impl From<Message> for crate::app::Message {
@@ -236,6 +259,7 @@ impl Page {
                         tasks.push(cosmic::task::future(async {
                             Message::BundlesLoaded(theme_bundles::load())
                         }));
+                        tasks.push(self.load_look(0).map(app::Message::from));
                     }
                     Err(error) => {
                         tracing::error!(%slug, ?error, "failed to activate theme bundle");
@@ -636,9 +660,12 @@ impl Page {
                 {
                     self.drawer.reset(&self.theme_manager);
                     self.drawer.sync_fonts(&self.theme_manager);
-                    return cosmic::task::future(async {
-                        Message::BundlesLoaded(theme_bundles::load())
-                    });
+                    return cosmic::task::batch(vec![
+                        cosmic::task::future(async {
+                            Message::BundlesLoaded(theme_bundles::load())
+                        }),
+                        self.load_look(1500).map(app::Message::from),
+                    ]);
                 }
             }
 
@@ -704,6 +731,77 @@ impl Page {
             }
 
             Message::WallpaperPage => {}
+
+            Message::KeepIcons(keep) => match look::set_flag(look::KEEP_ICONS, keep) {
+                Ok(()) => self.keep_icons = keep,
+                Err(error) => self.look_error = Some(error),
+            },
+
+            Message::KdeFollow(follow) => {
+                if follow && !self.look.kde_tools {
+                    return Task::none();
+                }
+                match look::set_flag(look::KDE_FOLLOW, follow) {
+                    Ok(()) => {
+                        self.kde_follow = follow;
+                        if follow {
+                            let is_dark = self.theme_manager.mode().is_dark;
+                            let icons = self.theme_manager.theme().icon_theme.clone();
+                            tasks.push(cosmic::task::future(async move {
+                                Message::LookChanged(look::kde_follow_now(is_dark, &icons))
+                            }));
+                        }
+                    }
+                    Err(error) => self.look_error = Some(error),
+                }
+            }
+
+            Message::GtkStyle(index) => {
+                if let Some(style) = self.look.gtk_styles.get(index) {
+                    self.gtk_selected = Some(index);
+                    let name = style.for_mode(self.theme_manager.mode().is_dark).to_owned();
+                    tasks.push(cosmic::task::future(async move {
+                        Message::LookChanged(look::set_gtk_style(&name))
+                    }));
+                }
+            }
+
+            Message::MatchToolkits => {
+                let theme = self.theme_manager.theme();
+                let icons = theme.icon_theme.clone();
+                let cursor = theme.cursor_theme.clone();
+                tasks.push(cosmic::task::future(async move {
+                    Message::LookChanged(look::match_cosmic(&icons, cursor.as_deref()))
+                }));
+            }
+
+            Message::LookChanged(result) => {
+                self.look_error = result.err();
+                tasks.push(self.load_look(0).map(app::Message::from));
+            }
+
+            Message::LookLoaded(look) => {
+                self.gtk_labels = look
+                    .gtk_styles
+                    .iter()
+                    .map(|style| {
+                        if style.is_pair() {
+                            fl!("gtk-app-style", "pair", name = style.label.clone())
+                        } else {
+                            style.label.clone()
+                        }
+                    })
+                    .collect();
+                self.gtk_selected = look
+                    .gtk_styles
+                    .iter()
+                    .position(|style| style.contains(&look.gtk_current));
+                self.look = look;
+            }
+
+            Message::Surface(action) => {
+                return cosmic::task::message(crate::app::Message::Surface(action));
+            }
         }
 
         let mut tasks = cosmic::Task::batch(tasks);
@@ -796,6 +894,26 @@ impl Page {
         self.drawer.sync_fonts(&self.theme_manager);
     }
 
+    /// Read what GTK and KDE/Qt apps use, off the UI thread, after `delay_ms` (to let
+    /// cosmic-settings-daemon finish a mode switch first).
+    fn load_look(&self, delay_ms: u64) -> Task<Message> {
+        let theme = self.theme_manager.theme();
+        let (icons, cursor, name) = (
+            theme.icon_theme.clone(),
+            theme.cursor_theme.clone(),
+            theme.name.clone(),
+        );
+        cosmic::task::future(async move {
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            let look = tokio::task::spawn_blocking(move || look::load(icons, cursor, name))
+                .await
+                .unwrap_or_default();
+            Message::LookLoaded(look)
+        })
+    }
+
     fn reload_theme(&mut self) -> Task<app::Message> {
         self.refresh_theme();
 
@@ -860,6 +978,7 @@ impl page::Page<crate::pages::Message> for Page {
             // cosmic::task::future(icon_themes::fetch()).map(crate::pages::Message::Appearance),
             cosmic::task::future(async { Message::BundlesLoaded(theme_bundles::load()) })
                 .map(crate::pages::Message::Appearance),
+            self.load_look(0).map(crate::pages::Message::Appearance),
             {
                 self.refresh_theme();
                 cosmic::task::none()
@@ -1002,9 +1121,88 @@ pub fn toolkit_theming() -> Section<crate::pages::Message> {
                             Message::ApplyThemeGlobal(enabled)
                         }),
                 )
+                .add(
+                    settings::item::builder(fl!("gtk-app-style"))
+                        .description(fl!("gtk-app-style", "desc"))
+                        .control(widget::dropdown::popup_dropdown(
+                            &page.gtk_labels,
+                            page.gtk_selected,
+                            Message::GtkStyle,
+                            cosmic::iced::window::Id::RESERVED,
+                            Message::Surface,
+                            |message| {
+                                crate::app::Message::PageMessage(crate::pages::Message::Appearance(
+                                    message,
+                                ))
+                            },
+                        )),
+                )
+                .add(
+                    settings::item::builder(fl!("kde-follow"))
+                        .description(if page.look.kde_tools || page.kde_follow {
+                            fl!("kde-follow", "desc")
+                        } else {
+                            fl!("kde-follow", "missing")
+                        })
+                        .toggler(page.kde_follow, Message::KdeFollow),
+                )
+                .add(toolkit_report(page))
                 .apply(Element::from)
                 .map(crate::pages::Message::Appearance)
         })
+}
+
+/// "Themes in each toolkit": one row per toolkit with what it uses now, and a button that puts
+/// them in line with COSMIC when they differ.
+fn toolkit_report(page: &Page) -> Element<'_, Message> {
+    let differ = look::mismatches(&page.look.toolkits);
+    let status = if let Some(error) = &page.look_error {
+        error.clone()
+    } else if differ.is_empty() {
+        fl!("toolkit-themes", "match")
+    } else {
+        fl!("toolkit-themes", "differ", names = differ.join(", "))
+    };
+    let header = settings::item::builder(fl!("toolkit-themes"))
+        .description(status)
+        .control(
+            widget::button::standard(fl!("toolkit-themes", "match-button"))
+                .on_press_maybe((!differ.is_empty()).then_some(Message::MatchToolkits)),
+        );
+
+    let unset = fl!("toolkit-themes", "unset");
+    let value = |v: &str| {
+        if v.is_empty() {
+            unset.clone()
+        } else {
+            v.to_owned()
+        }
+    };
+    let mut column = widget::column::with_capacity(1 + page.look.toolkits.len()).push(header);
+    for toolkit in &page.look.toolkits {
+        let mut parts = Vec::with_capacity(3);
+        if toolkit.name != "X11 pointer" {
+            parts.push(fl!("toolkit-themes", "icons", name = value(&toolkit.icons)));
+        }
+        parts.push(fl!(
+            "toolkit-themes",
+            "pointer",
+            name = value(&toolkit.cursor)
+        ));
+        if toolkit.name != "X11 pointer" {
+            parts.push(fl!("toolkit-themes", "style", name = value(&toolkit.style)));
+        }
+        let icon = if differ.contains(&toolkit.name) {
+            "dialog-warning-symbolic"
+        } else {
+            "object-select-symbolic"
+        };
+        let item = settings::item::builder(toolkit.name)
+            .description(parts.join("  ·  "))
+            .icon(widget::icon::from_name(icon).size(16));
+        column = column.push(item.control(widget::space::horizontal().width(0)));
+    }
+    column.spacing(cosmic::theme::spacing().space_xxs).into()
 }
 
 #[allow(clippy::too_many_lines)]

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use cosmic::cosmic_config::{self, Config, ConfigGet, CosmicConfigEntry};
+use cosmic::cosmic_config::{self, Config, ConfigGet, ConfigSet, CosmicConfigEntry};
 use cosmic::cosmic_theme::palette::Srgba;
 use cosmic::cosmic_theme::{Theme, ThemeBuilder};
 use cosmic::iced::Radius;
@@ -291,10 +291,41 @@ fn activate_in(store: &Store, slug: &str) -> Result<(), String> {
         store.adopt(slug).map_err(|error| error.to_string())?;
     }
 
-    store
-        .activate(slug)
-        .map(|_bundle| ())
-        .map_err(|error| error.to_string())
+    // "Keep icons when switching themes": remember this mode's icon theme before the swap.
+    let keep = super::look::flag(super::look::KEEP_ICONS);
+    let icons_of = |mode: Mode| {
+        store
+            .live_config(Part::Theme, mode)
+            .ok()
+            .and_then(|config| config.get::<String>("icon_theme").ok())
+    };
+    let before = keep
+        .then(|| {
+            store
+                .bundle(slug)
+                .ok()
+                .map(|bundle| (bundle.mode, icons_of(bundle.mode)))
+        })
+        .flatten();
+
+    let bundle = store.activate(slug).map_err(|error| error.to_string())?;
+
+    if let Some((mode, before)) = before
+        && let Some(icons) =
+            super::look::kept_icons(keep, before.as_deref(), icons_of(mode).as_deref())
+    {
+        for part in [Part::Theme, Part::Builder] {
+            if let Ok(config) = store.live_config(part, bundle.mode) {
+                _ = config.set::<String>("icon_theme", icons.clone());
+            }
+        }
+        // The active bundle takes the kept icons too, as when icons are picked by hand, so the live look
+        // still matches it and is not saved as a new custom theme.
+        if let Err(error) = store.sync_active(bundle.mode) {
+            tracing::warn!(?error, "failed to sync the active theme bundle");
+        }
+    }
+    Ok(())
 }
 
 pub fn delete(slug: &str) -> Result<(), String> {
@@ -575,8 +606,18 @@ pub fn section(mode: Mode) -> Section<crate::pages::Message> {
             };
 
             let body = if mode == Mode::Light {
-                column::with_capacity(3)
+                let keep_icons = cosmic::widget::settings::section()
+                    .add(
+                        cosmic::widget::settings::item::builder(fl!("keep-icon-theme"))
+                            .description(fl!("keep-icon-theme", "desc"))
+                            .toggler(page.keep_icons, Message::KeepIcons),
+                    )
+                    .apply(Element::from)
+                    .map(crate::pages::Message::Appearance);
+                column::with_capacity(5)
                     .push(body)
+                    .push(space::vertical().height(spacing.space_m))
+                    .push(keep_icons)
                     .push(space::vertical().height(spacing.space_m))
                     .push(
                         button::standard(fl!("theme-bundles-import"))

@@ -426,6 +426,23 @@ frosted = Frosted glass effect on system interface
 enable-export = Apply current theme to GNOME apps
     .desc = Not all toolkits support auto-switching. Non-COSMIC apps may need to be restarted after a theme change.
 
+gtk-app-style = GTK app style
+    .desc = Theme of GTK 3 apps. A dark and light pair switches with the mode
+    .pair = { $name } (dark and light)
+kde-follow = KDE and Qt apps follow the theme
+    .desc = Their color scheme switches with dark and light, and they use the COSMIC icon theme
+    .missing = Needs kwriteconfig6 and plasma-apply-colorscheme (plasma-workspace)
+toolkit-themes = Themes in each toolkit
+    .match = All toolkits match COSMIC
+    .differ = Different from COSMIC: { $names }
+    .match-button = Match COSMIC
+    .icons = Icons { $name }
+    .pointer = Pointer { $name }
+    .style = Style { $name }
+    .unset = not set
+keep-icon-theme = Keep icons when switching themes
+    .desc = A saved theme no longer changes your icon theme
+
 icon-theme = Icon theme
     .desc = Applies a different set of icons to applications
 
