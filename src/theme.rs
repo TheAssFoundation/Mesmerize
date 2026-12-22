@@ -573,6 +573,7 @@ fn load_theme(helper: &cosmic_config::Config) -> Theme {
 fn set_gnome_theme_look(theme: &Theme) {
     set_gnome_gtk_theme_for(theme.name.clone(), theme.is_dark);
     set_gnome_icon_theme(theme.icon_theme.clone());
+    set_kde_icon_theme(theme.icon_theme.clone());
     set_gnome_font_name(theme.font.family.clone(), "font-name");
     set_gnome_font_name(theme.mono_font.family.clone(), "monospace-font-name");
 }
@@ -651,6 +652,101 @@ fn set_gnome_desktop_interface(is_dark: bool) {
                     .status()
                     .await;
             }
+        }
+
+        set_kde_color_scheme(is_dark).await;
+    });
+}
+
+/// Mesmerize's "KDE and Qt apps follow the theme" switch in COSMIC Settings > Appearance.
+fn kde_follow() -> bool {
+    dirs::config_dir()
+        .map(|dir| dir.join("cosmic/net.mesmerize.Theme/v1/kde_follow"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .is_some_and(|value| value.trim() == "true")
+}
+
+async fn kde_config(file: &str, group: &str, key: &str) -> String {
+    tokio::process::Command::new("kreadconfig6")
+        .args(["--file", file, "--group", group, "--key", key])
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Whether a KDE colour scheme of this name is installed.
+fn kde_color_scheme_installed(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') {
+        return false;
+    }
+    let file = format!("color-schemes/{name}.colors");
+    let mut dirs: Vec<std::path::PathBuf> = dirs::data_dir().into_iter().collect();
+    let data_dirs =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    dirs.extend(
+        data_dirs
+            .split(':')
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from),
+    );
+    dirs.iter().any(|dir| dir.join(&file).is_file())
+}
+
+/// The KDE colour scheme to use in this mode: the twin of a "-Dark"/"-Light" (or "Dark"/"Light") scheme, and
+/// Breeze when nothing is set. `None` leaves the scheme alone.
+fn kde_color_scheme_for_mode(
+    current: &str,
+    is_dark: bool,
+    installed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    if current.is_empty() {
+        let breeze = if is_dark { "BreezeDark" } else { "BreezeLight" };
+        return installed(breeze).then(|| breeze.to_owned());
+    }
+    twin_for_mode(current, is_dark).filter(|twin| installed(twin))
+}
+
+/// With the switch on, KDE and Qt apps switch colour scheme with the COSMIC mode.
+async fn set_kde_color_scheme(is_dark: bool) {
+    if !kde_follow() {
+        return;
+    }
+    let current = kde_config("kdeglobals", "General", "ColorScheme").await;
+    let Some(scheme) = kde_color_scheme_for_mode(&current, is_dark, kde_color_scheme_installed)
+    else {
+        return;
+    };
+    if scheme != current {
+        // plasma-apply-colorscheme writes the colours into kdeglobals and tells running KDE apps.
+        let _res = tokio::process::Command::new("plasma-apply-colorscheme")
+            .arg(&scheme)
+            .status()
+            .await;
+    }
+}
+
+/// With the switch on, KDE and Qt apps use COSMIC's icon theme.
+fn set_kde_icon_theme(theme: String) {
+    if theme.is_empty() || !kde_follow() {
+        return;
+    }
+    tokio::spawn(async move {
+        if kde_config("kdeglobals", "Icons", "Theme").await != theme {
+            let _res = tokio::process::Command::new("kwriteconfig6")
+                .args([
+                    "--file",
+                    "kdeglobals",
+                    "--group",
+                    "Icons",
+                    "--key",
+                    "Theme",
+                    &theme,
+                ])
+                .status()
+                .await;
         }
     });
 }
@@ -772,7 +868,12 @@ fn gtk_theme_for_mode(
     if current.is_empty() || current == "adw-gtk3" || current == "adw-gtk3-dark" {
         return installed(adw).then(|| adw.to_owned());
     }
-    // "<base><sep><Dark|Light>" in any letter case, with "-", "_" or no separator.
+    twin_for_mode(current, is_dark).filter(|twin| installed(twin))
+}
+
+/// "<base><sep><Dark|Light>" in any letter case, with "-", "_" or no separator: the same name for `is_dark`.
+/// `None` when the name has no such suffix.
+fn twin_for_mode(current: &str, is_dark: bool) -> Option<String> {
     let lower = current.to_ascii_lowercase();
     let (stem_len, suffix) = ["dark", "light"].iter().find_map(|s| {
         lower
@@ -793,8 +894,7 @@ fn gtk_theme_for_mode(
     } else {
         want.to_owned()
     };
-    let twin = format!("{base}{cased}");
-    installed(&twin).then_some(twin)
+    Some(format!("{base}{cased}"))
 }
 
 fn set_gnome_icon_theme(theme: String) {
@@ -1059,5 +1159,58 @@ mod gtk_name_tests {
         );
         // a name with a path in it is never treated as installed
         assert!(!super::gtk_theme_installed("../Mineral-Glass-Dark"));
+    }
+}
+
+#[cfg(test)]
+mod kde_scheme_tests {
+    use super::kde_color_scheme_for_mode as pick;
+
+    fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |name| names.contains(&name)
+    }
+
+    #[test]
+    fn twins_switch_with_the_mode() {
+        let installed = has(&[
+            "MineralGlassDark",
+            "MineralGlassLight",
+            "BreezeDark",
+            "BreezeLight",
+        ]);
+        assert_eq!(
+            pick("MineralGlassDark", false, &installed).as_deref(),
+            Some("MineralGlassLight")
+        );
+        assert_eq!(
+            pick("MineralGlassLight", true, &installed).as_deref(),
+            Some("MineralGlassDark")
+        );
+        assert_eq!(
+            pick("BreezeLight", true, &installed).as_deref(),
+            Some("BreezeDark")
+        );
+        // already right: the same name, which the caller does not reapply
+        assert_eq!(
+            pick("BreezeDark", true, &installed).as_deref(),
+            Some("BreezeDark")
+        );
+    }
+
+    #[test]
+    fn nothing_set_means_breeze() {
+        assert_eq!(
+            pick("", true, has(&["BreezeDark"])).as_deref(),
+            Some("BreezeDark")
+        );
+        assert_eq!(pick("", false, has(&["BreezeDark"])), None);
+    }
+
+    #[test]
+    fn schemes_without_a_twin_are_left_alone() {
+        let installed = has(&["BlackGlass", "KvAdaptaDark", "BreezeClassic"]);
+        assert_eq!(pick("BlackGlass", false, &installed), None);
+        assert_eq!(pick("BreezeClassic", true, &installed), None);
+        assert_eq!(pick("KvAdaptaDark", false, &installed), None);
     }
 }
