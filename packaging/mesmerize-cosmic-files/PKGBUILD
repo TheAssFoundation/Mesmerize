@@ -1,0 +1,63 @@
+# Mesmerize: COSMIC Files with a "Live wallpaper" flyout in the desktop's right-click menu (blank area):
+# now playing, Next video, Pause/Play, Shuffle videos, Start at login, Restart shuffle, Open video folder.
+# It drives the kron-shuffle systemd user service (systemctl --user, SIGUSR1 for next) and Flux
+# (cosmic-ext-flux, io.github.franz_net.CosmicExtFlux1 Play/Pause, GPL-3.0-only by franz-net). The flyout is
+# hidden when kron-shuffle is not installed, so the menu is then the same as stock.
+#
+# cosmic-files is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
+pkgname=mesmerize-cosmic-files
+pkgver=1.12.0.mz1
+pkgrel=1
+epoch=1
+pkgdesc='COSMIC file manager (Mesmerize: live wallpaper controls in the desktop menu)'
+arch=(x86_64)
+url=https://github.com/pop-os/cosmic-files
+license=(GPL-3.0-only)
+groups=(cosmic)
+depends=(cosmic-icon-theme libgcc glib2 glibc gvfs libxkbcommon xdg-utils zstd)
+makedepends=(cargo clang git)
+optdepends=('cosmic-ext-flux: live video wallpaper player driven by the desktop menu')
+provides=("cosmic-files=1:1.12.0")
+conflicts=(cosmic-files)
+_tag=epoch-1.12.0
+_commit=f120c0cc6f994b577e88943f7cd98dd561561400
+options=(!lto)
+source=("git+https://github.com/pop-os/cosmic-files.git#tag=${_tag}"
+        0001-live-wallpaper-menu.patch)
+b2sums=('SKIP'
+        'a0963b5b70652e80b64b99ad44be3eaf3edeca1be20f576658f1f3222c2d2014033cd606c9ccb7b3f4201fe856fd70074c0e423683ea6fcf269f439f2229b086')
+
+prepare() {
+  cd cosmic-files
+  [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
+  git apply --check ../0001-live-wallpaper-menu.patch
+  git apply ../0001-live-wallpaper-menu.patch
+  cargo fetch --locked
+}
+
+build() {
+  cd cosmic-files
+  cargo build --release --frozen
+  cargo build --release --frozen -p cosmic-files-applet -p cosmic-files-thumbnailer
+}
+
+check() {
+  cd cosmic-files
+  cargo test --release --frozen --lib -- kron::
+}
+
+package() {
+  cd cosmic-files
+  install -Dm0755 target/release/cosmic-files "$pkgdir/usr/bin/cosmic-files"
+  install -Dm0755 target/release/cosmic-files-thumbnailer "$pkgdir/usr/bin/cosmic-files-thumbnailer"
+  install -Dm0755 target/release/cosmic-files-applet "$pkgdir/usr/bin/cosmic-files-applet"
+  install -Dm0644 target/xdgen/com.system76.CosmicFiles.desktop \
+    "$pkgdir/usr/share/applications/com.system76.CosmicFiles.desktop"
+  install -Dm0644 target/xdgen/com.system76.CosmicFiles.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/com.system76.CosmicFiles.metainfo.xml"
+  install -Dm0644 res/com.system76.CosmicFiles.thumbnailer \
+    "$pkgdir/usr/share/thumbnailers/com.system76.CosmicFiles.thumbnailer"
+  for svg in res/icons/hicolor/*/apps/com.system76.CosmicFiles.svg; do
+    install -Dm0644 "$svg" "$pkgdir/usr/share/icons/${svg#res/icons/}"
+  done
+}

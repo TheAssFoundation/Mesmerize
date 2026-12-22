@@ -1,0 +1,587 @@
+From c0827db495d97f61c95eb54c0191deb342676403 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 22:42:27 -0500
+Subject: [PATCH] Desktop menu: Live wallpaper flyout for Kron Shuffle + Flux
+
+Right-click on blank desktop space -> Live wallpaper: now playing, Next video
+(Kron SIGUSR1), Pause/Play (Flux D-Bus), Shuffle videos (start/stop),
+Start at login (enable/disable), Restart shuffle, Open video folder.
+State is read with systemctl/busctl on right-button press; the flyout is
+hidden when the kron-shuffle user unit is not installed.
+---
+ i18n/en/cosmic_files.ftl |  13 ++
+ src/app.rs               |  62 +++++++-
+ src/kron.rs              | 335 +++++++++++++++++++++++++++++++++++++++
+ src/lib.rs               |   1 +
+ src/menu.rs              |  55 +++++++
+ 5 files changed, 463 insertions(+), 3 deletions(-)
+ create mode 100644 src/kron.rs
+
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 4400c08..e949ad4 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -356,6 +356,19 @@ change-wallpaper = Change wallpaper...
+ desktop-appearance = Desktop appearance...
+ display-settings = Display settings...
+ 
++## Mesmerize: live wallpaper (Kron Shuffle + Flux)
++live-wallpaper = Live wallpaper
++live-wallpaper-now = Now playing: {$name}
++live-wallpaper-nothing = Nothing playing
++live-wallpaper-no-player = Flux is not running
++live-wallpaper-next = Next video
++live-wallpaper-pause = Pause
++live-wallpaper-play = Play
++live-wallpaper-shuffle = Shuffle videos
++live-wallpaper-autostart = Start at login
++live-wallpaper-restart = Restart shuffle
++live-wallpaper-folder = Open video folder...
++
+ # Menu
+ 
+ ## File
+diff --git a/src/app.rs b/src/app.rs
+index 375c1d9..52c7328 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -139,6 +139,13 @@ pub enum Action {
+     CosmicSettingsDesktop,
+     CosmicSettingsDisplays,
+     CosmicSettingsWallpaper,
++    KronNext,
++    KronNowPlaying,
++    KronOpenFolder,
++    KronPlayPause,
++    KronRestart,
++    KronShuffle,
++    KronAutostart,
+     DesktopViewOptions,
+     Delete,
+     EditHistory,
+@@ -212,6 +219,13 @@ impl Action {
+             Self::CosmicSettingsDesktop => Message::CosmicSettings("desktop"),
+             Self::CosmicSettingsDisplays => Message::CosmicSettings("displays"),
+             Self::CosmicSettingsWallpaper => Message::CosmicSettings("wallpaper"),
++            Self::KronNext => Message::Kron(crate::kron::Control::Next),
++            Self::KronNowPlaying => Message::None,
++            Self::KronOpenFolder => Message::Kron(crate::kron::Control::OpenFolder),
++            Self::KronPlayPause => Message::Kron(crate::kron::Control::PlayPause),
++            Self::KronRestart => Message::Kron(crate::kron::Control::Restart),
++            Self::KronShuffle => Message::Kron(crate::kron::Control::Shuffle),
++            Self::KronAutostart => Message::Kron(crate::kron::Control::Autostart),
+             Self::Delete => Message::Delete(entity_opt),
+             Self::DesktopViewOptions => Message::DesktopViewOptions,
+             Self::EditHistory => Message::ToggleContextPage(ContextPage::EditHistory),
+@@ -343,6 +357,9 @@ pub enum Message {
+     CopyTo(Option<Entity>),
+     CopyToResult(DialogResult),
+     CosmicSettings(&'static str),
++    Kron(crate::kron::Control),
++    KronRefresh,
++    KronRefreshed(Result<crate::kron::State, String>),
+     Cut(Option<Entity>),
+     Delete(Option<Entity>),
+     DesktopConfig(DesktopConfig),
+@@ -2991,6 +3008,33 @@ impl Application for App {
+                     }
+                 }
+             }
++            Message::Kron(control) => {
++                return Task::perform(
++                    async move {
++                        tokio::task::spawn_blocking(move || crate::kron::run(control))
++                            .await
++                            .unwrap_or_else(|err| Err(err.to_string()))
++                    },
++                    |result| cosmic::action::app(Message::KronRefreshed(result)),
++                );
++            }
++            Message::KronRefresh => {
++                return Task::perform(
++                    async move {
++                        tokio::task::spawn_blocking(crate::kron::query)
++                            .await
++                            .map_err(|err| err.to_string())
++                    },
++                    |result| cosmic::action::app(Message::KronRefreshed(result)),
++                );
++            }
++            Message::KronRefreshed(result) => match result {
++                Ok(state) => crate::kron::store(state),
++                Err(err) => {
++                    log::warn!("live wallpaper control failed: {err}");
++                    return self.update(Message::KronRefresh);
++                }
++            },
+             Message::Delete(entity_opt) => {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+@@ -4452,6 +4496,14 @@ impl Application for App {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 // The context menu opens on right-button release, so refresh paste availability now
+                 let right_click = matches!(tab_message, tab::Message::RightClick(..));
++                // Mesmerize: the desktop menu shows the live wallpaper state; read it while the button is down
++                let desktop_right_click = matches!(
++                    tab_message,
++                    tab::Message::RightClick(..) | tab::Message::RightClickBackground
++                ) && self
++                    .tab_model
++                    .data::<Tab>(entity)
++                    .is_some_and(|tab| matches!(tab.mode, tab::Mode::Desktop));
+ 
+                 let tab_commands = match self.tab_model.data_mut::<Tab>(entity) {
+                     Some(tab) => tab.update(tab_message, self.modifiers),
+@@ -4462,6 +4514,9 @@ impl Application for App {
+                 if right_click {
+                     commands.push(self.update(Message::CheckClipboard));
+                 }
++                if desktop_right_click {
++                    commands.push(self.update(Message::KronRefresh));
++                }
+                 for tab_command in tab_commands {
+                     match tab_command {
+                         tab::Command::Action(action) => {
+@@ -4763,9 +4818,10 @@ impl Application for App {
+                             for path in &*recently_trashed {
+                                 for item in &items {
+                                     if let ItemMetadata::Trash { ref entry, .. } = item.metadata
+-                                        && &entry.original_path == path {
+-                                            paths.push(entry.clone());
+-                                        }
++                                        && &entry.original_path == path
++                                    {
++                                        paths.push(entry.clone());
++                                    }
+                                 }
+                             }
+                         }
+diff --git a/src/kron.rs b/src/kron.rs
+new file mode 100644
+index 0000000..01be3f1
+--- /dev/null
++++ b/src/kron.rs
+@@ -0,0 +1,335 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Mesmerize: live wallpaper controls for the desktop context menu.
++//!
++//! Kron Shuffle (the `kron-shuffle` systemd user service) picks the videos, Flux
++//! (`io.github.franz_net.CosmicExtFlux1` on the session bus) plays them. This module only drives them through
++//! their existing interfaces: `systemctl --user` for the service, Kron's SIGUSR1 for "next", Flux's D-Bus
++//! `Play`/`Pause`. Nothing here decodes or renders video.
++//!
++//! The menu is built in `view`, which must not block, so it reads a cached [`State`]. The desktop refreshes
++//! that cache when a right click starts (the menu opens on release) and after every command.
++
++use std::path::PathBuf;
++use std::process::{Command as Process, Stdio};
++use std::sync::{LazyLock, RwLock};
++
++pub const UNIT: &str = "kron-shuffle";
++const FLUX_BUS: &str = "io.github.franz_net.CosmicExtFlux1";
++const FLUX_OBJECT: &str = "/io/github/franz_net/CosmicExtFlux";
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct State {
++    /// The service is installed for this user. Without it the menu shows nothing of this.
++    pub installed: bool,
++    /// The service is running (shuffle on).
++    pub shuffling: bool,
++    /// The service starts at login.
++    pub autostart: bool,
++    /// Flux is playing (`None`: Flux is not on the bus).
++    pub playing: Option<bool>,
++    /// File name of what Flux shows now.
++    pub current: Option<String>,
++    /// Kron's video folder, from its config.
++    pub folder: Option<PathBuf>,
++}
++
++static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| RwLock::new(State::default()));
++
++pub fn snapshot() -> State {
++    STATE.read().map(|s| s.clone()).unwrap_or_default()
++}
++
++pub fn store(state: State) {
++    if let Ok(mut s) = STATE.write() {
++        *s = state;
++    }
++}
++
++/// A control in the menu. The toggles are resolved against the state when they run.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Control {
++    Next,
++    PlayPause,
++    Shuffle,
++    Autostart,
++    Restart,
++    OpenFolder,
++}
++
++/// One command to run for a control, given the current state. `None`: nothing to do.
++pub fn plan(control: Control, state: &State) -> Option<Vec<String>> {
++    let sys = |args: &[&str]| {
++        Some(
++            ["systemctl", "--user"]
++                .iter()
++                .chain(args)
++                .map(|s| (*s).to_owned())
++                .collect(),
++        )
++    };
++    let flux = |method: &str| {
++        Some(
++            [
++                "busctl",
++                "--user",
++                "--timeout=3",
++                "call",
++                FLUX_BUS,
++                FLUX_OBJECT,
++                FLUX_BUS,
++                method,
++            ]
++            .iter()
++            .map(|s| (*s).to_owned())
++            .collect(),
++        )
++    };
++    match control {
++        Control::Next if state.shuffling => sys(&["kill", "--signal=SIGUSR1", UNIT]),
++        Control::Next => None,
++        Control::PlayPause => match state.playing {
++            Some(true) => flux("Pause"),
++            Some(false) => flux("Play"),
++            None => None,
++        },
++        Control::Shuffle if state.shuffling => sys(&["stop", UNIT]),
++        Control::Shuffle => sys(&["start", UNIT]),
++        Control::Autostart if state.autostart => sys(&["disable", UNIT]),
++        Control::Autostart => sys(&["enable", UNIT]),
++        Control::Restart => sys(&["restart", UNIT]),
++        Control::OpenFolder => state.folder.as_ref().map(|folder| {
++            vec![
++                "cosmic-files".to_owned(),
++                folder.to_string_lossy().into_owned(),
++            ]
++        }),
++    }
++}
++
++fn output(argv: &[&str]) -> Option<String> {
++    let out = Process::new(argv[0])
++        .args(&argv[1..])
++        .stdin(Stdio::null())
++        .stderr(Stdio::null())
++        .output()
++        .ok()?;
++    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
++}
++
++/// `b true` -> true, `s "/a/b.mp4"` -> "/a/b.mp4" (busctl get-property output).
++fn busctl_value(text: &str) -> Option<&str> {
++    let (_, value) = text.split_once(' ')?;
++    Some(value.trim().trim_matches('"'))
++}
++
++/// Kron's folder from `{"folder": "~/Videos/anime", ...}`.
++fn config_folder(text: &str, home: Option<PathBuf>) -> Option<PathBuf> {
++    // cosmic-files has no JSON dependency; Kron's config is one flat object, so take the string after "folder".
++    let rest = &text[text.find("\"folder\"")? + 8..];
++    let rest = rest
++        .trim_start()
++        .strip_prefix(':')?
++        .trim_start()
++        .strip_prefix('"')?;
++    let mut folder = String::new();
++    let mut chars = rest.chars();
++    loop {
++        match chars.next()? {
++            '"' => break,
++            '\\' => folder.push(chars.next()?),
++            c => folder.push(c),
++        }
++    }
++    let folder = folder.as_str();
++    Some(match folder.strip_prefix("~/") {
++        Some(rest) => home?.join(rest),
++        None => PathBuf::from(folder),
++    })
++}
++
++/// Read the state now. Blocking: a few short `systemctl` and `busctl` calls.
++pub fn query() -> State {
++    let enabled = output(&["systemctl", "--user", "is-enabled", UNIT]).unwrap_or_default();
++    let installed = !enabled.is_empty() && enabled != "not-found";
++    if !installed {
++        return State::default();
++    }
++    let active = output(&["systemctl", "--user", "is-active", UNIT]).unwrap_or_default();
++    let prop = |name: &str| {
++        output(&[
++            "busctl",
++            "--user",
++            "--timeout=2",
++            "get-property",
++            FLUX_BUS,
++            FLUX_OBJECT,
++            FLUX_BUS,
++            name,
++        ])
++        .filter(|s| !s.is_empty())
++    };
++    let playing = prop("Playing").and_then(|s| busctl_value(&s).map(|v| v == "true"));
++    let current = prop("Source").and_then(|s| {
++        busctl_value(&s).and_then(|v| {
++            std::path::Path::new(v)
++                .file_name()
++                .map(|n| n.to_string_lossy().into_owned())
++        })
++    });
++    let folder = dirs::config_dir()
++        .map(|d| d.join("kron-shuffle/config.json"))
++        .and_then(|p| std::fs::read_to_string(p).ok())
++        .and_then(|text| config_folder(&text, dirs::home_dir()));
++    State {
++        installed,
++        shuffling: active == "active",
++        autostart: enabled == "enabled",
++        playing,
++        current,
++        folder,
++    }
++}
++
++/// Run a control (blocking) and return the state after it.
++pub fn run(control: Control) -> Result<State, String> {
++    let before = snapshot();
++    let Some(argv) = plan(control, &before) else {
++        return Ok(query());
++    };
++    if control == Control::OpenFolder {
++        crate::spawn_detached::spawn_detached(Process::new(&argv[0]).args(&argv[1..]))
++            .map_err(|e| format!("{}: {e}", argv[0]))?;
++        return Ok(query());
++    }
++    let status = Process::new(&argv[0])
++        .args(&argv[1..])
++        .stdin(Stdio::null())
++        .status()
++        .map_err(|e| format!("{}: {e}", argv[0]))?;
++    if !status.success() {
++        return Err(format!("{} failed: {status}", argv.join(" ")));
++    }
++    // Flux updates Source/Playing asynchronously after SetSource or Pause.
++    std::thread::sleep(std::time::Duration::from_millis(250));
++    Ok(query())
++}
++
++/// Shorten a file name for the menu.
++pub fn short(name: &str, max: usize) -> String {
++    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
++    if stem.chars().count() <= max {
++        stem.to_owned()
++    } else {
++        let mut s: String = stem.chars().take(max.saturating_sub(1)).collect();
++        s.push('…');
++        s
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn st(shuffling: bool, autostart: bool, playing: Option<bool>) -> State {
++        State {
++            installed: true,
++            shuffling,
++            autostart,
++            playing,
++            current: None,
++            folder: Some(PathBuf::from("/v")),
++        }
++    }
++
++    fn cmd(c: Control, s: &State) -> Option<String> {
++        plan(c, s).map(|v| v.join(" "))
++    }
++
++    #[test]
++    fn controls_map_to_the_documented_commands() {
++        let on = st(true, true, Some(true));
++        assert_eq!(
++            cmd(Control::Next, &on).as_deref(),
++            Some("systemctl --user kill --signal=SIGUSR1 kron-shuffle")
++        );
++        assert_eq!(
++            cmd(Control::Shuffle, &on).as_deref(),
++            Some("systemctl --user stop kron-shuffle")
++        );
++        assert_eq!(
++            cmd(Control::Autostart, &on).as_deref(),
++            Some("systemctl --user disable kron-shuffle")
++        );
++        assert_eq!(
++            cmd(Control::Restart, &on).as_deref(),
++            Some("systemctl --user restart kron-shuffle")
++        );
++        assert!(
++            cmd(Control::PlayPause, &on)
++                .unwrap()
++                .ends_with("CosmicExtFlux1 Pause")
++        );
++        let off = st(false, false, Some(false));
++        assert_eq!(
++            cmd(Control::Next, &off),
++            None,
++            "no skip while shuffle is off"
++        );
++        assert_eq!(
++            cmd(Control::Shuffle, &off).as_deref(),
++            Some("systemctl --user start kron-shuffle")
++        );
++        assert_eq!(
++            cmd(Control::Autostart, &off).as_deref(),
++            Some("systemctl --user enable kron-shuffle")
++        );
++        assert!(
++            cmd(Control::PlayPause, &off)
++                .unwrap()
++                .ends_with("CosmicExtFlux1 Play")
++        );
++        assert_eq!(
++            cmd(Control::PlayPause, &st(true, true, None)),
++            None,
++            "no Flux, no play/pause"
++        );
++        assert_eq!(
++            cmd(Control::OpenFolder, &off).as_deref(),
++            Some("cosmic-files /v")
++        );
++    }
++
++    #[test]
++    fn parses_busctl_and_config() {
++        assert_eq!(busctl_value("b true"), Some("true"));
++        assert_eq!(
++            busctl_value("s \"/home/u/Videos/a b.mp4\""),
++            Some("/home/u/Videos/a b.mp4")
++        );
++        assert_eq!(busctl_value(""), None);
++        let home = Some(PathBuf::from("/home/u"));
++        assert_eq!(
++            config_folder(
++                r#"{"folder": "~/Videos/anime", "recursive": true}"#,
++                home.clone()
++            ),
++            Some(PathBuf::from("/home/u/Videos/anime"))
++        );
++        assert_eq!(
++            config_folder(r#"{"folder": "/srv/v"}"#, home.clone()),
++            Some(PathBuf::from("/srv/v"))
++        );
++        assert_eq!(config_folder("not json", home.clone()), None);
++        assert_eq!(
++            config_folder(r#"{"recursive":true,"folder":"/a \"b\""}"#, home),
++            Some(PathBuf::from("/a \"b\""))
++        );
++    }
++
++    #[test]
++    fn short_names() {
++        assert_eq!(short("frieren-dark-elf.mp4", 30), "frieren-dark-elf");
++        assert_eq!(short("abcdefghij.mkv", 5), "abcd…");
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 3de2f1f..9e44058 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -23,6 +23,7 @@ pub mod dialog;
+ pub mod format_time;
+ pub mod item;
+ mod key_bind;
++mod kron;
+ pub(crate) mod large_image;
+ pub(crate) mod load_image;
+ mod localize;
+diff --git a/src/menu.rs b/src/menu.rs
+index 5e8a2e8..858225e 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -47,6 +47,58 @@ impl MenuAction for TabAction {
+     }
+ }
+ 
++/// Mesmerize: the "Live wallpaper" flyout (Kron Shuffle + Flux). Hidden when Kron is not installed.
++fn live_wallpaper_menu(state: &crate::kron::State) -> Option<menu::Item<TabAction, String>> {
++    if !state.installed {
++        return None;
++    }
++    let button = |label: String, action: Action| menu::Item::Button(label, None, TabAction(action));
++    let disabled =
++        |label: String, action: Action| menu::Item::ButtonDisabled(label, None, TabAction(action));
++    let mut items = Vec::new();
++    let now = match (&state.current, state.playing) {
++        (Some(name), Some(_)) => fl!("live-wallpaper-now", name = crate::kron::short(name, 34)),
++        (_, None) => fl!("live-wallpaper-no-player"),
++        (None, Some(_)) => fl!("live-wallpaper-nothing"),
++    };
++    items.push(disabled(now, Action::KronNowPlaying));
++    items.push(menu::Item::Divider);
++    if state.shuffling {
++        items.push(button(fl!("live-wallpaper-next"), Action::KronNext));
++    } else {
++        items.push(disabled(fl!("live-wallpaper-next"), Action::KronNext));
++    }
++    match state.playing {
++        Some(true) => items.push(button(fl!("live-wallpaper-pause"), Action::KronPlayPause)),
++        Some(false) => items.push(button(fl!("live-wallpaper-play"), Action::KronPlayPause)),
++        None => items.push(disabled(fl!("live-wallpaper-pause"), Action::KronPlayPause)),
++    }
++    items.push(menu::Item::Divider);
++    items.push(menu::Item::CheckBox(
++        fl!("live-wallpaper-shuffle"),
++        None,
++        state.shuffling,
++        TabAction(Action::KronShuffle),
++    ));
++    items.push(menu::Item::CheckBox(
++        fl!("live-wallpaper-autostart"),
++        None,
++        state.autostart,
++        TabAction(Action::KronAutostart),
++    ));
++    items.push(button(fl!("live-wallpaper-restart"), Action::KronRestart));
++    items.push(menu::Item::Divider);
++    if state.folder.is_some() {
++        items.push(button(fl!("live-wallpaper-folder"), Action::KronOpenFolder));
++    } else {
++        items.push(disabled(
++            fl!("live-wallpaper-folder"),
++            Action::KronOpenFolder,
++        ));
++    }
++    Some(menu::Item::Folder(fl!("live-wallpaper"), items))
++}
++
+ pub fn context_menu(
+     tab: &Tab,
+     key_binds: &HashMap<KeyBind, Action>,
+@@ -294,6 +346,9 @@ pub fn context_menu(
+                         fl!("change-wallpaper"),
+                         Action::CosmicSettingsWallpaper,
+                     ));
++                    if let Some(item) = live_wallpaper_menu(&crate::kron::snapshot()) {
++                        children.push(item);
++                    }
+                     children.push(menu_item(
+                         fl!("desktop-appearance"),
+                         Action::CosmicSettingsDesktop,
+-- 
+2.56.1
+
