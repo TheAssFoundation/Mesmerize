@@ -27,13 +27,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use tokio::sync::oneshot;
 
-static DPI_SCALES: &[u32] = &[50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300];
-
-static DPI_SCALE_LABELS: LazyLock<Vec<String>> =
-    LazyLock::new(|| DPI_SCALES.iter().map(|scale| format!("{scale}%")).collect());
+/// Display scale range in percent. One fractional control in 1% steps; no integer presets.
+const SCALE_MIN: u32 = 50;
+const SCALE_MAX: u32 = 300;
 
 /// Display color depth options
 #[allow(dead_code)]
@@ -103,10 +102,8 @@ pub enum Message {
     VariableRefreshRate(usize),
     /// Set the resolution of a display.
     Resolution(usize),
-    /// Set the preferred scale for a display.
-    Scale(usize),
-    /// Adjust the display scale.
-    AdjustScale(u32),
+    /// Set the display scale in percent (SCALE_MIN to SCALE_MAX, 1% steps).
+    Scale(u32),
     /// Turn HDR on or off for the active display.
     Hdr(bool),
     /// Set the SDR brightness of the active display, in nits.
@@ -189,7 +186,6 @@ pub struct Page {
     /// the instant the setting was changed.
     dialog_countdown: usize,
     show_display_options: bool,
-    adjusted_scale: u32,
     hdr_outputs: hdr::HdrOutputs,
     /// Fields awaiting slider release, bound to the original display.
     hdr_edited: hdr::Edits,
@@ -239,7 +235,6 @@ impl Default for Page {
             dialog: None,
             dialog_countdown: 0,
             show_display_options: true,
-            adjusted_scale: 0,
             hdr_outputs: hdr::HdrOutputs::new(),
             hdr_edited: hdr::Edits::new(),
             hdr_unreadable: false,
@@ -274,7 +269,6 @@ struct ViewCache {
     refresh_rate_selected: Option<usize>,
     vrr_selected: Option<usize>,
     resolution_selected: Option<usize>,
-    scale_selected: Option<usize>,
 }
 
 impl page::AutoBind<crate::pages::Message> for Page {}
@@ -699,20 +693,7 @@ impl Page {
 
             Message::Resolution(option) => return self.set_resolution(option),
 
-            Message::Scale(option) => {
-                self.adjusted_scale = 0;
-                return self.set_scale(option);
-            }
-
-            Message::AdjustScale(scale) => {
-                if self.adjusted_scale != scale {
-                    self.adjusted_scale = scale;
-
-                    if let Some(option) = self.cache.scale_selected {
-                        return self.set_scale(option);
-                    }
-                }
-            }
+            Message::Scale(percent) => return self.set_scale(percent),
 
             Message::Hdr(enabled) => {
                 if let Some(edit) = self.hdr_edit() {
@@ -1131,18 +1112,6 @@ impl Page {
         self.cache.refresh_rate_selected = None;
         self.cache.vrr_selected = None;
 
-        let selected_scale = DPI_SCALES
-            .iter()
-            .position(|scale| self.config.scale <= *scale)
-            .unwrap_or(DPI_SCALES.len() - 1);
-
-        self.adjusted_scale = ((self.config.scale % 25).min(20) as f32 / 5.0).round() as u32 * 5;
-        self.cache.scale_selected = Some(if self.adjusted_scale != 0 && selected_scale > 0 {
-            selected_scale - 1
-        } else {
-            selected_scale
-        });
-
         if let Some(current_mode_id) = output.current {
             for (mode_id, mode) in output
                 .modes
@@ -1401,17 +1370,16 @@ impl Page {
         Task::batch(tasks)
     }
 
-    /// Set the scale of the active display.
-    pub fn set_scale(&mut self, option: usize) -> Task<app::Message> {
+    /// Set the scale of the active display, in percent (clamped to SCALE_MIN..=SCALE_MAX).
+    pub fn set_scale(&mut self, percent: u32) -> Task<app::Message> {
         let Some(output) = self.list.outputs.get(self.active_display) else {
             return Task::none();
         };
 
         let mut tasks = Vec::with_capacity(2);
 
-        let scale = (option * 25 + 50) as u32 + self.adjusted_scale.min(20);
+        let scale = percent.clamp(SCALE_MIN, SCALE_MAX);
 
-        self.cache.scale_selected = Some(option);
         self.config.scale = scale;
         tasks.push(self.exec_randr(output, Randr::Scale(scale)));
         Task::batch(tasks)
@@ -1607,7 +1575,6 @@ pub fn display_configuration() -> Section<crate::pages::Message> {
         vrr = fl!("vrr");
         resolution = fl!("display", "resolution");
         scale = fl!("display", "scale");
-        additional_scale_options = fl!("display", "additional-scale-options");
         orientation = fl!("orientation");
         enable_label = fl!("display", "enable");
         options_label = fl!("display", "options");
@@ -1866,27 +1833,14 @@ pub fn display_configuration() -> Section<crate::pages::Message> {
                 items.extend(vec![
                     widget::settings::item(
                         &descriptions[scale],
-                        dropdown::popup_dropdown(
-                            DPI_SCALE_LABELS.as_slice(),
-                            page.cache.scale_selected,
-                            Message::Scale,
-                            cosmic::iced::window::Id::RESERVED,
-                            Message::Surface,
-                            |a| {
-                                crate::app::Message::PageMessage(crate::pages::Message::Displays(a))
-                            },
-                        ),
-                    ),
-                    widget::settings::item(
-                        &descriptions[additional_scale_options],
                         widget::spin_button(
-                            format!("{}%", page.adjusted_scale),
-                            "additional display scale",
-                            page.adjusted_scale,
-                            5,
-                            0,
-                            20,
-                            Message::AdjustScale,
+                            format!("{}%", page.config.scale),
+                            "display scale",
+                            page.config.scale,
+                            1,
+                            SCALE_MIN,
+                            SCALE_MAX,
+                            Message::Scale,
                         ),
                     ),
                     widget::settings::item(
