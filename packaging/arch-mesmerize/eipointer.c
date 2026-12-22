@@ -5,9 +5,12 @@
  * socket (com.system76.CosmicComp.Ei.GetSenderSocket, pointer devices), and
  * moves the virtual absolute pointer to X,Y (logical), then 8 px right/down,
  * and keeps the device for HOLD_SECONDS. Never point it at the real session bus.
+ * Optional, for UI tests: MZ_SCROLL=DY scrolls by DY logical pixels there first,
+ * MZ_CLICK=1 then clicks the left button there.
  * Build: gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
  */
 #include <libei.h>
+#include <linux/input-event-codes.h>
 #include <systemd/sd-bus.h>
 #include <poll.h>
 #include <stdio.h>
@@ -48,7 +51,8 @@ int main(int argc, char **argv) {
         while ((ev = ei_get_event(ei))) {
             switch (ei_event_get_type(ev)) {
             case EI_EVENT_SEAT_ADDED:
-                ei_seat_bind_capabilities(ei_event_get_seat(ev), EI_DEVICE_CAP_POINTER_ABSOLUTE, NULL);
+                ei_seat_bind_capabilities(ei_event_get_seat(ev), EI_DEVICE_CAP_POINTER_ABSOLUTE,
+                                          EI_DEVICE_CAP_BUTTON, EI_DEVICE_CAP_SCROLL, NULL);
                 break;
             case EI_EVENT_DEVICE_RESUMED: {
                 struct ei_device *d = ei_event_get_device(ev);
@@ -59,6 +63,28 @@ int main(int argc, char **argv) {
                     ei_device_frame(abs, ei_now(ei));
                     ei_device_pointer_motion_absolute(abs, x + 8, y + 8);
                     ei_device_frame(abs, ei_now(ei));
+                    const char *scroll = getenv("MZ_SCROLL");
+                    if (scroll && ei_device_has_capability(abs, EI_DEVICE_CAP_SCROLL)) {
+                        double dy = atof(scroll);
+                        for (int i = 0; i < 20; i++) {
+                            ei_device_scroll_delta(abs, 0, dy / 20);
+                            ei_device_frame(abs, ei_now(ei));
+                        }
+                        ei_device_scroll_stop(abs, false, true);
+                        ei_device_frame(abs, ei_now(ei));
+                        printf("scrolled %.0f\n", dy);
+                    } else if (scroll) {
+                        fprintf(stderr, "device cannot scroll\n");
+                    }
+                    if (getenv("MZ_CLICK") && ei_device_has_capability(abs, EI_DEVICE_CAP_BUTTON)) {
+                        ei_device_button_button(abs, BTN_LEFT, true);
+                        ei_device_frame(abs, ei_now(ei));
+                        ei_device_button_button(abs, BTN_LEFT, false);
+                        ei_device_frame(abs, ei_now(ei));
+                        printf("clicked\n");
+                    } else if (getenv("MZ_CLICK")) {
+                        fprintf(stderr, "device has no buttons\n");
+                    }
                     ei_device_stop_emulating(abs);
                     printf("moved to %.0f,%.0f via EI device '%s'\n", x + 8, y + 8, ei_device_get_name(abs));
                     fflush(stdout);
