@@ -1,0 +1,110 @@
+From dc941078038922466bf7fa3428b0dce37c086f32 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 07:36:29 -0500
+Subject: [PATCH 04/14] nested-cursor-test: add the EI pointer helper source
+
+---
+ packaging/arch-mesmerize/eipointer.c          | 79 +++++++++++++++++++
+ .../arch-mesmerize/nested-cursor-test.sh      |  3 +
+ 2 files changed, 82 insertions(+)
+ create mode 100644 packaging/arch-mesmerize/eipointer.c
+
+diff --git a/packaging/arch-mesmerize/eipointer.c b/packaging/arch-mesmerize/eipointer.c
+new file mode 100644
+index 000000000..c5636bd25
+--- /dev/null
++++ b/packaging/arch-mesmerize/eipointer.c
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * eipointer X Y HOLD_SECONDS
++ * Test helper for a nested cosmic-comp on a PRIVATE session bus: takes a bus
++ * name cosmic-comp allows (com.system76.CosmicOSK), asks it for an EI sender
++ * socket (com.system76.CosmicComp.Ei.GetSenderSocket, pointer devices), and
++ * moves the virtual absolute pointer to X,Y (logical), then 8 px right/down,
++ * and keeps the device for HOLD_SECONDS. Never point it at the real session bus.
++ * Build: gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
++ */
++#include <libei.h>
++#include <systemd/sd-bus.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
++
++int main(int argc, char **argv) {
++    if (argc != 4) { fprintf(stderr, "usage: eipointer X Y HOLD_SECONDS\n"); return 2; }
++    double x = atof(argv[1]), y = atof(argv[2]), hold = atof(argv[3]);
++    const char *addr = getenv("DBUS_SESSION_BUS_ADDRESS");
++    if (!addr || !getenv("MZ_PRIVATE_BUS")) { fprintf(stderr, "refusing: set MZ_PRIVATE_BUS=1 on a private bus\n"); return 2; }
++    sd_bus *bus = NULL; sd_bus_error err = SD_BUS_ERROR_NULL; sd_bus_message *reply = NULL;
++    int r = sd_bus_open_user(&bus);
++    if (r < 0) { fprintf(stderr, "bus: %s\n", strerror(-r)); return 1; }
++    r = sd_bus_request_name(bus, "com.system76.CosmicOSK", 0);
++    if (r < 0) { fprintf(stderr, "request_name: %s\n", strerror(-r)); return 1; }
++    r = sd_bus_call_method(bus, "com.system76.CosmicComp", "/com/system76/CosmicComp/Ei",
++                           "com.system76.CosmicComp.Ei", "GetSenderSocket", &err, &reply, "u", 2u);
++    if (r < 0) { fprintf(stderr, "GetSenderSocket: %s\n", err.message ? err.message : strerror(-r)); return 1; }
++    int fd; sd_bus_message_read(reply, "h", &fd); fd = dup(fd); sd_bus_message_unref(reply);
++    struct ei *ei = ei_new_sender(NULL);
++    ei_configure_name(ei, "mz-cursor-test");
++    if ((r = ei_setup_backend_fd(ei, fd)) < 0) { fprintf(stderr, "ei setup: %s\n", strerror(-r)); return 1; }
++    struct ei_device *abs = NULL; int moved = 0; uint32_t seq = 1;
++    double deadline = now_s() + 10, end = 0;
++    while (1) {
++        double t = now_s();
++        if (!moved && t > deadline) { fprintf(stderr, "no absolute pointer device\n"); return 1; }
++        if (moved && t > end) break;
++        struct pollfd p = { .fd = ei_get_fd(ei), .events = POLLIN };
++        poll(&p, 1, 100);
++        ei_dispatch(ei);
++        struct ei_event *ev;
++        while ((ev = ei_get_event(ei))) {
++            switch (ei_event_get_type(ev)) {
++            case EI_EVENT_SEAT_ADDED:
++                ei_seat_bind_capabilities(ei_event_get_seat(ev), EI_DEVICE_CAP_POINTER_ABSOLUTE, NULL);
++                break;
++            case EI_EVENT_DEVICE_RESUMED: {
++                struct ei_device *d = ei_event_get_device(ev);
++                if (!moved && ei_device_has_capability(d, EI_DEVICE_CAP_POINTER_ABSOLUTE)) {
++                    abs = ei_device_ref(d);
++                    ei_device_start_emulating(abs, seq++);
++                    ei_device_pointer_motion_absolute(abs, x, y);
++                    ei_device_frame(abs, ei_now(ei));
++                    ei_device_pointer_motion_absolute(abs, x + 8, y + 8);
++                    ei_device_frame(abs, ei_now(ei));
++                    ei_device_stop_emulating(abs);
++                    printf("moved to %.0f,%.0f via EI device '%s'\n", x + 8, y + 8, ei_device_get_name(abs));
++                    fflush(stdout);
++                    moved = 1; end = now_s() + hold;
++                }
++                break;
++            }
++            case EI_EVENT_DISCONNECT:
++                fprintf(stderr, "EI disconnected\n"); return 1;
++            default: break;
++            }
++            ei_event_unref(ev);
++        }
++    }
++    if (abs) ei_device_unref(abs);
++    ei_unref(ei); sd_bus_unref(bus);
++    return 0;
++}
+diff --git a/packaging/arch-mesmerize/nested-cursor-test.sh b/packaging/arch-mesmerize/nested-cursor-test.sh
+index 67ee5280d..8d137e5be 100755
+--- a/packaging/arch-mesmerize/nested-cursor-test.sh
++++ b/packaging/arch-mesmerize/nested-cursor-test.sh
+@@ -10,6 +10,9 @@
+ # EI socket (com.system76.CosmicComp.Ei), because a nested compositor only
+ # gets pointer events from the real mouse otherwise.
+ #   nested-cursor-test.sh COSMIC_COMP SHOT EIPOINTER OUTDIR
++# SHOT: tools/shot (cargo build there). EIPOINTER: eipointer.c here, built with
++#   gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
++# Needs kwin_wayland, Xwayland and a client (CLIENT, e.g. a zenity dialog).
+ # Starts with cursor_theme Some("$FROM_THEME") (and XCURSOR_THEME the same),
+ # then writes Some("$TO_THEME") to the Dark theme's cursor_theme key the way
+ # cosmic-settings does, and captures the output with the cursor

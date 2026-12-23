@@ -1,0 +1,85 @@
+From 08d773c6301f30055f0526e0f07c1046bc5f5aa3 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 18:21:11 -0500
+Subject: [PATCH 5/7] kms: pace static fullscreen windows too, log why an
+ output is (not) paced
+
+A fullscreen window that does not render (an image, a dark test window,
+a paused or slow video) left the TV free to fall to its 48 Hz minimum and
+jump back: pacing was off for every fullscreen window. Now only a
+fullscreen client that renders at 30 fps or more sets the pace, and keeps
+it until it leaves fullscreen. Every change of pacing is logged at
+cosmic_comp::vrr with its reason.
+---
+ src/backend/kms/surface/mod.rs | 44 ++++++++++++++++++++++++++++++----
+ 1 file changed, 39 insertions(+), 5 deletions(-)
+
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index f08edc3aa..ce13c4500 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -184,6 +184,10 @@ pub struct SurfaceThreadState {
+     /// Tells steady content (video, animation) from occasional updates (a
+     /// blinking text cursor, a clock), to keep a paced output at its top rate.
+     sustained_damage: vrr_glide::SustainedDamage,
++    /// A fullscreen client has driven the refresh rate since it went fullscreen.
++    fullscreen_drove: bool,
++    /// Why the output is or is not paced, as last logged.
++    pace_reason: &'static str,
+     frame_callback_seq: usize,
+     thread_sender: Sender<SurfaceCommand>,
+ 
+@@ -717,6 +721,8 @@ fn surface_thread(
+         paused: false,
+         timings: Timings::new(None, None, false, target_node),
+         sustained_damage: vrr_glide::SustainedDamage::new(6, Duration::from_millis(400)),
++        fullscreen_drove: false,
++        pace_reason: "",
+         frame_callback_seq: 0,
+         thread_sender,
+ 
+@@ -1568,11 +1574,39 @@ impl SurfaceThreadState {
+             additional_frame_flags |= FrameFlags::SKIP_CURSOR_ONLY_UPDATES;
+         };
+         self.timings.set_vrr(vrr);
+-        // With VRR on the desktop the compositor sets the pace, unless a
+-        // fullscreen application does. Mirroring gets no presentation
+-        // feedback here, so it is not paced.
+-        self.timings
+-            .set_pacing(vrr && !has_active_fullscreen && self.mirroring.is_none());
++        // With VRR on, the compositor sets a steady pace and every surface
++        // shows its newest frame at the next tick. Only a fullscreen client
++        // that renders frames itself (a game) sets the pace instead; once it
++        // has, it keeps it until it leaves fullscreen, so a game dipping below
++        // 30 fps does not switch pacing back and forth. A static or slow
++        // fullscreen window (an image, a paused or 24 fps video) is paced.
++        // Mirroring gets no presentation feedback here, so it is not paced.
++        self.fullscreen_drove =
++            has_active_fullscreen && (self.fullscreen_drove || fullscreen_drives_refresh_rate);
++        let pace_reason = if !vrr {
++            "vrr off"
++        } else if self.mirroring.is_some() {
++            "mirroring"
++        } else if self.fullscreen_drove {
++            "fullscreen client sets the pace"
++        } else if self.timings.glide().is_none() {
++            "no pacing limits for this output"
++        } else {
++            "paced"
++        };
++        let was_pacing = self.timings.pacing();
++        self.timings.set_pacing(pace_reason == "paced");
++        if was_pacing != self.timings.pacing() || self.pace_reason != pace_reason {
++            info!(
++                target: "cosmic_comp::vrr",
++                output = self.output.name(),
++                pacing = self.timings.pacing(),
++                reason = pace_reason,
++                fullscreen = has_active_fullscreen,
++                "VRR pacing changed"
++            );
++            self.pace_reason = pace_reason;
++        }
+         if self.timings.pacing() {
+             if animations_going {
+                 self.timings.note_activity(self.clock.now().into());

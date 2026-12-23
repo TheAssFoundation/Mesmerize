@@ -1,0 +1,555 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 620ba95..6ee21e8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -69,6 +69,14 @@ cctk = { package = "cosmic-client-toolkit", git = "https://github.com/pop-os/cos
+ calloop = "0.14.5"
+ calloop-wayland-source = "0.4.1"
+ 
++# Mesmerize: local libcosmic fork with a public KDE colour writer (cosmic-theme kde_colors_output.rs).
++# Local-only until the fork is published; remove this block to build against upstream again.
++[patch.'https://github.com/pop-os/libcosmic']
++libcosmic = { path = "../upstream/libcosmic" }
++cosmic-config = { path = "../upstream/libcosmic/cosmic-config" }
++cosmic-theme = { path = "../upstream/libcosmic/cosmic-theme" }
++iced_futures = { path = "../upstream/libcosmic/iced/futures" }
++
+ # For development and testing purposes
+ # [patch.'https://github.com/pop-os/libcosmic']
+ # libcosmic = { git = "https://github.com/pop-os/libcosmic//", branch = "bundles" }
+diff --git a/src/theme.rs b/src/theme.rs
+index 397186d..3555634 100644
+--- a/src/theme.rs
++++ b/src/theme.rs
+@@ -166,7 +166,7 @@ pub async fn watch_theme(
+     } else {
+         &light_helper
+     });
+-    set_gnome_theme_look(&theme);
++    set_gnome_theme_look(tk.apply_theme_global, &theme);
+     sync_gnome_cursor_size();
+ 
+     if tk.apply_theme_global {
+@@ -272,7 +272,7 @@ pub async fn watch_theme(
+                         } else {
+                             &light_helper
+                         });
+-                        set_gnome_theme_look(&theme);
++                        set_gnome_theme_look(tk.apply_theme_global, &theme);
+ 
+                         if tk.apply_theme_global {
+                             if let Err(err) = theme.apply_exports() {
+@@ -327,6 +327,8 @@ pub async fn watch_theme(
+                             }
+ 
+                             set_gnome_desktop_interface(theme_mode.is_dark);
++                            // Match-all just came on: bring GTK's theme name, icons and fonts into line now.
++                            set_gnome_theme_look(true, &t);
+                         } else if let Err(err) = Theme::reset_exports() {
+                             log::error!("Failed to reset the cosmic theme exports. {err:?}");
+                         }
+@@ -346,7 +348,7 @@ pub async fn watch_theme(
+                                 },
+                             };
+                         if theme_mode.is_dark == is_dark {
+-                            set_gnome_theme_look(&t);
++                            set_gnome_theme_look(tk.apply_theme_global, &t);
+                         }
+                         if tk.apply_theme_global {
+                             if let Err(err) = t.write_exports() {
+@@ -386,7 +388,7 @@ pub async fn watch_theme(
+                 if let Err(err) = theme_mode.set_is_dark(&helper, is_dark) {
+                     log::error!("Failed to update theme mode {err:?}");
+                 }
+-                set_gnome_theme_look(&load_theme(if theme_mode.is_dark {
++                set_gnome_theme_look(tk.apply_theme_global, &load_theme(if theme_mode.is_dark {
+                     &dark_helper
+                 } else {
+                     &light_helper
+@@ -454,7 +456,7 @@ pub async fn watch_theme(
+                 if let Err(err) = theme_mode.set_is_dark(&helper, is_dark) {
+                     log::error!("Failed to update theme mode {err:?}");
+                 }
+-                set_gnome_theme_look(&load_theme(if theme_mode.is_dark {
++                set_gnome_theme_look(tk.apply_theme_global, &load_theme(if theme_mode.is_dark {
+                     &dark_helper
+                 } else {
+                     &light_helper
+@@ -526,7 +528,7 @@ pub async fn watch_theme(
+                         continue;
+                     }
+ 
+-                    set_gnome_theme_look(&load_theme(if theme_mode.is_dark {
++                    set_gnome_theme_look(tk.apply_theme_global, &load_theme(if theme_mode.is_dark {
+                         &dark_helper
+                     } else {
+                         &light_helper
+@@ -570,8 +572,15 @@ fn load_theme(helper: &cosmic_config::Config) -> Theme {
+     }
+ }
+ 
+-fn set_gnome_theme_look(theme: &Theme) {
++/// GTK theme name, icon themes and fonts follow COSMIC only while "Match all applications to desktop
++/// theme" (`apply_theme_global`) is on; with it off they keep what they had.
++fn set_gnome_theme_look(match_all: bool, theme: &Theme) {
++    if !match_all {
++        return;
++    }
++    set_gnome_gtk_theme_for(theme.name.clone(), theme.is_dark);
+     set_gnome_icon_theme(theme.icon_theme.clone());
++    set_kde_icon_theme(theme.icon_theme.clone());
+     set_gnome_font_name(theme.font.family.clone(), "font-name");
+     set_gnome_font_name(theme.mono_font.family.clone(), "monospace-font-name");
+ }
+@@ -622,17 +631,13 @@ fn set_gnome_button_layout(show_maximize: bool, show_minimize: bool) {
+ }
+ 
+ fn set_gnome_desktop_interface(is_dark: bool) {
+-    let (color_scheme, adw_theme, adw_theme_path) = if is_dark {
+-        (
+-            "prefer-dark",
+-            "adw-gtk3-dark",
+-            "/usr/share/themes/adw-gtk3-dark",
+-        )
++    let color_scheme = if is_dark {
++        "prefer-dark"
+     } else {
+-        ("prefer-light", "adw-gtk3", "/usr/share/themes/adw-gtk3")
++        "prefer-light"
+     };
+ 
+-    tokio::spawn(async {
++    tokio::spawn(async move {
+         let _res = tokio::process::Command::new("gsettings")
+             .args([
+                 "set",
+@@ -642,16 +647,243 @@ fn set_gnome_desktop_interface(is_dark: bool) {
+             ])
+             .status()
+             .await;
++
++        // Follow the mode with the GTK theme too: adw-gtk3 as before, and any theme installed as a
++        // "-Dark"/"-Light" pair (for example Mineral-Glass-Dark and Mineral-Glass-Light) switches to its twin.
++        // Other themes are left alone.
++        let current = gnome_gtk_theme().await;
++        if let Some(theme) = gtk_theme_for_mode(&current, is_dark, gtk_theme_installed) {
++            if theme != current {
++                let _res = tokio::process::Command::new("gsettings")
++                    .args(["set", "org.gnome.desktop.interface", "gtk-theme", &theme])
++                    .status()
++                    .await;
++            }
++        }
++
++        set_kde_color_scheme(is_dark).await;
++    });
++}
++
++/// Mesmerize's "KDE and Qt apps follow the theme" switch in COSMIC Settings > Appearance.
++fn kde_follow() -> bool {
++    dirs::config_dir()
++        .map(|dir| dir.join("cosmic/net.mesmerize.Theme/v1/kde_follow"))
++        .and_then(|path| std::fs::read_to_string(path).ok())
++        .is_some_and(|value| value.trim() == "true")
++}
++
++async fn kde_config(file: &str, group: &str, key: &str) -> String {
++    tokio::process::Command::new("kreadconfig6")
++        .args(["--file", file, "--group", group, "--key", key])
++        .output()
++        .await
++        .ok()
++        .filter(|output| output.status.success())
++        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
++        .unwrap_or_default()
++}
++
++/// With the switch on, KDE and Qt apps use the COSMIC palette for this mode: the palette is written as a KDE
++/// colour scheme (CosmicDark / CosmicLight) and applied, so KDE, GTK and COSMIC show the same colours.
++async fn set_kde_color_scheme(is_dark: bool) {
++    if !kde_follow() {
++        return;
++    }
++    let helper = if is_dark {
++        CosmicTheme::dark_config()
++    } else {
++        CosmicTheme::light_config()
++    };
++    let helper = match helper {
++        Ok(helper) => helper,
++        Err(err) => {
++            log::error!("no COSMIC palette for KDE colours: {err}");
++            return;
++        }
++    };
++    let theme = load_theme(&helper);
++    let scheme = match theme.write_kde_colors() {
++        Ok(name) => name,
++        Err(err) => {
++            log::error!("could not write the KDE colour scheme: {err}");
++            return;
++        }
++    };
++    // plasma-apply-colorscheme writes the colours into kdeglobals and tells running KDE apps.
++    let _res = tokio::process::Command::new("plasma-apply-colorscheme")
++        .arg(scheme)
++        .status()
++        .await;
++}
++
++/// With the switch on, KDE and Qt apps use COSMIC's icon theme.
++fn set_kde_icon_theme(theme: String) {
++    if theme.is_empty() || !kde_follow() {
++        return;
++    }
++    tokio::spawn(async move {
++        if kde_config("kdeglobals", "Icons", "Theme").await != theme {
++            let _res = tokio::process::Command::new("kwriteconfig6")
++                .args([
++                    "--file",
++                    "kdeglobals",
++                    "--group",
++                    "Icons",
++                    "--key",
++                    "Theme",
++                    &theme,
++                ])
++                .status()
++                .await;
++        }
+     });
++}
+ 
+-    if Path::new(adw_theme_path).exists() {
+-        tokio::spawn(async {
++/// A COSMIC theme with a GTK theme of the same name (spaces as dashes, so "Mineral Glass Dark" ->
++/// "Mineral-Glass-Dark") sets that GTK theme when installed. The name it set is remembered, so picking a theme
++/// without one afterwards puts GTK back to adw-gtk3 (or leaves it alone when adw-gtk3 is not installed);
++/// a GTK theme the user chose is never replaced by this.
++fn set_gnome_gtk_theme_for(theme_name: String, is_dark: bool) {
++    tokio::spawn(async move {
++        let current = gnome_gtk_theme().await;
++        let marker =
++            dirs::state_dir().map(|dir| dir.join("cosmic-settings-daemon/gtk-theme-followed"));
++        let followed = marker
++            .as_ref()
++            .and_then(|path| std::fs::read_to_string(path).ok())
++            .map(|name| name.trim().to_owned());
++        let Some(choice) = gtk_theme_for_name(
++            &theme_name,
++            &current,
++            is_dark,
++            followed.as_deref(),
++            gtk_theme_installed,
++        ) else {
++            return;
++        };
++        if let Some(path) = &marker {
++            match &choice {
++                GtkChoice::Follow(name) => {
++                    _ = path.parent().map(std::fs::create_dir_all);
++                    _ = std::fs::write(path, name);
++                }
++                GtkChoice::Revert(_) => _ = std::fs::remove_file(path),
++            }
++        }
++        let (GtkChoice::Follow(name) | GtkChoice::Revert(name)) = choice;
++        if name != current {
+             let _res = tokio::process::Command::new("gsettings")
+-                .args(["set", "org.gnome.desktop.interface", "gtk-theme", adw_theme])
++                .args(["set", "org.gnome.desktop.interface", "gtk-theme", &name])
+                 .status()
+                 .await;
+-        });
++        }
++    });
++}
++
++async fn gnome_gtk_theme() -> String {
++    tokio::process::Command::new("gsettings")
++        .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
++        .output()
++        .await
++        .ok()
++        .filter(|output| output.status.success())
++        .map(|output| {
++            String::from_utf8_lossy(&output.stdout)
++                .trim()
++                .trim_matches('\'')
++                .to_owned()
++        })
++        .unwrap_or_default()
++}
++
++#[derive(Debug, PartialEq)]
++enum GtkChoice {
++    /// The GTK theme named like the COSMIC theme.
++    Follow(String),
++    /// Back to adw-gtk3 after leaving a theme that was followed by name.
++    Revert(String),
++}
++
++fn gtk_theme_for_name(
++    theme_name: &str,
++    current: &str,
++    is_dark: bool,
++    followed: Option<&str>,
++    installed: impl Fn(&str) -> bool,
++) -> Option<GtkChoice> {
++    let named = theme_name.split_whitespace().collect::<Vec<_>>().join("-");
++    if !named.is_empty() && installed(&named) {
++        return Some(GtkChoice::Follow(named));
++    }
++    if followed.is_some_and(|name| !name.is_empty() && name == current) {
++        let adw = if is_dark { "adw-gtk3-dark" } else { "adw-gtk3" };
++        return installed(adw).then(|| GtkChoice::Revert(adw.to_owned()));
++    }
++    None
++}
++
++/// Whether a GTK theme of this name is installed in any theme folder GTK searches.
++fn gtk_theme_installed(name: &str) -> bool {
++    if name.is_empty() || name.contains('/') {
++        return false;
++    }
++    let mut dirs = Vec::new();
++    if let Some(home) = std::env::home_dir() {
++        dirs.push(home.join(".themes"));
++    }
++    let data_home = std::env::var_os("XDG_DATA_HOME")
++        .map(std::path::PathBuf::from)
++        .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
++    dirs.extend(data_home.map(|dir| dir.join("themes")));
++    let data_dirs =
++        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
++    dirs.extend(
++        data_dirs
++            .split(':')
++            .filter(|d| !d.is_empty())
++            .map(|d| Path::new(d).join("themes")),
++    );
++    dirs.iter().any(|dir| dir.join(name).is_dir())
++}
++
++/// The GTK theme to use in this mode, given the current one. `None` leaves the setting alone.
++fn gtk_theme_for_mode(
++    current: &str,
++    is_dark: bool,
++    installed: impl Fn(&str) -> bool,
++) -> Option<String> {
++    let adw = if is_dark { "adw-gtk3-dark" } else { "adw-gtk3" };
++    if current.is_empty() || current == "adw-gtk3" || current == "adw-gtk3-dark" {
++        return installed(adw).then(|| adw.to_owned());
+     }
++    twin_for_mode(current, is_dark).filter(|twin| installed(twin))
++}
++
++/// "<base><sep><Dark|Light>" in any letter case, with "-", "_" or no separator: the same name for `is_dark`.
++/// `None` when the name has no such suffix.
++fn twin_for_mode(current: &str, is_dark: bool) -> Option<String> {
++    let lower = current.to_ascii_lowercase();
++    let (stem_len, suffix) = ["dark", "light"].iter().find_map(|s| {
++        lower
++            .strip_suffix(s)
++            .map(|rest| (rest.len(), &current[rest.len()..]))
++    })?;
++    let base = &current[..stem_len];
++    if base.is_empty() {
++        return None;
++    }
++    let want = if is_dark { "dark" } else { "light" };
++    let cased = if suffix.chars().all(|c| c.is_ascii_uppercase()) {
++        want.to_ascii_uppercase()
++    } else if suffix.starts_with(|c: char| c.is_ascii_uppercase()) {
++        let mut w = want.to_owned();
++        w[..1].make_ascii_uppercase();
++        w
++    } else {
++        want.to_owned()
++    };
++    Some(format!("{base}{cased}"))
+ }
+ 
+ fn set_gnome_icon_theme(theme: String) {
+@@ -740,3 +972,181 @@ fn set_flatpak_overrides() {
+         }
+     });
+ }
++
++#[cfg(test)]
++mod gtk_twin_tests {
++    use super::gtk_theme_for_mode;
++
++    fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
++        move |name| names.contains(&name)
++    }
++
++    #[test]
++    fn dark_light_pairs_switch_to_their_twin() {
++        let installed = has(&[
++            "Mineral-Glass-Dark",
++            "Mineral-Glass-Light",
++            "adw-gtk3",
++            "adw-gtk3-dark",
++        ]);
++        assert_eq!(
++            gtk_theme_for_mode("Mineral-Glass-Dark", false, &installed).as_deref(),
++            Some("Mineral-Glass-Light")
++        );
++        assert_eq!(
++            gtk_theme_for_mode("Mineral-Glass-Light", true, &installed).as_deref(),
++            Some("Mineral-Glass-Dark")
++        );
++        assert_eq!(
++            gtk_theme_for_mode("Mineral-Glass-Dark", true, &installed).as_deref(),
++            Some("Mineral-Glass-Dark")
++        );
++    }
++
++    #[test]
++    fn adw_gtk3_keeps_the_old_behaviour() {
++        let installed = has(&["adw-gtk3", "adw-gtk3-dark"]);
++        assert_eq!(
++            gtk_theme_for_mode("adw-gtk3", true, &installed).as_deref(),
++            Some("adw-gtk3-dark")
++        );
++        assert_eq!(
++            gtk_theme_for_mode("adw-gtk3-dark", false, &installed).as_deref(),
++            Some("adw-gtk3")
++        );
++        assert_eq!(
++            gtk_theme_for_mode("", true, &installed).as_deref(),
++            Some("adw-gtk3-dark")
++        );
++        assert_eq!(gtk_theme_for_mode("", true, has(&[])), None);
++    }
++
++    #[test]
++    fn other_themes_and_missing_twins_are_left_alone() {
++        let installed = has(&["Some-Dark", "Breeze"]);
++        assert_eq!(gtk_theme_for_mode("Breeze", true, &installed), None);
++        assert_eq!(gtk_theme_for_mode("Some-Dark", false, &installed), None);
++        assert_eq!(gtk_theme_for_mode("Dark", false, has(&["Light"])), None);
++    }
++
++    #[test]
++    fn suffix_case_and_separator_are_kept() {
++        let installed = has(&["Foo_light", "BAR-LIGHT", "BazLight"]);
++        assert_eq!(
++            gtk_theme_for_mode("Foo_dark", false, &installed).as_deref(),
++            Some("Foo_light")
++        );
++        assert_eq!(
++            gtk_theme_for_mode("BAR-DARK", false, &installed).as_deref(),
++            Some("BAR-LIGHT")
++        );
++        assert_eq!(
++            gtk_theme_for_mode("BazDark", false, &installed).as_deref(),
++            Some("BazLight")
++        );
++    }
++}
++
++#[cfg(test)]
++mod gtk_name_tests {
++    use super::{GtkChoice, gtk_theme_for_name};
++
++    fn has(names: &'static [&'static str]) -> impl Fn(&str) -> bool {
++        move |name| names.contains(&name)
++    }
++    const ALL: &[&str] = &[
++        "Mineral-Glass-Dark",
++        "Mineral-Glass-Light",
++        "adw-gtk3",
++        "adw-gtk3-dark",
++    ];
++
++    #[test]
++    fn a_theme_named_like_a_gtk_theme_sets_it() {
++        let pick = |name, dark| gtk_theme_for_name(name, "adw-gtk3-dark", dark, None, has(ALL));
++        assert_eq!(
++            pick("Mineral Glass Dark", true),
++            Some(GtkChoice::Follow("Mineral-Glass-Dark".into()))
++        );
++        assert_eq!(
++            pick("Mineral Glass Light", false),
++            Some(GtkChoice::Follow("Mineral-Glass-Light".into()))
++        );
++        assert_eq!(
++            pick("  Mineral  Glass Dark ", true),
++            Some(GtkChoice::Follow("Mineral-Glass-Dark".into()))
++        );
++    }
++
++    #[test]
++    fn leaving_a_followed_theme_goes_back_to_adw_gtk3() {
++        let followed = Some("Mineral-Glass-Dark");
++        assert_eq!(
++            gtk_theme_for_name(
++                "COSMIC Dark",
++                "Mineral-Glass-Dark",
++                true,
++                followed,
++                has(ALL)
++            ),
++            Some(GtkChoice::Revert("adw-gtk3-dark".into()))
++        );
++        assert_eq!(
++            gtk_theme_for_name(
++                "COSMIC Light",
++                "Mineral-Glass-Dark",
++                false,
++                followed,
++                has(ALL)
++            ),
++            Some(GtkChoice::Revert("adw-gtk3".into()))
++        );
++        // adw-gtk3 not installed: leave it.
++        assert_eq!(
++            gtk_theme_for_name(
++                "COSMIC Dark",
++                "Mineral-Glass-Dark",
++                true,
++                followed,
++                has(&["Mineral-Glass-Dark"])
++            ),
++            None
++        );
++    }
++
++    #[test]
++    fn a_users_own_gtk_choice_is_kept() {
++        // not set by name (no marker), or changed by the user since then
++        assert_eq!(
++            gtk_theme_for_name("COSMIC Dark", "Orchis-Dark", true, None, has(ALL)),
++            None
++        );
++        assert_eq!(
++            gtk_theme_for_name(
++                "COSMIC Dark",
++                "Orchis-Dark",
++                true,
++                Some("Mineral-Glass-Dark"),
++                has(ALL)
++            ),
++            None
++        );
++        // no GTK theme of that name installed
++        assert_eq!(
++            gtk_theme_for_name(
++                "Mineral Glass Dark",
++                "adw-gtk3-dark",
++                true,
++                None,
++                has(&["adw-gtk3-dark"])
++            ),
++            None
++        );
++        assert_eq!(
++            gtk_theme_for_name("", "adw-gtk3-dark", true, None, has(ALL)),
++            None
++        );
++        // a name with a path in it is never treated as installed
++        assert!(!super::gtk_theme_installed("../Mineral-Glass-Dark"));
++    }
++}

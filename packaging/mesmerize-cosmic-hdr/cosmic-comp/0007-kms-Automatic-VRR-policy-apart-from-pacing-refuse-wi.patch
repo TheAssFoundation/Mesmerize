@@ -1,0 +1,432 @@
+From f0d8a489ac0d18e3fd483808571dc713869c9405 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 20:19:55 -0500
+Subject: [PATCH 7/7] kms: Automatic VRR policy apart from pacing; refuse with
+ a reason, never alias
+
+- vrr_policy: which adaptive sync modes an output accepts, with the
+  owner's MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET override for displays that
+  blank on toggles. Disabled always, On unless not capable, Automatic only
+  when VRR toggles without a modeset.
+- Init no longer turns a refused mode into Disabled quietly: it warns
+  with the reason. Automatic requested while the modeset is still pending
+  waits for a toggle test after the first frame (RetestAutomatic).
+- A config change asks the kernel again before refusing Automatic and
+  fails with the mode, output and reason instead of
+  'Requested VRR mode unsupported'.
+- All under the cosmic_comp::vrr log target.
+---
+ src/backend/kms/mod.rs         | 105 ++++++++++++++++-----
+ src/backend/kms/surface/mod.rs |  47 +++++++++
+ src/backend/kms/vrr_policy.rs  | 168 +++++++++++++++++++++++++++++++++
+ 3 files changed, 297 insertions(+), 23 deletions(-)
+ create mode 100644 src/backend/kms/vrr_policy.rs
+
+diff --git a/src/backend/kms/mod.rs b/src/backend/kms/mod.rs
+index d20b2f471..8d1b4d6f3 100644
+--- a/src/backend/kms/mod.rs
++++ b/src/backend/kms/mod.rs
+@@ -67,6 +67,7 @@ pub mod hdr;
+ pub mod icc;
+ pub mod render;
+ mod surface;
++mod vrr_policy;
+ use device::*;
+ pub(crate) use surface::Surface;
+ pub use surface::Timings;
+@@ -1333,7 +1334,7 @@ impl KmsGuard<'_> {
+                         std::mem::drop(output_config);
+ 
+                         let compositor_ref = drm.compositors().get(crtc).unwrap().lock().unwrap();
+-                        let vrr_support = compositor_ref
++                        let kernel_vrr_support = compositor_ref
+                             .vrr_supported(
+                                 compositor_ref
+                                     .pending_connectors()
+@@ -1355,39 +1356,97 @@ impl KmsGuard<'_> {
+                             Some(overlay_formats).filter(|f| !f.indexset().is_empty()),
+                         );
+ 
++                        let vrr_support =
++                            vrr_policy::effective_for(&surface.output, kernel_vrr_support);
+                         surface.output.set_adaptive_sync_support(vrr_support);
+-                        if match vrr_support {
+-                            Some(VrrSupport::RequiresModeset) if vrr == AdaptiveSync::Enabled => {
+-                                false
++                        info!(
++                            target: "cosmic_comp::vrr",
++                            output = surface.output.name(),
++                            support = ?vrr_support,
++                            reason = vrr_policy::support_reason(kernel_vrr_support, vrr_support),
++                            "VRR support"
++                        );
++                        match vrr_policy::vrr_request(vrr_support, vrr) {
++                            Ok(()) => {
++                                surface.use_adaptive_sync(vrr);
++                                surface.output.set_adaptive_sync(vrr);
++                            }
++                            Err(_)
++                                if vrr == AdaptiveSync::Enabled
++                                    && kernel_vrr_support == Some(VrrSupport::RequiresModeset) =>
++                            {
++                                // The modeset for this output is still pending, so
++                                // Smithay could not test a toggle yet. Automatic
++                                // stays requested, VRR stays off until the surface
++                                // has tested it after its first frame.
++                                info!(
++                                    target: "cosmic_comp::vrr",
++                                    output = surface.output.name(),
++                                    "Automatic waits for a VRR toggle test after the first frame"
++                                );
++                                surface.use_adaptive_sync(AdaptiveSync::Disabled);
++                                surface.output.set_adaptive_sync(AdaptiveSync::Disabled);
++                                surface.retest_automatic();
++                            }
++                            Err(reason) => {
++                                // The output has to come up: without VRR, and
++                                // said so, not quietly.
++                                warn!(
++                                    target: "cosmic_comp::vrr",
++                                    output = surface.output.name(),
++                                    requested = vrr_policy::mode_name(vrr),
++                                    reason,
++                                    "VRR mode refused, VRR left off"
++                                );
++                                surface.use_adaptive_sync(AdaptiveSync::Disabled);
++                                surface.output.config_mut().vrr = AdaptiveSync::Disabled;
++                                surface.output.set_adaptive_sync(AdaptiveSync::Disabled);
+                             }
+-                            Some(VrrSupport::NotSupported) => false,
+-                            _ => true,
+-                        } {
+-                            surface.use_adaptive_sync(vrr);
+-                            surface.output.set_adaptive_sync(vrr);
+-                        } else {
+-                            surface.use_adaptive_sync(AdaptiveSync::Disabled);
+-                            surface.output.config_mut().vrr = AdaptiveSync::Disabled;
+-                            surface.output.set_adaptive_sync(AdaptiveSync::Disabled);
+                         }
+                     } else {
+                         let vrr = output_config.0.vrr;
+                         std::mem::drop(output_config);
+                         if vrr != surface.output.adaptive_sync() {
+-                            if match surface.output.adaptive_sync_support() {
+-                                Some(VrrSupport::RequiresModeset)
+-                                    if vrr == AdaptiveSync::Enabled =>
+-                                {
+-                                    true
+-                                }
+-                                Some(VrrSupport::NotSupported) => true,
+-                                _ => false,
+-                            } {
+-                                anyhow::bail!("Requested VRR mode unsupported");
++                            let mut support = surface.output.adaptive_sync_support();
++                            // A support found while a modeset was pending could
++                            // not be tested; ask the kernel again before refusing.
++                            if vrr_policy::vrr_request(support, vrr).is_err()
++                                && support == Some(VrrSupport::RequiresModeset)
++                            {
++                                let kernel = surface.adaptive_sync_support().ok();
++                                support = vrr_policy::effective_for(&surface.output, kernel);
++                                surface.output.set_adaptive_sync_support(support);
++                                info!(
++                                    target: "cosmic_comp::vrr",
++                                    output = surface.output.name(),
++                                    support = ?support,
++                                    reason = vrr_policy::support_reason(kernel, support),
++                                    "VRR support, tested again"
++                                );
++                            }
++                            if let Err(reason) = vrr_policy::vrr_request(support, vrr) {
++                                warn!(
++                                    target: "cosmic_comp::vrr",
++                                    output = surface.output.name(),
++                                    requested = vrr_policy::mode_name(vrr),
++                                    reason,
++                                    "VRR mode refused"
++                                );
++                                anyhow::bail!(
++                                    "Requested VRR mode {} unsupported on {}: {reason}",
++                                    vrr_policy::mode_name(vrr),
++                                    surface.output.name()
++                                );
+                             }
+ 
+                             surface.use_adaptive_sync(vrr);
+                             surface.output.set_adaptive_sync(vrr);
++                            info!(
++                                target: "cosmic_comp::vrr",
++                                output = surface.output.name(),
++                                mode = vrr_policy::mode_name(vrr),
++                                "VRR mode applied"
++                            );
+                         }
+ 
+                         let mut renderer = self
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index ce13c4500..84efccb9f 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -175,6 +175,8 @@ pub struct SurfaceThreadState {
+     target_node: DrmNode,
+     active: Arc<AtomicBool>,
+     vrr_mode: AdaptiveSync,
++    /// Automatic was requested before a VRR toggle could be tested.
++    retest_automatic: bool,
+     frame_flags: FrameFlags,
+     compositor: Option<GbmDrmOutput>,
+ 
+@@ -290,6 +292,7 @@ pub enum ThreadCommand {
+     ScheduleRender,
+     AdaptiveSyncAvailable(SyncSender<Result<VrrSupport>>),
+     UseAdaptiveSync(AdaptiveSync),
++    RetestAutomatic,
+     HdrChanged,
+     AllowFrameFlags(bool, FrameFlags),
+     End,
+@@ -550,6 +553,12 @@ impl Surface {
+         rx.recv().context("Surface thread died")?
+     }
+ 
++    /// Test toggling VRR once the pending modeset is done (after the next
++    /// vblank) and switch to Automatic if the output allows it.
++    pub fn retest_automatic(&mut self) {
++        let _ = self.thread_command.send(ThreadCommand::RetestAutomatic);
++    }
++
+     pub fn use_adaptive_sync(&mut self, vrr: AdaptiveSync) {
+         let _ = self
+             .thread_command
+@@ -716,6 +725,7 @@ fn surface_thread(
+         compositor: None,
+         frame_flags: FrameFlags::DEFAULT,
+         vrr_mode: AdaptiveSync::Disabled,
++        retest_automatic: false,
+ 
+         state: QueueState::Idle,
+         paused: false,
+@@ -815,6 +825,10 @@ fn surface_thread(
+             }
+             Event::Msg(ThreadCommand::UseAdaptiveSync(vrr)) => {
+                 state.vrr_mode = vrr;
++                state.retest_automatic = false;
++            }
++            Event::Msg(ThreadCommand::RetestAutomatic) => {
++                state.retest_automatic = true;
+             }
+             Event::Msg(ThreadCommand::HdrChanged) => {
+                 // A request that failed is tried again once this output's config
+@@ -1243,6 +1257,39 @@ impl SurfaceThreadState {
+             return;
+         }
+ 
++        // A frame went out, so the modeset is done and a VRR toggle can be
++        // tested now.
++        if self.retest_automatic {
++            self.retest_automatic = false;
++            let kernel = compositor
++                .with_compositor(|c| {
++                    c.vrr_supported(c.pending_connectors().into_iter().next().unwrap())
++                })
++                .ok();
++            let support = super::vrr_policy::effective_for(&self.output, kernel);
++            self.output.set_adaptive_sync_support(support);
++            match super::vrr_policy::vrr_request(support, AdaptiveSync::Enabled) {
++                Ok(()) => {
++                    self.vrr_mode = AdaptiveSync::Enabled;
++                    self.output.set_adaptive_sync(AdaptiveSync::Enabled);
++                    info!(
++                        target: "cosmic_comp::vrr",
++                        output = self.output.name(),
++                        support = ?support,
++                        reason = super::vrr_policy::support_reason(kernel, support),
++                        "VRR mode applied after a toggle test: automatic"
++                    );
++                }
++                Err(reason) => warn!(
++                    target: "cosmic_comp::vrr",
++                    output = self.output.name(),
++                    support = ?support,
++                    reason,
++                    "VRR mode refused after a toggle test: automatic, VRR left off"
++                ),
++            }
++        }
++
+         let now = self.clock.now();
+         let presentation_time = match metadata.as_ref().map(|data| &data.time) {
+             Some(DrmEventTime::Monotonic(tp)) => Some(*tp),
+diff --git a/src/backend/kms/vrr_policy.rs b/src/backend/kms/vrr_policy.rs
+new file mode 100644
+index 000000000..2d296e47f
+--- /dev/null
++++ b/src/backend/kms/vrr_policy.rs
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Which adaptive sync modes an output accepts, kept apart from presentation
++//! scheduling (`surface::timings`).
++//!
++//! `VrrSupport` comes from the kernel: Smithay test-commits a `VRR_ENABLED`
++//! toggle without a modeset. Some displays blank on such a toggle even though
++//! the kernel accepts it, which software can not see; the owner marks those
++//! with `MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET` (connector or model names,
++//! comma separated), and they are then treated as needing a modeset.
++//!
++//! Automatic (`AdaptiveSync::Enabled`) toggles VRR whenever a fullscreen
++//! window comes or goes, never with a modeset, so it needs `Supported`. It is
++//! never turned into On or Off behind the caller's back: a request that can
++//! not be met is refused with its reason.
++
++use cosmic_comp_config::output::comp::AdaptiveSync;
++use smithay::{backend::drm::VrrSupport, output::Output};
++
++pub const OVERRIDE_ENV: &str = "MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET";
++
++/// Support after the owner's override for this output.
++pub fn effective_support(
++    kernel: Option<VrrSupport>,
++    connector: &str,
++    model: &str,
++    marked: Option<&str>,
++) -> Option<VrrSupport> {
++    let is_marked = marked.is_some_and(|list| {
++        list.split(',')
++            .map(str::trim)
++            .any(|name| !name.is_empty() && (name == connector || name == model))
++    });
++    match kernel {
++        Some(VrrSupport::Supported) if is_marked => Some(VrrSupport::RequiresModeset),
++        other => other,
++    }
++}
++
++/// [`effective_support`] for `output`, with the override from the environment.
++pub fn effective_for(output: &Output, kernel: Option<VrrSupport>) -> Option<VrrSupport> {
++    effective_support(
++        kernel,
++        &output.name(),
++        &output.physical_properties().model,
++        std::env::var(OVERRIDE_ENV).ok().as_deref(),
++    )
++}
++
++/// Whether `requested` can be used on an output with `support`. `Err` carries
++/// the reason, for the log and for the client that asked.
++pub fn vrr_request(
++    support: Option<VrrSupport>,
++    requested: AdaptiveSync,
++) -> Result<(), &'static str> {
++    match (support, requested) {
++        (_, AdaptiveSync::Disabled) => Ok(()),
++        (Some(VrrSupport::NotSupported), _) => Err("the display does not support variable refresh"),
++        (Some(VrrSupport::RequiresModeset), AdaptiveSync::Enabled) => Err(
++            "Automatic toggles VRR on every fullscreen change, and this display \
++             needs a modeset to toggle it",
++        ),
++        // Unknown support keeps upstream's behaviour: try it.
++        _ => Ok(()),
++    }
++}
++
++/// Short name of a mode for logs and errors, as cosmic-randr spells it.
++pub fn mode_name(mode: AdaptiveSync) -> &'static str {
++    match mode {
++        AdaptiveSync::Force => "true",
++        AdaptiveSync::Enabled => "automatic",
++        AdaptiveSync::Disabled => "false",
++    }
++}
++
++/// Why the support is what it is, for the log.
++pub fn support_reason(kernel: Option<VrrSupport>, effective: Option<VrrSupport>) -> &'static str {
++    match (kernel, effective) {
++        (Some(VrrSupport::Supported), Some(VrrSupport::RequiresModeset)) => {
++            "marked by MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET"
++        }
++        (_, Some(VrrSupport::Supported)) => "kernel accepts toggling VRR without a modeset",
++        (_, Some(VrrSupport::RequiresModeset)) => {
++            "kernel refused a VRR toggle without a modeset, or it could not be tested"
++        }
++        (_, Some(VrrSupport::NotSupported)) => "connector is not vrr_capable",
++        (_, None) => "unknown",
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use AdaptiveSync::*;
++    use VrrSupport::*;
++
++    #[test]
++    fn every_mode_against_every_support() {
++        // (support, Disabled, Enabled = Automatic, Force = On)
++        let table = [
++            (None, true, true, true),
++            (Some(NotSupported), true, false, false),
++            (Some(RequiresModeset), true, false, true),
++            (Some(Supported), true, true, true),
++        ];
++        for (support, off, auto, on) in table {
++            assert_eq!(
++                vrr_request(support, Disabled).is_ok(),
++                off,
++                "{support:?} off"
++            );
++            assert_eq!(
++                vrr_request(support, Enabled).is_ok(),
++                auto,
++                "{support:?} automatic"
++            );
++            assert_eq!(vrr_request(support, Force).is_ok(), on, "{support:?} on");
++        }
++    }
++
++    #[test]
++    fn automatic_is_refused_with_a_reason_not_aliased() {
++        let err = vrr_request(Some(RequiresModeset), Enabled).unwrap_err();
++        assert!(err.contains("Automatic") && err.contains("modeset"));
++    }
++
++    #[test]
++    fn owner_override_marks_only_listed_displays() {
++        let list = Some(" Beyond TV , DP-2");
++        assert_eq!(
++            effective_support(Some(Supported), "HDMI-A-1", "Beyond TV", list),
++            Some(RequiresModeset)
++        );
++        assert_eq!(
++            effective_support(Some(Supported), "DP-2", "Monitor", list),
++            Some(RequiresModeset)
++        );
++        assert_eq!(
++            effective_support(Some(Supported), "HDMI-A-1", "Beyond TVX", list),
++            Some(Supported)
++        );
++        assert_eq!(
++            effective_support(Some(Supported), "HDMI-A-1", "Beyond TV", None),
++            Some(Supported)
++        );
++        assert_eq!(
++            effective_support(Some(Supported), "", "", Some(",,")),
++            Some(Supported)
++        );
++        // never upgrades
++        assert_eq!(
++            effective_support(Some(NotSupported), "HDMI-A-1", "Beyond TV", list),
++            Some(NotSupported)
++        );
++        assert_eq!(
++            support_reason(Some(Supported), Some(RequiresModeset)),
++            "marked by MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET"
++        );
++    }
++
++    #[test]
++    fn names_match_cosmic_randr() {
++        assert_eq!(mode_name(Force), "true");
++        assert_eq!(mode_name(Enabled), "automatic");
++        assert_eq!(mode_name(Disabled), "false");
++    }
++}

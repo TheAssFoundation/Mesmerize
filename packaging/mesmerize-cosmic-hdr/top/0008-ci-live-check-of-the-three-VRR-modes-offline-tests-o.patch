@@ -1,0 +1,420 @@
+From f88c2c0c2c483fa19549b34493358ad237c7ecf9 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 20:20:18 -0500
+Subject: [PATCH 08/14] ci: live check of the three VRR modes, offline tests of
+ its verdicts
+
+packaging/ci/vrr-modes-live.py (test-hdr.sh vrr-live) sets true,
+automatic and false through cosmic-randr and records the CLI exit, the
+compositor's KDL state, cosmic_comp::vrr journal lines, the CRTC's
+VRR_ENABLED (desktop, and sampled through a fullscreen window for
+automatic) and the owner's answers about the TV, then restores the mode.
+Automatic passes applied or refused with a reason, never reported as On.
+Its parsers and verdicts run in the cpu suite (test_vrr_modes.py).
+build-in-ram.sh reads the compositor commit to look for from the PKGBUILD.
+---
+ packaging/arch-mesmerize/build-in-ram.sh |   2 +-
+ packaging/ci/test-hdr.sh                 |   9 +-
+ packaging/ci/vrr-modes-live.py           | 266 +++++++++++++++++++++++
+ tools/distro/tests/test_vrr_modes.py     |  88 ++++++++
+ 4 files changed, 363 insertions(+), 2 deletions(-)
+ create mode 100644 packaging/ci/vrr-modes-live.py
+ create mode 100644 tools/distro/tests/test_vrr_modes.py
+
+diff --git a/packaging/arch-mesmerize/build-in-ram.sh b/packaging/arch-mesmerize/build-in-ram.sh
+index d2c08018e..79ca4a0d1 100755
+--- a/packaging/arch-mesmerize/build-in-ram.sh
++++ b/packaging/arch-mesmerize/build-in-ram.sh
+@@ -56,7 +56,7 @@ if [ "$status" -eq 0 ] && [ "${#pkgs[@]}" -eq 1 ] && [ -f "${pkgs[0]}" ]; then
+     echo; echo "readelf NEEDED, cosmic-comp:"; readelf -d "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | grep -E 'NEEDED|RPATH|RUNPATH'
+     echo; echo "installed /usr/lib/cosmic-hdr/cosmic-comp (current package) for comparison:"; readelf -d /usr/lib/cosmic-hdr/cosmic-comp | grep -E 'libdisplay'
+     echo; echo "cosmic-hdr --version:"; "$pdir/usr/bin/cosmic-hdr" --version
+-    echo; echo "commit embedded in compositor:"; grep -a -o 'b984ba913[0-9a-f]*' "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | sort -u
++    echo; echo "commit embedded in compositor:"; comp=$(sed -n 's/^_comp=${COSMIC_HDR_COMP:-\([0-9a-f]*\)}$/\1/p' "$HERE/PKGBUILD"); echo "PKGBUILD _comp $comp"; grep -a -o "${comp:0:9}[0-9a-f]*" "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | sort -u
+     echo; echo "file list:"; pacman -Qlp "${pkgs[0]}" | awk '{print $2}' | grep -v '/$'
+     echo; echo "package info:"; pacman -Qip "${pkgs[0]}"
+     echo; echo "timing:"; cat "$work/logs/timing.txt"
+diff --git a/packaging/ci/test-hdr.sh b/packaging/ci/test-hdr.sh
+index e9467b25e..98994a587 100644
+--- a/packaging/ci/test-hdr.sh
++++ b/packaging/ci/test-hdr.sh
+@@ -32,5 +32,12 @@ case ${1:-} in
+             --test capture_shader --test output_shader --test surface_shader --test yuv_import \
+             -- --include-ignored --nocapture
+         ;;
+-    *) echo "usage: $0 cpu|mesa|gpu" >&2; exit 2 ;;
++    vrr-live)
++        # In the running Mesmerize session, at the display: all three
++        # adaptive sync modes through the CLI, the compositor, the kernel and
++        # the owner's eyes. Changes the output's VRR mode and restores it.
++        shift
++        python3 -B packaging/ci/vrr-modes-live.py "$@"
++        ;;
++    *) echo "usage: $0 cpu|mesa|gpu|vrr-live [vrr-modes-live.py options]" >&2; exit 2 ;;
+ esac
+diff --git a/packaging/ci/vrr-modes-live.py b/packaging/ci/vrr-modes-live.py
+new file mode 100644
+index 000000000..f339a7b57
+--- /dev/null
++++ b/packaging/ci/vrr-modes-live.py
+@@ -0,0 +1,266 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-only
++"""Live check of the three adaptive sync modes on a real output.
++
++Run inside the COSMIC session that is being tested, by the person sitting at
++the display: it changes the output's VRR mode (and puts it back at the end),
++and asks what the display itself shows, which software can not see.
++
++For each of `true`, `automatic` and `false` it records
++  * the CLI: `cosmic-randr mode ... --adaptive-sync MODE`, its exit status
++    and output;
++  * the compositor's state: `cosmic-randr list --kdl` (adaptive_sync and
++    adaptive_sync_support) and cosmic-comp's `cosmic_comp::vrr` journal lines;
++  * the kernel: the CRTC's VRR_ENABLED property (`modetest -p`), on the
++    desktop and, for `automatic`, while a fullscreen window is up;
++  * the hardware: the owner's answers (the TV's VRR readout, a blank on the
++    automatic toggle).
++
++A mode passes when it is applied and every layer agrees, or (automatic only)
++when it is refused with cosmic-comp's reason and nothing reports it as On:
++Automatic must never be aliased to On. The receipt is JSON.
++"""
++
++import argparse
++import datetime
++import json
++import os
++import re
++import subprocess
++import sys
++import time
++
++MODES = ("true", "automatic", "false")
++
++
++def run(cmd, timeout=20):
++    try:
++        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
++        return p.returncode, p.stdout, p.stderr
++    except (OSError, subprocess.TimeoutExpired) as err:
++        return 127, "", str(err)
++
++
++# ---- parsers (tested offline in tools/distro/tests/test_vrr_modes.py) ----
++
++def parse_kdl(text, output):
++    """adaptive_sync and adaptive_sync_support of `output` from `list --kdl`."""
++    state = {"found": False, "adaptive_sync": None, "support": None, "mode": None}
++    inside = False
++    for line in text.splitlines():
++        s = line.strip()
++        m = re.match(r'output "([^"]+)"', s)
++        if m:
++            inside = m.group(1) == output
++            state["found"] |= inside
++            continue
++        if not inside:
++            continue
++        m = re.match(r"adaptive_sync_support (.+)$", s)
++        if m:
++            state["support"] = {"#true": "supported", '"requires_modeset"': "requires_modeset",
++                                "#false": "not_supported"}.get(m.group(1), m.group(1))
++            continue
++        m = re.match(r"adaptive_sync (.+)$", s)
++        if m:
++            state["adaptive_sync"] = {"#true": "true", '"automatic"': "automatic",
++                                      "#false": "false"}.get(m.group(1), m.group(1))
++            continue
++        m = re.match(r"mode (\d+) (\d+) (\d+) current=#true", s)
++        if m:
++            state["mode"] = [int(m.group(1)), int(m.group(2)), int(m.group(3))]
++    return state
++
++
++def crtc_of(connectors, encoders, output):
++    """CRTC id driving `output`, from `modetest -c` and `modetest -e`."""
++    encoder = None
++    for line in connectors.splitlines():
++        f = line.split()
++        if len(f) >= 4 and f[0].isdigit() and f[3] == output:
++            encoder = f[1]
++    if encoder is None:
++        return None
++    for line in encoders.splitlines():
++        f = line.split()
++        if len(f) >= 2 and f[0] == encoder and f[1].isdigit() and f[1] != "0":
++            return int(f[1])
++    return None
++
++
++def vrr_enabled(props, crtc):
++    """VRR_ENABLED value of `crtc` from `modetest -p` (None if not found)."""
++    section = None
++    current = None
++    want = False
++    for line in props.splitlines():
++        if line in ("CRTCs:", "Planes:", "Connectors:", "Encoders:"):
++            section = line
++            continue
++        if section != "CRTCs:":
++            continue
++        f = line.split("\t")
++        if f and f[0].isdigit():
++            current = int(f[0])
++            want = False
++            continue
++        if current == crtc and re.match(r"\s+\d+ VRR_ENABLED:", line):
++            want = True
++            continue
++        if want:
++            m = re.match(r"\s+value: (\d+)", line)
++            if m:
++                return int(m.group(1))
++    return None
++
++
++def judge(mode, rc, kdl, kernel_desktop, kernel_fullscreen, journal):
++    """(verdict, why) for one mode; verdict is pass, fail or refused."""
++    reported = kdl.get("adaptive_sync")
++    if mode == "automatic" and rc != 0:
++        if reported == "true":
++            return "fail", "refused, yet the compositor reports On (aliased)"
++        if not any("VRR mode refused" in line for line in journal):
++            return "fail", "refused without cosmic-comp's reason in the journal"
++        return "refused", "refused with a reason, not aliased"
++    if rc != 0:
++        return "fail", f"cosmic-randr exited {rc}"
++    if reported != mode:
++        return "fail", f"compositor reports {reported!r} after asking for {mode!r}"
++    expect_desktop = {"true": 1, "automatic": 0, "false": 0}[mode]
++    if kernel_desktop != expect_desktop:
++        return "fail", f"kernel VRR_ENABLED {kernel_desktop} on the desktop, expected {expect_desktop}"
++    if mode == "automatic" and kernel_fullscreen is not None and kernel_fullscreen != 1:
++        return "fail", f"kernel VRR_ENABLED {kernel_fullscreen} with a fullscreen window, expected 1"
++    return "pass", "every layer agrees"
++
++
++# ---- live ----
++
++class Live:
++    def __init__(self, args):
++        self.args = args
++        self.card = args.card
++
++    def kdl(self):
++        rc, out, err = run(["cosmic-randr", "list", "--kdl"])
++        return parse_kdl(out, self.args.output), rc, err
++
++    def kernel(self):
++        _, c, _ = run(["modetest", "-M", self.card, "-c"])
++        _, e, _ = run(["modetest", "-M", self.card, "-e"])
++        crtc = crtc_of(c, e, self.args.output)
++        if crtc is None:
++            return None, None
++        _, p, _ = run(["modetest", "-M", self.card, "-p"])
++        return crtc, vrr_enabled(p, crtc)
++
++    def cursor(self):
++        _, out, _ = run(["journalctl", "--user", "-n", "0", "--show-cursor", "--no-pager"])
++        m = re.search(r"-- cursor: (\S+)", out)
++        return m.group(1) if m else None
++
++    def journal(self, cursor):
++        cmd = ["journalctl", "--user", "--no-pager", "-o", "cat", "_COMM=cosmic-comp"]
++        cmd += ["--after-cursor", cursor] if cursor else ["--since", "-30s"]
++        _, out, _ = run(cmd)
++        return [l for l in out.splitlines() if "VRR" in l or "vrr" in l][-40:]
++
++    def set_mode(self, mode):
++        a = self.args
++        return run(["cosmic-randr", "mode", a.output, str(a.width), str(a.height),
++                    "--refresh", str(a.refresh), "--adaptive-sync", mode], timeout=30)
++
++    def ask(self, question, choices):
++        if self.args.no_ask:
++            return "skipped"
++        while True:
++            try:
++                a = input(f"{question} [{'/'.join(choices)}] ").strip().lower()
++            except EOFError:
++                return "skipped"
++            if a in choices:
++                return a
++
++
++def live(args):
++    L = Live(args)
++    before, rc, err = L.kdl()
++    if rc != 0 or not before["found"]:
++        print(f"cosmic-randr list found no output {args.output}: {err.strip()}", file=sys.stderr)
++        return 2
++    receipt = {"when": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
++               "output": args.output, "mode": [args.width, args.height, args.refresh],
++               "before": before, "results": []}
++    print(f"{args.output}: support {before['support']}, adaptive_sync {before['adaptive_sync']}")
++    try:
++        for mode in args.modes:
++            cur = L.cursor()
++            rc, out, err = L.set_mode(mode)
++            time.sleep(args.settle)
++            kdl, _, _ = L.kdl()
++            crtc, k_desk = L.kernel()
++            k_full = None
++            blank = tv = "skipped"
++            if mode == "automatic" and rc == 0:
++                if not args.no_ask:
++                    input(f"Press Enter, then within {args.window:.0f} s put a window fullscreen on "
++                          f"this output (a video or game), keep it a few seconds, and leave "
++                          f"fullscreen again. VRR_ENABLED is sampled meanwhile... ")
++                    seen = []
++                    end = time.monotonic() + args.window
++                    while time.monotonic() < end:
++                        seen.append(L.kernel()[1])
++                        time.sleep(0.5)
++                    k_full = 1 if 1 in seen else (0 if 0 in seen else None)
++                    print(f"  VRR_ENABLED samples: {''.join('-' if v is None else str(v) for v in seen)}")
++                    tv = L.ask("While fullscreen: does the TV report VRR / a variable rate?", ["y", "n", "s"])
++                    blank = L.ask("Did the TV blank or flash when the window went fullscreen or left it?",
++                                  ["y", "n", "s"])
++            elif mode == "true" and rc == 0:
++                tv = L.ask("On the desktop: does the TV report VRR / a variable rate?", ["y", "n", "s"])
++            elif mode == "false" and rc == 0:
++                tv = L.ask("On the desktop: does the TV report VRR off / a fixed rate?", ["y", "n", "s"])
++            journal = L.journal(cur)
++            verdict, why = judge(mode, rc, kdl, k_desk, k_full, journal)
++            if blank == "y" and verdict == "pass":
++                why += "; the display blanks on toggles: list it in MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET"
++            r = {"mode": mode, "cli_exit": rc, "cli_output": (out + err).strip()[-2000:],
++                 "compositor": kdl, "crtc": crtc, "kernel_vrr_desktop": k_desk,
++                 "kernel_vrr_fullscreen": k_full, "tv_reports": tv, "tv_blanked": blank,
++                 "journal": journal, "verdict": verdict, "why": why}
++            receipt["results"].append(r)
++            print(f"{mode:9} {verdict:7} cli={rc} kdl={kdl['adaptive_sync']} kernel={k_desk}"
++                  f"{'' if k_full is None else f' fullscreen={k_full}'} tv={tv} blank={blank}: {why}")
++    finally:
++        restore = before["adaptive_sync"] or "false"
++        rc, _, err = L.set_mode(restore)
++        receipt["restored"] = {"mode": restore, "cli_exit": rc, "after": L.kdl()[0]}
++        print(f"restored adaptive_sync {restore}: exit {rc} {err.strip()}")
++    os.makedirs(args.receipts, exist_ok=True)
++    path = os.path.join(args.receipts, "vrr-modes-" + receipt["when"].replace(":", "") + ".json")
++    with open(path, "x") as f:
++        json.dump(receipt, f, indent=2)
++    print(f"receipt {path}")
++    bad = [r for r in receipt["results"] if r["verdict"] == "fail"]
++    return 1 if bad else 0
++
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
++    p.add_argument("--output", default="HDMI-A-1")
++    p.add_argument("--width", type=int, default=3840)
++    p.add_argument("--height", type=int, default=2160)
++    p.add_argument("--refresh", type=float, default=120)
++    p.add_argument("--card", default="amdgpu", help="modetest -M module")
++    p.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
++    p.add_argument("--settle", type=float, default=3.0, help="seconds after each change")
++    p.add_argument("--window", type=float, default=20.0,
++                   help="seconds of VRR_ENABLED sampling for the automatic fullscreen step")
++    p.add_argument("--no-ask", action="store_true", help="skip the physical questions")
++    p.add_argument("--receipts", default=os.path.expanduser("~/Documents/Mesmerize/dist-local/vrr-modes"))
++    return live(p.parse_args())
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tools/distro/tests/test_vrr_modes.py b/tools/distro/tests/test_vrr_modes.py
+new file mode 100644
+index 000000000..b06683d32
+--- /dev/null
++++ b/tools/distro/tests/test_vrr_modes.py
+@@ -0,0 +1,88 @@
++# SPDX-License-Identifier: GPL-3.0-only
++"""Offline checks of packaging/ci/vrr-modes-live.py: parsers and verdicts."""
++
++from pathlib import Path
++import runpy
++import unittest
++
++ROOT = Path(__file__).resolve().parents[3]
++V = runpy.run_path(str(ROOT / "packaging/ci/vrr-modes-live.py"), run_name="vrr_modes")
++
++KDL = '''output "DP-1" enabled=#true {
++  adaptive_sync_support #true
++  adaptive_sync #true
++}
++output "HDMI-A-1" enabled=#true {
++  description make="Technical Concepts Ltd" model="Beyond TV"
++  adaptive_sync_support "requires_modeset"
++  adaptive_sync "automatic"
++  modes {
++    mode 3840 2160 120000 current=#true
++    mode 3840 2160 60000 preferred=#true
++  }
++}
++'''
++
++CONNECTORS = ("id\tencoder\tstatus\t\tname\t\tsize (mm)\tmodes\tencoders\n"
++              "162\t161\tconnected\tHDMI-A-1       \t1210x680\t\t39\t161\n"
++              "170\t0\tdisconnected\tDP-1\t0x0\t\t0\t171\n")
++ENCODERS = ("Encoders:\nid\tcrtc\ttype\tpossible crtcs\tpossible clones\t\n"
++            "142\t0\tTMDS\t0x0000000f\t0x00000001\n161\t123\tTMDS\t0x0000000f\t0x00000004\n")
++PROPS = ("CRTCs:\nid\tfb\tpos\tsize\n"
++         "123\t189\t(0,0)\t(3840x2160)\n  #0 3840x2160 120.00 3840 4016\n  props:\n"
++         "\t24 ACTIVE:\n\t\tflags: range\n\t\tvalues: 0 1\n\t\tvalue: 1\n"
++         "\t25 VRR_ENABLED:\n\t\tflags: range\n\t\tvalues: 0 1\n\t\tvalue: 1\n"
++         "129\t0\t(0,0)\t(0x0)\n  props:\n"
++         "\t25 VRR_ENABLED:\n\t\tflags: range\n\t\tvalues: 0 1\n\t\tvalue: 0\n"
++         "Planes:\nid\tcrtc\n83\t123\n  props:\n\t25 VRR_ENABLED:\n\t\tvalue: 0\n")
++
++
++class Parsers(unittest.TestCase):
++    def test_kdl_reads_only_the_named_output(self):
++        s = V["parse_kdl"](KDL, "HDMI-A-1")
++        self.assertEqual(s, {"found": True, "adaptive_sync": "automatic",
++                             "support": "requires_modeset", "mode": [3840, 2160, 120000]})
++        d = V["parse_kdl"](KDL, "DP-1")
++        self.assertEqual((d["adaptive_sync"], d["support"]), ("true", "supported"))
++        self.assertFalse(V["parse_kdl"](KDL, "HDMI-A-2")["found"])
++
++    def test_crtc_and_vrr_enabled(self):
++        crtc = V["crtc_of"](CONNECTORS, ENCODERS, "HDMI-A-1")
++        self.assertEqual(crtc, 123)
++        self.assertIsNone(V["crtc_of"](CONNECTORS, ENCODERS, "DP-1"))
++        self.assertEqual(V["vrr_enabled"](PROPS, 123), 1)
++        self.assertEqual(V["vrr_enabled"](PROPS, 129), 0)
++        self.assertIsNone(V["vrr_enabled"](PROPS, 999))
++
++
++class Verdicts(unittest.TestCase):
++    j = staticmethod(V["judge"])
++
++    def kdl(self, mode):
++        return {"adaptive_sync": mode}
++
++    def test_on_and_off(self):
++        self.assertEqual(self.j("true", 0, self.kdl("true"), 1, None, [])[0], "pass")
++        self.assertEqual(self.j("true", 0, self.kdl("true"), 0, None, [])[0], "fail")
++        self.assertEqual(self.j("false", 0, self.kdl("false"), 0, None, [])[0], "pass")
++        self.assertEqual(self.j("false", 0, self.kdl("false"), 1, None, [])[0], "fail")
++        self.assertEqual(self.j("false", 1, self.kdl("true"), 1, None, [])[0], "fail")
++
++    def test_automatic_applied(self):
++        self.assertEqual(self.j("automatic", 0, self.kdl("automatic"), 0, 1, [])[0], "pass")
++        # VRR on while on the desktop, or never on in fullscreen: not automatic
++        self.assertEqual(self.j("automatic", 0, self.kdl("automatic"), 1, 1, [])[0], "fail")
++        self.assertEqual(self.j("automatic", 0, self.kdl("automatic"), 0, 0, [])[0], "fail")
++
++    def test_automatic_never_aliased_to_on(self):
++        self.assertEqual(self.j("automatic", 0, self.kdl("true"), 1, 1, [])[0], "fail")
++        refused = ["VRR mode refused output=HDMI-A-1 requested=automatic reason=..."]
++        self.assertEqual(self.j("automatic", 1, self.kdl("false"), 0, None, refused)[0], "refused")
++        self.assertEqual(self.j("automatic", 1, self.kdl("true"), 1, None, refused)[0], "fail")
++        # the old generic error, without a reason, is not good enough
++        old = ["Failed to apply config. Resetting: Requested VRR mode unsupported"]
++        self.assertEqual(self.j("automatic", 1, self.kdl("false"), 0, None, old)[0], "fail")
++
++
++if __name__ == "__main__":
++    unittest.main()

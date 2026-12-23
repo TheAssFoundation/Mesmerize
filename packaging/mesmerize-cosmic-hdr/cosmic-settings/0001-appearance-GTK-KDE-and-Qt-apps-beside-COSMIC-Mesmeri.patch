@@ -1,0 +1,978 @@
+From 4e4f595ec9d6adb9c08979f7169565c4399a024b Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 21:44:40 -0500
+Subject: [PATCH 1/3] appearance: GTK, KDE and Qt apps beside COSMIC (Mesmerize
+ Desk's theme settings, folded in)
+
+- Saved themes: "Keep icons when switching themes": activating a saved theme puts
+  the mode's previous icon theme back (and into the active bundle, so no custom
+  theme is spawned).
+- Toolkit theming: "GTK app style" (installed GTK 3 styles, a -Dark/-Light pair
+  shown once and applied for the current mode); "KDE and Qt apps follow the theme"
+  (KDE colour scheme twin and COSMIC icons now, cosmic-settings-daemon on later
+  changes); "Themes in each toolkit" shows icons, pointer and style per toolkit
+  (COSMIC, GTK, KDE/Qt, X11 pointer), flags differences and matches them to COSMIC.
+- Switches in cosmic-config net.mesmerize.Theme v1 (keep_icon_theme, kde_follow).
+---
+ .../src/pages/desktop/appearance/look.rs      | 549 ++++++++++++++++++
+ .../src/pages/desktop/appearance/mod.rs       | 206 ++++++-
+ .../pages/desktop/appearance/theme_bundles.rs |  53 +-
+ i18n/en/cosmic_settings.ftl                   |  17 +
+ 4 files changed, 815 insertions(+), 10 deletions(-)
+ create mode 100644 cosmic-settings/src/pages/desktop/appearance/look.rs
+
+diff --git a/cosmic-settings/src/pages/desktop/appearance/look.rs b/cosmic-settings/src/pages/desktop/appearance/look.rs
+new file mode 100644
+index 000000000..61e72ffb6
+--- /dev/null
++++ b/cosmic-settings/src/pages/desktop/appearance/look.rs
+@@ -0,0 +1,549 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Mesmerize additions to Appearance: what GTK and KDE/Qt apps use, kept in step with COSMIC.
++//!
++//! * the GTK 3 app style, with a "-Dark"/"-Light" pair shown once (cosmic-settings-daemon switches the
++//!   pair with the mode);
++//! * "KDE and Qt apps follow the theme": the KDE colour scheme twin for the mode and COSMIC's icon theme,
++//!   applied here when switched on and by cosmic-settings-daemon on every later change;
++//! * "Keep icons when switching themes": a saved theme no longer brings its own icon theme;
++//! * which icon, pointer and style theme each toolkit uses now, and putting them in line with COSMIC.
++//!
++//! The two switches live in the cosmic-config entry `net.mesmerize.Theme` (v1), which the daemon reads too.
++
++use std::path::{Path, PathBuf};
++use std::process::Command;
++
++use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
++
++pub const CONFIG_ID: &str = "net.mesmerize.Theme";
++pub const KEEP_ICONS: &str = "keep_icon_theme";
++pub const KDE_FOLLOW: &str = "kde_follow";
++
++fn config() -> Option<cosmic_config::Config> {
++    cosmic_config::Config::new(CONFIG_ID, 1).ok()
++}
++
++pub fn flag(key: &str) -> bool {
++    config()
++        .and_then(|c| c.get::<bool>(key).ok())
++        .unwrap_or(false)
++}
++
++pub fn set_flag(key: &str, value: bool) -> Result<(), String> {
++    config()
++        .ok_or_else(|| format!("{CONFIG_ID} is not writable"))?
++        .set(key, value)
++        .map_err(|e| e.to_string())
++}
++
++// ---- names ---------------------------------------------------------------------------------------
++
++/// "<base><sep><Dark|Light>" in any letter case, with "-", "_" or no separator: the same name for
++/// `is_dark`. Matches cosmic-settings-daemon's rule. `None` without such a suffix.
++pub fn twin_for_mode(current: &str, is_dark: bool) -> Option<String> {
++    let lower = current.to_ascii_lowercase();
++    let (stem_len, suffix) = ["dark", "light"].iter().find_map(|s| {
++        lower
++            .strip_suffix(s)
++            .map(|rest| (rest.len(), &current[rest.len()..]))
++    })?;
++    let base = &current[..stem_len];
++    if base.is_empty() {
++        return None;
++    }
++    let want = if is_dark { "dark" } else { "light" };
++    let cased = if suffix.chars().all(|c| c.is_ascii_uppercase()) {
++        want.to_ascii_uppercase()
++    } else if suffix.starts_with(|c: char| c.is_ascii_uppercase()) {
++        let mut w = want.to_owned();
++        w[..1].make_ascii_uppercase();
++        w
++    } else {
++        want.to_owned()
++    };
++    Some(format!("{base}{cased}"))
++}
++
++/// One entry of the GTK style list: a single theme, or a dark/light pair shown once.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct GtkStyle {
++    pub label: String,
++    pub dark: String,
++    pub light: String,
++}
++
++impl GtkStyle {
++    pub fn for_mode(&self, is_dark: bool) -> &str {
++        if is_dark { &self.dark } else { &self.light }
++    }
++
++    pub fn contains(&self, name: &str) -> bool {
++        self.dark == name || self.light == name
++    }
++
++    pub fn is_pair(&self) -> bool {
++        self.dark != self.light
++    }
++}
++
++/// Group installed GTK theme names: twins become one entry (labelled without the suffix), the rest stay
++/// single. adw-gtk3 and adw-gtk3-dark are COSMIC's pair. Sorted by label, case-insensitively.
++pub fn group_gtk(names: &[String]) -> Vec<GtkStyle> {
++    let has = |n: &str| names.iter().any(|m| m == n);
++    let mut out: Vec<GtkStyle> = Vec::new();
++    for name in names {
++        if out.iter().any(|s| s.contains(name)) {
++            continue;
++        }
++        let pair = if name == "adw-gtk3" || name == "adw-gtk3-dark" {
++            (has("adw-gtk3") && has("adw-gtk3-dark")).then(|| {
++                (
++                    "adw-gtk3".to_owned(),
++                    "adw-gtk3-dark".to_owned(),
++                    "adw-gtk3".to_owned(),
++                )
++            })
++        } else {
++            match (twin_for_mode(name, true), twin_for_mode(name, false)) {
++                (Some(dark), Some(light)) if has(&dark) && has(&light) && dark != light => {
++                    let base = name[..name.len()
++                        - if name.to_ascii_lowercase().ends_with("light") {
++                            5
++                        } else {
++                            4
++                        }]
++                        .trim_end_matches(['-', '_'])
++                        .to_owned();
++                    Some((base, dark, light))
++                }
++                _ => None,
++            }
++        };
++        out.push(match pair {
++            Some((label, dark, light)) => GtkStyle { label, dark, light },
++            None => GtkStyle {
++                label: name.clone(),
++                dark: name.clone(),
++                light: name.clone(),
++            },
++        });
++    }
++    out.sort_by_key(|s| s.label.to_lowercase());
++    out
++}
++
++// ---- reading what each toolkit uses ----------------------------------------------------------------
++
++fn data_dirs() -> Vec<PathBuf> {
++    let mut dirs: Vec<PathBuf> = dirs::home_dir()
++        .map(|h| h.join(".themes"))
++        .into_iter()
++        .collect();
++    dirs.extend(dirs::data_dir());
++    let system =
++        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
++    dirs.extend(
++        system
++            .split(':')
++            .filter(|d| !d.is_empty())
++            .map(PathBuf::from),
++    );
++    dirs
++}
++
++/// Installed GTK 3 styles (folders with gtk-3.0/gtk.css; key themes like Emacs have none), names unique and sorted.
++pub fn gtk_themes() -> Vec<String> {
++    let mut names = Vec::new();
++    for dir in data_dirs() {
++        let themes = if dir.ends_with(".themes") {
++            dir
++        } else {
++            dir.join("themes")
++        };
++        let Ok(entries) = std::fs::read_dir(&themes) else {
++            continue;
++        };
++        for entry in entries.flatten() {
++            if entry.path().join("gtk-3.0/gtk.css").is_file()
++                && let Some(name) = entry.file_name().to_str()
++            {
++                names.push(name.to_owned());
++            }
++        }
++    }
++    names.sort();
++    names.dedup();
++    names
++}
++
++fn kde_color_scheme_installed(name: &str) -> bool {
++    !name.is_empty()
++        && !name.contains('/')
++        && data_dirs().iter().any(|dir| {
++            dir.join("color-schemes")
++                .join(format!("{name}.colors"))
++                .is_file()
++        })
++}
++
++fn output(program: &str, args: &[&str]) -> Option<String> {
++    Command::new(program)
++        .args(args)
++        .output()
++        .ok()
++        .filter(|o| o.status.success())
++        .map(|o| {
++            String::from_utf8_lossy(&o.stdout)
++                .trim()
++                .trim_matches('\'')
++                .to_owned()
++        })
++}
++
++fn gsettings(key: &str) -> String {
++    output("gsettings", &["get", "org.gnome.desktop.interface", key]).unwrap_or_default()
++}
++
++fn kde(file: &str, group: &str, key: &str) -> String {
++    output(
++        "kreadconfig6",
++        &["--file", file, "--group", group, "--key", key],
++    )
++    .unwrap_or_default()
++}
++
++fn xcursor_default() -> String {
++    let path = dirs::data_dir().map(|d| d.join("icons/default/index.theme"));
++    path.and_then(|p| std::fs::read_to_string(p).ok())
++        .and_then(|text| {
++            text.lines().find_map(|l| {
++                l.trim()
++                    .strip_prefix("Inherits=")
++                    .map(|v| v.trim().to_owned())
++            })
++        })
++        .unwrap_or_default()
++}
++
++/// What one toolkit uses. Empty strings: not set or not readable.
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct Toolkit {
++    pub name: &'static str,
++    pub icons: String,
++    pub cursor: String,
++    pub style: String,
++}
++
++#[derive(Debug, Clone, Default)]
++pub struct Look {
++    pub toolkits: Vec<Toolkit>,
++    pub gtk_styles: Vec<GtkStyle>,
++    pub gtk_current: String,
++    pub kde_tools: bool,
++}
++
++/// Read everything the toolkit theming section shows. Blocking: run it off the UI thread.
++pub fn load(cosmic_icons: String, cosmic_cursor: Option<String>, cosmic_style: String) -> Look {
++    let gtk_current = gsettings("gtk-theme");
++    let toolkits = vec![
++        Toolkit {
++            name: "COSMIC",
++            icons: cosmic_icons,
++            cursor: cosmic_cursor.unwrap_or_default(),
++            style: cosmic_style,
++        },
++        Toolkit {
++            name: "GTK",
++            icons: gsettings("icon-theme"),
++            cursor: gsettings("cursor-theme"),
++            style: gtk_current.clone(),
++        },
++        Toolkit {
++            name: "KDE/Qt",
++            icons: kde("kdeglobals", "Icons", "Theme"),
++            cursor: kde("kcminputrc", "Mouse", "cursorTheme"),
++            style: kde("kdeglobals", "General", "ColorScheme"),
++        },
++        Toolkit {
++            name: "X11 pointer",
++            icons: String::new(),
++            cursor: xcursor_default(),
++            style: String::new(),
++        },
++    ];
++    Look {
++        toolkits,
++        gtk_styles: group_gtk(&gtk_themes()),
++        gtk_current,
++        kde_tools: which("kwriteconfig6") && which("plasma-apply-colorscheme"),
++    }
++}
++
++fn which(program: &str) -> bool {
++    std::env::var_os("PATH")
++        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
++}
++
++/// The toolkits whose icon or pointer theme differs from COSMIC's (unset values are not counted).
++pub fn mismatches(toolkits: &[Toolkit]) -> Vec<&'static str> {
++    let Some(cosmic) = toolkits.first() else {
++        return Vec::new();
++    };
++    toolkits[1..]
++        .iter()
++        .filter(|t| {
++            (!t.icons.is_empty() && !cosmic.icons.is_empty() && t.icons != cosmic.icons)
++                || (!t.cursor.is_empty() && !cosmic.cursor.is_empty() && t.cursor != cosmic.cursor)
++        })
++        .map(|t| t.name)
++        .collect()
++}
++
++// ---- changing them ---------------------------------------------------------------------------------
++
++fn run(program: &str, args: &[&str]) -> Result<(), String> {
++    let status = Command::new(program)
++        .args(args)
++        .status()
++        .map_err(|e| format!("{program}: {e}"))?;
++    status
++        .success()
++        .then_some(())
++        .ok_or_else(|| format!("{program} {} failed: {status}", args.join(" ")))
++}
++
++pub fn set_gtk_style(name: &str) -> Result<(), String> {
++    run(
++        "gsettings",
++        &["set", "org.gnome.desktop.interface", "gtk-theme", name],
++    )
++}
++
++/// The KDE colour scheme for the mode, given the current one (Breeze when unset). `None`: leave it.
++pub fn kde_scheme_for_mode(
++    current: &str,
++    is_dark: bool,
++    installed: impl Fn(&str) -> bool,
++) -> Option<String> {
++    if current.is_empty() {
++        let breeze = if is_dark { "BreezeDark" } else { "BreezeLight" };
++        return installed(breeze).then(|| breeze.to_owned());
++    }
++    twin_for_mode(current, is_dark).filter(|t| installed(t))
++}
++
++/// Put KDE and Qt apps on the colour scheme for this mode and on COSMIC's icon theme.
++pub fn kde_follow_now(is_dark: bool, cosmic_icons: &str) -> Result<(), String> {
++    let current = kde("kdeglobals", "General", "ColorScheme");
++    if let Some(scheme) = kde_scheme_for_mode(&current, is_dark, kde_color_scheme_installed)
++        && scheme != current
++    {
++        run("plasma-apply-colorscheme", &[&scheme])?;
++    }
++    if !cosmic_icons.is_empty() {
++        run(
++            "kwriteconfig6",
++            &[
++                "--file",
++                "kdeglobals",
++                "--group",
++                "Icons",
++                "--key",
++                "Theme",
++                cosmic_icons,
++            ],
++        )?;
++    }
++    Ok(())
++}
++
++/// Set GTK's, KDE's and the X11 default pointer's icon and pointer themes to COSMIC's.
++pub fn match_cosmic(icons: &str, cursor: Option<&str>) -> Result<(), String> {
++    if !icons.is_empty() {
++        run(
++            "gsettings",
++            &["set", "org.gnome.desktop.interface", "icon-theme", icons],
++        )?;
++        if which("kwriteconfig6") {
++            run(
++                "kwriteconfig6",
++                &[
++                    "--file",
++                    "kdeglobals",
++                    "--group",
++                    "Icons",
++                    "--key",
++                    "Theme",
++                    icons,
++                ],
++            )?;
++        }
++    }
++    if let Some(cursor) = cursor.filter(|c| !c.is_empty()) {
++        run(
++            "gsettings",
++            &["set", "org.gnome.desktop.interface", "cursor-theme", cursor],
++        )?;
++        if which("kwriteconfig6") {
++            run(
++                "kwriteconfig6",
++                &[
++                    "--file",
++                    "kcminputrc",
++                    "--group",
++                    "Mouse",
++                    "--key",
++                    "cursorTheme",
++                    cursor,
++                ],
++            )?;
++        }
++        if let Some(dir) = dirs::data_dir() {
++            write_xcursor_default(&dir.join("icons/default"), cursor)?;
++        }
++    }
++    Ok(())
++}
++
++/// The X11 default pointer theme (~/.local/share/icons/default/index.theme) inherits `cursor`.
++fn write_xcursor_default(dir: &Path, cursor: &str) -> Result<(), String> {
++    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
++    let text =
++        format!("[Icon Theme]\nName=Default\nComment=Set by COSMIC Settings\nInherits={cursor}\n");
++    let tmp = dir.join(".index.theme.tmp");
++    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
++    std::fs::rename(&tmp, dir.join("index.theme")).map_err(|e| e.to_string())
++}
++
++/// With "Keep icons" on, the icon theme a mode had before a saved theme was activated is put back.
++/// `None` when nothing has to change.
++pub fn kept_icons(keep: bool, before: Option<&str>, after: Option<&str>) -> Option<String> {
++    match (keep, before, after) {
++        (true, Some(before), after) if !before.is_empty() && after != Some(before) => {
++            Some(before.to_owned())
++        }
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn names(list: &[&str]) -> Vec<String> {
++        list.iter().map(|s| (*s).to_owned()).collect()
++    }
++
++    #[test]
++    fn twins_like_the_daemon() {
++        assert_eq!(
++            twin_for_mode("Mineral-Glass-Dark", false).as_deref(),
++            Some("Mineral-Glass-Light")
++        );
++        assert_eq!(
++            twin_for_mode("BreezeLight", true).as_deref(),
++            Some("BreezeDark")
++        );
++        assert_eq!(
++            twin_for_mode("FOO_DARK", false).as_deref(),
++            Some("FOO_LIGHT")
++        );
++        assert_eq!(twin_for_mode("Dark", false), None);
++        assert_eq!(twin_for_mode("Breeze", true), None);
++    }
++
++    #[test]
++    fn pairs_are_listed_once() {
++        let styles = group_gtk(&names(&[
++            "Adwaita",
++            "Mineral-Glass-Dark",
++            "Mineral-Glass-Light",
++            "adw-gtk3",
++            "adw-gtk3-dark",
++            "Lonely-Dark",
++        ]));
++        let labels: Vec<_> = styles.iter().map(|s| s.label.as_str()).collect();
++        assert_eq!(
++            labels,
++            ["adw-gtk3", "Adwaita", "Lonely-Dark", "Mineral-Glass"]
++        );
++        let mg = &styles[3];
++        assert_eq!(
++            (mg.for_mode(true), mg.for_mode(false)),
++            ("Mineral-Glass-Dark", "Mineral-Glass-Light")
++        );
++        assert!(mg.is_pair() && mg.contains("Mineral-Glass-Light"));
++        let adw = &styles[0];
++        assert_eq!(
++            (adw.for_mode(true), adw.for_mode(false)),
++            ("adw-gtk3-dark", "adw-gtk3")
++        );
++        assert!(!styles[2].is_pair());
++    }
++
++    #[test]
++    fn kde_scheme_choice() {
++        let has = |n: &str| {
++            [
++                "MineralGlassDark",
++                "MineralGlassLight",
++                "BreezeDark",
++                "BreezeLight",
++            ]
++            .contains(&n)
++        };
++        assert_eq!(
++            kde_scheme_for_mode("MineralGlassDark", false, has).as_deref(),
++            Some("MineralGlassLight")
++        );
++        assert_eq!(
++            kde_scheme_for_mode("", true, has).as_deref(),
++            Some("BreezeDark")
++        );
++        assert_eq!(kde_scheme_for_mode("BlackGlass", true, has), None);
++    }
++
++    #[test]
++    fn mismatches_ignore_unset_values() {
++        let t = |name, icons: &str, cursor: &str| Toolkit {
++            name,
++            icons: icons.into(),
++            cursor: cursor.into(),
++            style: String::new(),
++        };
++        let all = [
++            t("COSMIC", "Mineral-Glass-Icons-Dark", "MineralKiteMesh"),
++            t("GTK", "MacTahoe-Icons", "MineralKiteMesh"),
++            t("KDE/Qt", "Mineral-Glass-Icons-Dark", ""),
++            t("X11 pointer", "", "MineralKiteMesh"),
++        ];
++        assert_eq!(mismatches(&all), ["GTK"]);
++        let same = [t("COSMIC", "A", ""), t("GTK", "A", "Whatever")];
++        assert!(mismatches(&same).is_empty());
++    }
++
++    #[test]
++    fn keep_icons_restores_only_when_on_and_changed() {
++        assert_eq!(
++            kept_icons(true, Some("Mine"), Some("Theirs")).as_deref(),
++            Some("Mine")
++        );
++        assert_eq!(
++            kept_icons(true, Some("Mine"), None).as_deref(),
++            Some("Mine")
++        );
++        assert_eq!(kept_icons(true, Some("Mine"), Some("Mine")), None);
++        assert_eq!(kept_icons(false, Some("Mine"), Some("Theirs")), None);
++        assert_eq!(kept_icons(true, None, Some("Theirs")), None);
++    }
++
++    #[test]
++    fn xcursor_default_file() {
++        let dir = std::env::temp_dir().join(format!("look-xcursor-{}", std::process::id()));
++        write_xcursor_default(&dir, "MineralKiteMesh").unwrap();
++        let text = std::fs::read_to_string(dir.join("index.theme")).unwrap();
++        assert!(text.contains("Inherits=MineralKiteMesh"));
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}
+diff --git a/cosmic-settings/src/pages/desktop/appearance/mod.rs b/cosmic-settings/src/pages/desktop/appearance/mod.rs
+index e04dc533a..5ec838458 100644
+--- a/cosmic-settings/src/pages/desktop/appearance/mod.rs
++++ b/cosmic-settings/src/pages/desktop/appearance/mod.rs
+@@ -8,6 +8,7 @@ pub mod drawer;
+ pub mod font_config;
+ pub mod frosted;
+ pub mod icon_themes;
++pub mod look;
+ pub mod mode_and_auto;
+ pub mod style;
+ pub mod theme_bundles;
+@@ -26,7 +27,7 @@ use cosmic::iced::Subscription;
+ use cosmic::widget::color_picker::ColorPickerUpdate;
+ use cosmic::widget::segmented_button::Model;
+ use cosmic::widget::{segmented_button, settings};
+-use cosmic::{Apply, Element, Task, widget};
++use cosmic::{Apply, Element, Task, surface, widget};
+ #[cfg(feature = "wayland")]
+ use cosmic_panel_config::CosmicPanelConfig;
+ use cosmic_settings_page::{self as page, Section, section};
+@@ -79,6 +80,14 @@ pub struct Page {
+     tk_config: Option<Config>,
+     apply_theme_global: bool,
+     day_time: bool,
++
++    // Mesmerize: GTK and KDE/Qt apps beside COSMIC (see `look`).
++    keep_icons: bool,
++    kde_follow: bool,
++    look: look::Look,
++    gtk_labels: Vec<String>,
++    gtk_selected: Option<usize>,
++    look_error: Option<String>,
+ }
+ 
+ impl Default for Page {
+@@ -129,6 +138,12 @@ impl From<theme_manager::Manager> for Page {
+             tk_config,
+             apply_theme_global: cosmic::config::apply_theme_global(),
+             day_time: true,
++            keep_icons: look::flag(look::KEEP_ICONS),
++            kde_follow: look::flag(look::KDE_FOLLOW),
++            look: look::Look::default(),
++            gtk_labels: Vec::new(),
++            gtk_selected: None,
++            look_error: None,
+         }
+     }
+ }
+@@ -196,6 +211,14 @@ pub enum Message {
+     FrostedSystemInterface(bool),
+     FrostedWindows(bool),
+     WallpaperPage,
++
++    KeepIcons(bool),
++    KdeFollow(bool),
++    GtkStyle(usize),
++    LookLoaded(look::Look),
++    LookChanged(Result<(), String>),
++    MatchToolkits,
++    Surface(surface::Action<crate::app::Message>),
+ }
+ 
+ impl From<Message> for crate::app::Message {
+@@ -236,6 +259,7 @@ impl Page {
+                         tasks.push(cosmic::task::future(async {
+                             Message::BundlesLoaded(theme_bundles::load())
+                         }));
++                        tasks.push(self.load_look(0).map(app::Message::from));
+                     }
+                     Err(error) => {
+                         tracing::error!(%slug, ?error, "failed to activate theme bundle");
+@@ -636,9 +660,12 @@ impl Page {
+                 {
+                     self.drawer.reset(&self.theme_manager);
+                     self.drawer.sync_fonts(&self.theme_manager);
+-                    return cosmic::task::future(async {
+-                        Message::BundlesLoaded(theme_bundles::load())
+-                    });
++                    return cosmic::task::batch(vec![
++                        cosmic::task::future(async {
++                            Message::BundlesLoaded(theme_bundles::load())
++                        }),
++                        self.load_look(1500).map(app::Message::from),
++                    ]);
+                 }
+             }
+ 
+@@ -704,6 +731,77 @@ impl Page {
+             }
+ 
+             Message::WallpaperPage => {}
++
++            Message::KeepIcons(keep) => match look::set_flag(look::KEEP_ICONS, keep) {
++                Ok(()) => self.keep_icons = keep,
++                Err(error) => self.look_error = Some(error),
++            },
++
++            Message::KdeFollow(follow) => {
++                if follow && !self.look.kde_tools {
++                    return Task::none();
++                }
++                match look::set_flag(look::KDE_FOLLOW, follow) {
++                    Ok(()) => {
++                        self.kde_follow = follow;
++                        if follow {
++                            let is_dark = self.theme_manager.mode().is_dark;
++                            let icons = self.theme_manager.theme().icon_theme.clone();
++                            tasks.push(cosmic::task::future(async move {
++                                Message::LookChanged(look::kde_follow_now(is_dark, &icons))
++                            }));
++                        }
++                    }
++                    Err(error) => self.look_error = Some(error),
++                }
++            }
++
++            Message::GtkStyle(index) => {
++                if let Some(style) = self.look.gtk_styles.get(index) {
++                    self.gtk_selected = Some(index);
++                    let name = style.for_mode(self.theme_manager.mode().is_dark).to_owned();
++                    tasks.push(cosmic::task::future(async move {
++                        Message::LookChanged(look::set_gtk_style(&name))
++                    }));
++                }
++            }
++
++            Message::MatchToolkits => {
++                let theme = self.theme_manager.theme();
++                let icons = theme.icon_theme.clone();
++                let cursor = theme.cursor_theme.clone();
++                tasks.push(cosmic::task::future(async move {
++                    Message::LookChanged(look::match_cosmic(&icons, cursor.as_deref()))
++                }));
++            }
++
++            Message::LookChanged(result) => {
++                self.look_error = result.err();
++                tasks.push(self.load_look(0).map(app::Message::from));
++            }
++
++            Message::LookLoaded(look) => {
++                self.gtk_labels = look
++                    .gtk_styles
++                    .iter()
++                    .map(|style| {
++                        if style.is_pair() {
++                            fl!("gtk-app-style", "pair", name = style.label.clone())
++                        } else {
++                            style.label.clone()
++                        }
++                    })
++                    .collect();
++                self.gtk_selected = look
++                    .gtk_styles
++                    .iter()
++                    .position(|style| style.contains(&look.gtk_current));
++                self.look = look;
++            }
++
++            Message::Surface(action) => {
++                return cosmic::task::message(crate::app::Message::Surface(action));
++            }
+         }
+ 
+         let mut tasks = cosmic::Task::batch(tasks);
+@@ -796,6 +894,26 @@ impl Page {
+         self.drawer.sync_fonts(&self.theme_manager);
+     }
+ 
++    /// Read what GTK and KDE/Qt apps use, off the UI thread, after `delay_ms` (to let
++    /// cosmic-settings-daemon finish a mode switch first).
++    fn load_look(&self, delay_ms: u64) -> Task<Message> {
++        let theme = self.theme_manager.theme();
++        let (icons, cursor, name) = (
++            theme.icon_theme.clone(),
++            theme.cursor_theme.clone(),
++            theme.name.clone(),
++        );
++        cosmic::task::future(async move {
++            if delay_ms > 0 {
++                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
++            }
++            let look = tokio::task::spawn_blocking(move || look::load(icons, cursor, name))
++                .await
++                .unwrap_or_default();
++            Message::LookLoaded(look)
++        })
++    }
++
+     fn reload_theme(&mut self) -> Task<app::Message> {
+         self.refresh_theme();
+ 
+@@ -860,6 +978,7 @@ impl page::Page<crate::pages::Message> for Page {
+             // cosmic::task::future(icon_themes::fetch()).map(crate::pages::Message::Appearance),
+             cosmic::task::future(async { Message::BundlesLoaded(theme_bundles::load()) })
+                 .map(crate::pages::Message::Appearance),
++            self.load_look(0).map(crate::pages::Message::Appearance),
+             {
+                 self.refresh_theme();
+                 cosmic::task::none()
+@@ -1002,11 +1121,90 @@ pub fn toolkit_theming() -> Section<crate::pages::Message> {
+                             Message::ApplyThemeGlobal(enabled)
+                         }),
+                 )
++                .add(
++                    settings::item::builder(fl!("gtk-app-style"))
++                        .description(fl!("gtk-app-style", "desc"))
++                        .control(widget::dropdown::popup_dropdown(
++                            &page.gtk_labels,
++                            page.gtk_selected,
++                            Message::GtkStyle,
++                            cosmic::iced::window::Id::RESERVED,
++                            Message::Surface,
++                            |message| {
++                                crate::app::Message::PageMessage(crate::pages::Message::Appearance(
++                                    message,
++                                ))
++                            },
++                        )),
++                )
++                .add(
++                    settings::item::builder(fl!("kde-follow"))
++                        .description(if page.look.kde_tools || page.kde_follow {
++                            fl!("kde-follow", "desc")
++                        } else {
++                            fl!("kde-follow", "missing")
++                        })
++                        .toggler(page.kde_follow, Message::KdeFollow),
++                )
++                .add(toolkit_report(page))
+                 .apply(Element::from)
+                 .map(crate::pages::Message::Appearance)
+         })
+ }
+ 
++/// "Themes in each toolkit": one row per toolkit with what it uses now, and a button that puts
++/// them in line with COSMIC when they differ.
++fn toolkit_report(page: &Page) -> Element<'_, Message> {
++    let differ = look::mismatches(&page.look.toolkits);
++    let status = if let Some(error) = &page.look_error {
++        error.clone()
++    } else if differ.is_empty() {
++        fl!("toolkit-themes", "match")
++    } else {
++        fl!("toolkit-themes", "differ", names = differ.join(", "))
++    };
++    let header = settings::item::builder(fl!("toolkit-themes"))
++        .description(status)
++        .control(
++            widget::button::standard(fl!("toolkit-themes", "match-button"))
++                .on_press_maybe((!differ.is_empty()).then_some(Message::MatchToolkits)),
++        );
++
++    let unset = fl!("toolkit-themes", "unset");
++    let value = |v: &str| {
++        if v.is_empty() {
++            unset.clone()
++        } else {
++            v.to_owned()
++        }
++    };
++    let mut column = widget::column::with_capacity(1 + page.look.toolkits.len()).push(header);
++    for toolkit in &page.look.toolkits {
++        let mut parts = Vec::with_capacity(3);
++        if toolkit.name != "X11 pointer" {
++            parts.push(fl!("toolkit-themes", "icons", name = value(&toolkit.icons)));
++        }
++        parts.push(fl!(
++            "toolkit-themes",
++            "pointer",
++            name = value(&toolkit.cursor)
++        ));
++        if toolkit.name != "X11 pointer" {
++            parts.push(fl!("toolkit-themes", "style", name = value(&toolkit.style)));
++        }
++        let icon = if differ.contains(&toolkit.name) {
++            "dialog-warning-symbolic"
++        } else {
++            "object-select-symbolic"
++        };
++        let item = settings::item::builder(toolkit.name)
++            .description(parts.join("  ·  "))
++            .icon(widget::icon::from_name(icon).size(16));
++        column = column.push(item.control(widget::space::horizontal().width(0)));
++    }
++    column.spacing(cosmic::theme::spacing().space_xxs).into()
++}
++
+ #[allow(clippy::too_many_lines)]
+ impl page::AutoBind<crate::pages::Message> for Page {
+     fn sub_pages(
+diff --git a/cosmic-settings/src/pages/desktop/appearance/theme_bundles.rs b/cosmic-settings/src/pages/desktop/appearance/theme_bundles.rs
+index e5520d3a5..f73bb6f37 100644
+--- a/cosmic-settings/src/pages/desktop/appearance/theme_bundles.rs
++++ b/cosmic-settings/src/pages/desktop/appearance/theme_bundles.rs
+@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
+ use std::sync::LazyLock;
+ use std::time::Duration;
+ 
+-use cosmic::cosmic_config::{self, Config, ConfigGet, CosmicConfigEntry};
++use cosmic::cosmic_config::{self, Config, ConfigGet, ConfigSet, CosmicConfigEntry};
+ use cosmic::cosmic_theme::palette::Srgba;
+ use cosmic::cosmic_theme::{Theme, ThemeBuilder};
+ use cosmic::iced::Radius;
+@@ -291,10 +291,41 @@ fn activate_in(store: &Store, slug: &str) -> Result<(), String> {
+         store.adopt(slug).map_err(|error| error.to_string())?;
+     }
+ 
+-    store
+-        .activate(slug)
+-        .map(|_bundle| ())
+-        .map_err(|error| error.to_string())
++    // "Keep icons when switching themes": remember this mode's icon theme before the swap.
++    let keep = super::look::flag(super::look::KEEP_ICONS);
++    let icons_of = |mode: Mode| {
++        store
++            .live_config(Part::Theme, mode)
++            .ok()
++            .and_then(|config| config.get::<String>("icon_theme").ok())
++    };
++    let before = keep
++        .then(|| {
++            store
++                .bundle(slug)
++                .ok()
++                .map(|bundle| (bundle.mode, icons_of(bundle.mode)))
++        })
++        .flatten();
++
++    let bundle = store.activate(slug).map_err(|error| error.to_string())?;
++
++    if let Some((mode, before)) = before
++        && let Some(icons) =
++            super::look::kept_icons(keep, before.as_deref(), icons_of(mode).as_deref())
++    {
++        for part in [Part::Theme, Part::Builder] {
++            if let Ok(config) = store.live_config(part, bundle.mode) {
++                _ = config.set::<String>("icon_theme", icons.clone());
++            }
++        }
++        // The active bundle takes the kept icons too, as when icons are picked by hand, so the live look
++        // still matches it and is not saved as a new custom theme.
++        if let Err(error) = store.sync_active(bundle.mode) {
++            tracing::warn!(?error, "failed to sync the active theme bundle");
++        }
++    }
++    Ok(())
+ }
+ 
+ pub fn delete(slug: &str) -> Result<(), String> {
+@@ -575,9 +606,19 @@ pub fn section(mode: Mode) -> Section<crate::pages::Message> {
+             };
+ 
+             let body = if mode == Mode::Light {
+-                column::with_capacity(3)
++                let keep_icons = cosmic::widget::settings::section()
++                    .add(
++                        cosmic::widget::settings::item::builder(fl!("keep-icon-theme"))
++                            .description(fl!("keep-icon-theme", "desc"))
++                            .toggler(page.keep_icons, Message::KeepIcons),
++                    )
++                    .apply(Element::from)
++                    .map(crate::pages::Message::Appearance);
++                column::with_capacity(5)
+                     .push(body)
+                     .push(space::vertical().height(spacing.space_m))
++                    .push(keep_icons)
++                    .push(space::vertical().height(spacing.space_m))
+                     .push(
+                         button::standard(fl!("theme-bundles-import"))
+                             .on_press(crate::pages::Message::Appearance(Message::BundleImport)),
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index f84d8ee89..68f941db9 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -426,6 +426,23 @@ frosted = Frosted glass effect on system interface
+ enable-export = Apply current theme to GNOME apps
+     .desc = Not all toolkits support auto-switching. Non-COSMIC apps may need to be restarted after a theme change.
+ 
++gtk-app-style = GTK app style
++    .desc = Theme of GTK 3 apps. A dark and light pair switches with the mode
++    .pair = { $name } (dark and light)
++kde-follow = KDE and Qt apps follow the theme
++    .desc = Their color scheme switches with dark and light, and they use the COSMIC icon theme
++    .missing = Needs kwriteconfig6 and plasma-apply-colorscheme (plasma-workspace)
++toolkit-themes = Themes in each toolkit
++    .match = All toolkits match COSMIC
++    .differ = Different from COSMIC: { $names }
++    .match-button = Match COSMIC
++    .icons = Icons { $name }
++    .pointer = Pointer { $name }
++    .style = Style { $name }
++    .unset = not set
++keep-icon-theme = Keep icons when switching themes
++    .desc = A saved theme no longer changes your icon theme
++
+ icon-theme = Icon theme
+     .desc = Applies a different set of icons to applications
+ 

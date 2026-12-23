@@ -1,0 +1,175 @@
+# Mesmerize base: COSMIC HDR built from its development branches plus the
+# Mesmerize branches (mesmerize/comp, mesmerize/smithay, mesmerize/settings).
+#
+# Derived from packaging/arch/PKGBUILD of COSMIC HDR
+# (https://github.com/FisiFla/cosmic-hdr, GPL-3.0-only), which is derived from
+# COSMIC by System76 (cosmic-comp, cosmic-settings, GPL-3.0-only) and Smithay
+# (MIT). Their notices stay in the sources and in the installed README.
+# libdisplay-info 0.3.0 (emersion, MIT) is built here only to compile against;
+# at run time the compositor uses mesmerize-libdisplay-info3.
+#
+# Like stock COSMIC HDR this is a second login entry, "COSMIC (HDR)": nothing
+# of stock COSMIC is replaced. It takes the place of the cosmic-hdr package.
+#
+# Build from the local development clone (makepkg does not use credentials):
+#   COSMIC_HDR_REPO=file:///path/to/cosmic-hdr makepkg --cleanbuild
+# The four commits default to the ones this package was made from; override
+# them with COSMIC_HDR_TOP, COSMIC_HDR_COMP, COSMIC_HDR_SMITHAY and
+# COSMIC_HDR_SETTINGS (full commit ids), and MZ_LIBDISPLAY_INFO_REPO for a
+# mirror of libdisplay-info.
+
+pkgname=mesmerize-cosmic-hdr
+pkgver=1.12.0+hdr1.mz8
+pkgrel=1
+pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+arch=('x86_64')
+url='https://github.com/FisiFla/cosmic-hdr'
+license=('GPL-3.0-only')
+depends=(
+  'cosmic-comp>=1:1.12.0'
+  'cosmic-session>=1:1.12.0'
+  'cosmic-settings>=1:1.12.0'
+  'dav1d'
+  'glibc'
+  'libdisplay-info.so=3-64'
+  'libgcc'
+  'libinput'
+  'libseat.so'
+  'libxkbcommon'
+  'mesa'
+  'pixman'
+  'systemd-libs'
+)
+makedepends=('cargo' 'git' 'meson' 'ninja' 'hwdata' 'python')
+optdepends=('mpv: cosmic-hdr calibrate (finding the display'"'"'s peak brightness)')
+provides=("cosmic-hdr=$pkgver")
+conflicts=('cosmic-hdr')
+# Same reasons as upstream: no GCC LTO objects in a Rust link, no debug package.
+options=('!lto' '!debug')
+install=mesmerize-cosmic-hdr.install
+
+_repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
+# cosmic-hdr mesmerize/main abcab22e7 (packaging, tools, docs; live VRR mode check, nested Settings test)
+_top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+# mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+# + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+# + Automatic VRR policy f0d8a489a
+_comp=${COSMIC_HDR_COMP:-f0d8a489ac0d18e3fd483808571dc713869c9405}
+# mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+_smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
+# mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+# + one fractional scale control a7efac907 + compact Application appearance section
+_settings=${COSMIC_HDR_SETTINGS:-28518c889e7b5e07573476de003b3adc983d91cd}
+_ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
+# libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
+_ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329
+
+source=("cosmic-hdr::git+$_repo#commit=$_top"
+        "libdisplay-info::git+$_ldi_repo#commit=$_ldi")
+sha256sums=('SKIP' 'SKIP')
+
+prepare() {
+  sh cosmic-hdr/packaging/fetch-sources.sh "$_comp" "$_smithay" "$_settings"
+
+  local target
+  target=$(rustc -vV | sed -n 's/^host: //p')
+  cargo fetch --locked --target "$target" --manifest-path cosmic-hdr/cosmic-comp/Cargo.toml
+  cargo fetch --locked --target "$target" --manifest-path cosmic-hdr/cosmic-settings/Cargo.toml
+}
+
+# libdisplay-info 0.3.0 headers and pkg-config file, for the build only.
+# Arch ships 0.4 (ABI 4); the compositor's libdisplay-info-sys 0.3.0 wants 0.3.
+_ldi_prefix() { echo "$srcdir/ldi-prefix"; }
+
+_build_ldi() {
+  local prefix
+  prefix=$(_ldi_prefix)
+  [ -f "$prefix/lib/pkgconfig/libdisplay-info.pc" ] && return 0
+  meson setup --prefix="$prefix" --libdir=lib --buildtype=release \
+    -Ddefault_library=shared "$srcdir/ldi-build" "$srcdir/libdisplay-info"
+  meson compile -C "$srcdir/ldi-build"
+  meson install -C "$srcdir/ldi-build" --quiet
+}
+
+# The binaries keep source paths for their panic messages: not the builder's
+# directories. Several crates add `-L native=/usr/lib`, where the linker would
+# find Arch's libdisplay-info.so.4 before the 0.3 build: put 0.3 first.
+_paths() {
+  export PKG_CONFIG_PATH="$(_ldi_prefix)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  export RUSTFLAGS="${RUSTFLAGS:-} -L native=$(_ldi_prefix)/lib --remap-path-prefix=$srcdir/cosmic-hdr=/usr/src/cosmic-hdr --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/usr/src/cargo"
+}
+
+build() {
+  _build_ldi
+  _paths
+  cd cosmic-hdr
+  # The compositor embeds its commit id (build.rs); a fresh tree always runs it.
+  cargo build --frozen --release --manifest-path cosmic-comp/Cargo.toml \
+    -p cosmic-comp -p cosmic-hdr
+  cargo build --frozen --release --manifest-path cosmic-settings/Cargo.toml \
+    -p cosmic-settings
+  # By itself: built together with cosmic-settings, both would get the
+  # union of their libcosmic features, and the settings app is tested as it is.
+  cargo build --frozen --release --manifest-path cosmic-settings/Cargo.toml \
+    -p cosmic-hdr-applet
+}
+
+check() {
+  _paths
+  cd cosmic-hdr
+  cargo test --frozen --manifest-path cosmic-comp/Cargo.toml \
+    -p cosmic-hdr -p cosmic-comp-color -p cosmic-comp-config
+}
+
+# The compositor must link the 0.3 ABI it was compiled against, and nothing
+# may point at the build directory.
+_check_linkage() {
+  local bin=$1 dyn
+  dyn=$(readelf -d "$bin")
+  case $dyn in
+    *'libdisplay-info.so.4'*) echo "$bin links libdisplay-info.so.4" >&2; return 1 ;;
+  esac
+  case $dyn in
+    *'RPATH'* | *'RUNPATH'*) echo "$bin has an RPATH/RUNPATH" >&2; return 1 ;;
+  esac
+  if [ "${2:-}" = ldi ]; then
+    case $dyn in
+      *'[libdisplay-info.so.3]'*) ;;
+      *) echo "$bin does not link libdisplay-info.so.3" >&2; return 1 ;;
+    esac
+  fi
+}
+
+package() {
+  cd cosmic-hdr
+  _check_linkage cosmic-comp/target/release/cosmic-comp ldi
+  _check_linkage cosmic-comp/target/release/cosmic-hdr
+  _check_linkage cosmic-settings/target/release/cosmic-settings
+  _check_linkage cosmic-settings/target/release/cosmic-hdr-applet
+  COMP=cosmic-comp/target/release/cosmic-comp \
+  CLI=cosmic-comp/target/release/cosmic-hdr \
+  SETTINGS=cosmic-settings/target/release/cosmic-settings \
+  APPLET=cosmic-settings/target/release/cosmic-hdr-applet \
+  DESTDIR="$pkgdir" \
+    sh packaging/install-files.sh
+  install -Dm0644 README.md "$pkgdir/usr/share/doc/cosmic-hdr/README.md"
+  # Mesmerize: "Match all applications to desktop theme" is on by default. libcosmic reads a packaged
+  # default from $XDG_DATA_DIRS/cosmic/<id>/v<N>/<key>, so every COSMIC reader sees it on a fresh install.
+  install -Dm0644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global \
+    "$pkgdir/usr/share/cosmic/com.system76.CosmicTk/v1/apply_theme_global"
+  # Upstream notices: COSMIC and COSMIC HDR (GPL-3.0-only), Smithay (MIT),
+  # libdisplay-info (MIT; headers compiled in).
+  install -Dm0644 cosmic-comp/LICENSE "$pkgdir/usr/share/licenses/$pkgname/cosmic-comp-LICENSE"
+  install -Dm0644 cosmic-settings/LICENSE.md "$pkgdir/usr/share/licenses/$pkgname/cosmic-settings-LICENSE.md"
+  install -Dm0644 smithay/LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/smithay-LICENSE"
+  install -Dm0644 "$srcdir/libdisplay-info/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/libdisplay-info-LICENSE"
+  {
+    echo "Mesmerize build of COSMIC HDR $pkgver"
+    echo "cosmic-hdr      $_top"
+    echo "cosmic-comp     $_comp"
+    echo "smithay         $_smithay"
+    echo "cosmic-settings $_settings"
+    echo "libdisplay-info $_ldi (build only; runtime libdisplay-info.so.3)"
+  } > "$pkgdir/usr/share/doc/cosmic-hdr/MESMERIZE-COMMITS"
+}

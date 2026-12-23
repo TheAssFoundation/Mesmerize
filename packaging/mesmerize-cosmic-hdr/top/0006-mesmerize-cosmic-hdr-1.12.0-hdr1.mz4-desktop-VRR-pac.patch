@@ -1,0 +1,49 @@
+From 7fd6cc17ba7b142fc60c0f9f87468cb5658c677b Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 16:32:10 -0500
+Subject: [PATCH 06/14] mesmerize-cosmic-hdr 1.12.0+hdr1.mz4: desktop VRR
+ pacing (comp eb2678bd6)
+
+---
+ packaging/arch-mesmerize/PKGBUILD        | 7 ++++---
+ packaging/arch-mesmerize/build-in-ram.sh | 2 +-
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 34350f441..d5a5c90ab 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz3
++pkgver=1.12.0+hdr1.mz4
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -51,8 +51,9 @@ install=mesmerize-cosmic-hdr.install
+ _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
+ # cosmic-hdr main 8a5313f8c (packaging, tools, docs)
+ _top=${COSMIC_HDR_TOP:-8a5313f8c9be75dc9e5911827ca28b734c1dad9a}
+-# mesmerize/comp = comp/hdr c2cba4adc + cursor theme fix f41065b12 + KMS VRR ordering fix 99a100869
+-_comp=${COSMIC_HDR_COMP:-99a100869ef65fc6c4875386d760e0e03e9e0981}
++# mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
++# + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6
++_comp=${COSMIC_HDR_COMP:-eb2678bd6545d6b38c3d18962bd31533d55cde3d}
+ # mesmerize/smithay = smithay/hdr 4180cb02c
+ _smithay=${COSMIC_HDR_SMITHAY:-4180cb02c8e6b96fc25a6b2d5a919152f4c3b297}
+ # mesmerize/settings = settings/hdr 7946b8b1c
+diff --git a/packaging/arch-mesmerize/build-in-ram.sh b/packaging/arch-mesmerize/build-in-ram.sh
+index 11719a720..33f0bf585 100755
+--- a/packaging/arch-mesmerize/build-in-ram.sh
++++ b/packaging/arch-mesmerize/build-in-ram.sh
+@@ -56,7 +56,7 @@ if [ "$status" -eq 0 ] && [ "${#pkgs[@]}" -eq 1 ] && [ -f "${pkgs[0]}" ]; then
+     echo; echo "readelf NEEDED, cosmic-comp:"; readelf -d "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | grep -E 'NEEDED|RPATH|RUNPATH'
+     echo; echo "installed /usr/lib/cosmic-hdr/cosmic-comp (current package) for comparison:"; readelf -d /usr/lib/cosmic-hdr/cosmic-comp | grep -E 'libdisplay'
+     echo; echo "cosmic-hdr --version:"; "$pdir/usr/bin/cosmic-hdr" --version
+-    echo; echo "commit embedded in compositor:"; grep -a -o '99a100869[0-9a-f]*' "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | sort -u
++    echo; echo "commit embedded in compositor:"; grep -a -o 'eb2678bd6[0-9a-f]*' "$pdir/usr/lib/cosmic-hdr/cosmic-comp" | sort -u
+     echo; echo "file list:"; pacman -Qlp "${pkgs[0]}" | awk '{print $2}' | grep -v '/$'
+     echo; echo "package info:"; pacman -Qip "${pkgs[0]}"
+     echo; echo "timing:"; cat "$work/logs/timing.txt"

@@ -1,0 +1,211 @@
+From abcab22e764f450699ee94d62e909a74ec9ec17b Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 21:44:40 -0500
+Subject: [PATCH 10/14] nested tests: private UI test of a cosmic-settings
+ build (nested-settings-test.sh, xresize), eipointer clicks and scrolls
+
+All under a private HOME/XDG/runtime/bus, outer kwin included (it no longer writes the
+real kwinoutputconfig.json). eipointer gains optional MZ_SCROLL and MZ_CLICK.
+---
+ packaging/arch-mesmerize/eipointer.c          | 28 +++++-
+ .../arch-mesmerize/nested-settings-test.sh    | 89 +++++++++++++++++++
+ packaging/arch-mesmerize/xresize.c            | 38 ++++++++
+ 3 files changed, 154 insertions(+), 1 deletion(-)
+ create mode 100644 packaging/arch-mesmerize/nested-settings-test.sh
+ create mode 100644 packaging/arch-mesmerize/xresize.c
+
+diff --git a/packaging/arch-mesmerize/eipointer.c b/packaging/arch-mesmerize/eipointer.c
+index c5636bd25..d309350b6 100644
+--- a/packaging/arch-mesmerize/eipointer.c
++++ b/packaging/arch-mesmerize/eipointer.c
+@@ -5,9 +5,12 @@
+  * socket (com.system76.CosmicComp.Ei.GetSenderSocket, pointer devices), and
+  * moves the virtual absolute pointer to X,Y (logical), then 8 px right/down,
+  * and keeps the device for HOLD_SECONDS. Never point it at the real session bus.
++ * Optional, for UI tests: MZ_SCROLL=DY scrolls by DY logical pixels there first,
++ * MZ_CLICK=1 then clicks the left button there.
+  * Build: gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
+  */
+ #include <libei.h>
++#include <linux/input-event-codes.h>
+ #include <systemd/sd-bus.h>
+ #include <poll.h>
+ #include <stdio.h>
+@@ -48,7 +51,8 @@ int main(int argc, char **argv) {
+         while ((ev = ei_get_event(ei))) {
+             switch (ei_event_get_type(ev)) {
+             case EI_EVENT_SEAT_ADDED:
+-                ei_seat_bind_capabilities(ei_event_get_seat(ev), EI_DEVICE_CAP_POINTER_ABSOLUTE, NULL);
++                ei_seat_bind_capabilities(ei_event_get_seat(ev), EI_DEVICE_CAP_POINTER_ABSOLUTE,
++                                          EI_DEVICE_CAP_BUTTON, EI_DEVICE_CAP_SCROLL, NULL);
+                 break;
+             case EI_EVENT_DEVICE_RESUMED: {
+                 struct ei_device *d = ei_event_get_device(ev);
+@@ -59,6 +63,28 @@ int main(int argc, char **argv) {
+                     ei_device_frame(abs, ei_now(ei));
+                     ei_device_pointer_motion_absolute(abs, x + 8, y + 8);
+                     ei_device_frame(abs, ei_now(ei));
++                    const char *scroll = getenv("MZ_SCROLL");
++                    if (scroll && ei_device_has_capability(abs, EI_DEVICE_CAP_SCROLL)) {
++                        double dy = atof(scroll);
++                        for (int i = 0; i < 20; i++) {
++                            ei_device_scroll_delta(abs, 0, dy / 20);
++                            ei_device_frame(abs, ei_now(ei));
++                        }
++                        ei_device_scroll_stop(abs, false, true);
++                        ei_device_frame(abs, ei_now(ei));
++                        printf("scrolled %.0f\n", dy);
++                    } else if (scroll) {
++                        fprintf(stderr, "device cannot scroll\n");
++                    }
++                    if (getenv("MZ_CLICK") && ei_device_has_capability(abs, EI_DEVICE_CAP_BUTTON)) {
++                        ei_device_button_button(abs, BTN_LEFT, true);
++                        ei_device_frame(abs, ei_now(ei));
++                        ei_device_button_button(abs, BTN_LEFT, false);
++                        ei_device_frame(abs, ei_now(ei));
++                        printf("clicked\n");
++                    } else if (getenv("MZ_CLICK")) {
++                        fprintf(stderr, "device has no buttons\n");
++                    }
+                     ei_device_stop_emulating(abs);
+                     printf("moved to %.0f,%.0f via EI device '%s'\n", x + 8, y + 8, ei_device_get_name(abs));
+                     fflush(stdout);
+diff --git a/packaging/arch-mesmerize/nested-settings-test.sh b/packaging/arch-mesmerize/nested-settings-test.sh
+new file mode 100644
+index 000000000..e9d25e439
+--- /dev/null
++++ b/packaging/arch-mesmerize/nested-settings-test.sh
+@@ -0,0 +1,89 @@
++#!/bin/bash
++# SPDX-License-Identifier: GPL-3.0-only
++# Private nested UI test of a cosmic-settings build:
++#   nested-settings-test.sh COMPOSITOR SETTINGS SHOT EIPOINTER STEPS OUTDIR
++# Everything runs with a private HOME, XDG dirs, runtime dir and session bus, inside a kwin_wayland
++# --virtual -> Xwayland -> cosmic-comp (X11 backend, autotile) stack; nothing of the real session is read
++# or written. SEED (optional, a bash snippet) runs on the private bus before SETTINGS starts, to put
++# GTK (dconf), KDE and COSMIC settings into a known state. STEPS is a file of lines:
++#   shot NAME          screenshot of the output to OUTDIR/NAME.ppm
++#   click X Y          left click at X,Y (logical)
++#   scroll X Y DY      scroll by DY at X,Y
++#   sleep SECONDS
++#   state NAME         record the toolkit settings to OUTDIR/NAME.state
++# Outputs: the screenshots, *.state, run.txt, logs. OUTDIR must not exist.
++set -euo pipefail
++COMP=$(readlink -f "$1"); SETTINGS=$(readlink -f "$2"); SHOT=$(readlink -f "$3"); EIPTR=$(readlink -f "$4")
++STEPS=$(readlink -f "$5"); OUT=$6
++W=${OUT_W:-1280}; H=${OUT_H:-3200}; XN=${XDISPLAY_NUM:-88}; PAGE=${PAGE:-appearance}
++[ ! -e "$OUT" ] || { echo "refusing: $OUT exists" >&2; exit 1; }
++[ ! -e "/tmp/.X11-unix/X$XN" ] || { echo "refusing: X display :$XN in use" >&2; exit 1; }
++mkdir -p "$OUT"; OUT=$(readlink -f "$OUT")
++S=$(mktemp -d /dev/shm/mz-settings.XXXXXX)
++trap 'rm -rf -- "$S"' EXIT
++mkdir -m700 "$S/run"; mkdir -p "$S/bin" "$S/home/.config" "$S/home/.local/share" "$S/home/.local/state" "$S/home/.cache"
++printf '#!/bin/sh\nexit 0\n' > "$S/bin/systemctl"; chmod +x "$S/bin/systemctl"
++C=$S/home/.config/cosmic
++mkdir -p "$C/com.system76.CosmicComp/v1"
++echo true > "$C/com.system76.CosmicComp/v1/autotile"
++{ echo "compositor: $COMP"; sha256sum "$COMP"; echo "settings: $SETTINGS"; sha256sum "$SETTINGS"
++  echo "steps: $STEPS"; echo "output ${W}x${H}"; date -u +%FT%TZ; } > "$OUT/run.txt"
++# Private everything, set before any bus starts (activated services inherit it).
++export HOME="$S/home" XDG_CONFIG_HOME="$S/home/.config" XDG_DATA_HOME="$S/home/.local/share" \
++  XDG_STATE_HOME="$S/home/.local/state" XDG_CACHE_HOME="$S/home/.cache" XDG_RUNTIME_DIR="$S/run" \
++  PATH="$S/bin:$PATH"
++unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XCURSOR_PATH SESSION_MANAGER
++export S OUT COMP SETTINGS SHOT EIPTR STEPS W H XN C PAGE SEED="${SEED:-}" XRESIZE="${XRESIZE:+$(readlink -f "${XRESIZE}")}"
++timeout "${NESTED_TIMEOUT:-240}" dbus-run-session -- bash -euo pipefail -c '
++kwin_wayland --virtual --socket mzk --width "$W" --height "$H" > "$OUT/kwin.log" 2>&1 & k=$!
++for i in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/mzk" ] && break; sleep 0.2; done
++WAYLAND_DISPLAY=mzk Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
++for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
++dbus-run-session -- bash -euo pipefail -c '"'"'
++[ -n "$SEED" ] && bash -euo pipefail -c "$SEED" >> "$OUT/seed.log" 2>&1
++env DISPLAY=":$XN" COSMIC_BACKEND=x11 XCURSOR_SIZE=24 RUST_LOG=warn "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
++sock=""
++for i in $(seq 100); do
++  sock=$(ss -xlHp 2>/dev/null | grep "pid=$c," | grep -o "wayland-[0-9]*" | head -1 || true)
++  [ -n "$sock" ] && break; sleep 0.2
++done
++[ -n "$sock" ] || { echo "NO SOCKET" >> "$OUT/run.txt"; kill $c; exit 1; }
++echo "compositor pid $c socket $sock" >> "$OUT/run.txt"
++sleep 2
++# The X11 backend opens at its default size; make the output the whole test height (XRESIZE: xresize.c).
++[ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
++sleep 1
++env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$PAGE" > "$OUT/settings.log" 2>&1 & st=$!
++sleep 8
++state() {
++  { echo "gtk-theme $(gsettings get org.gnome.desktop.interface gtk-theme)"
++    echo "gtk-icons $(gsettings get org.gnome.desktop.interface icon-theme)"
++    echo "gtk-cursor $(gsettings get org.gnome.desktop.interface cursor-theme)"
++    echo "kde-scheme $(kreadconfig6 --file kdeglobals --group General --key ColorScheme)"
++    echo "kde-icons $(kreadconfig6 --file kdeglobals --group Icons --key Theme)"
++    echo "kde-cursor $(kreadconfig6 --file kcminputrc --group Mouse --key cursorTheme)"
++    echo "xcursor $(sed -n "s/^Inherits=//p" "$HOME/.local/share/icons/default/index.theme" 2>/dev/null)"
++    for f in "$C"/net.mesmerize.Theme/v1/*; do [ -f "$f" ] && echo "mesmerize ${f##*/} $(cat "$f")"; done
++    for m in Dark Light; do for v in v1 v2; do
++      echo "cosmic-$m-$v-icons $(cat "$C/com.system76.CosmicTheme.$m/$v/icon_theme" 2>/dev/null)"; done; done
++    echo "cosmic-Dark-theme $(grep -h -o "name: *\"[^\"]*\"" "$C/com.system76.CosmicTheme.Dark/v2/name" 2>/dev/null; cat "$C/com.system76.CosmicTheme.Dark/v2/name" 2>/dev/null)"
++  } > "$OUT/$1.state" 2>&1 || true
++}
++while read -r cmd a b d; do
++  case $cmd in
++    ""|"#"*) ;;
++    shot) env WAYLAND_DISPLAY="$sock" timeout 10 "$SHOT" "$OUT/$a.ppm" >> "$OUT/run.txt" 2>&1 || echo "shot $a failed" >> "$OUT/run.txt" ;;
++    click) MZ_PRIVATE_BUS=1 MZ_CLICK=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "click failed" >> "$OUT/run.txt" ;;
++    scroll) MZ_PRIVATE_BUS=1 MZ_SCROLL="$d" "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "scroll failed" >> "$OUT/run.txt" ;;
++    sleep) sleep "$a" ;;
++    state) state "$a" ;;
++    *) echo "unknown step $cmd" >> "$OUT/run.txt" ;;
++  esac
++done < "$STEPS"
++alive=yes; kill -0 $st 2>/dev/null || alive=no; echo "settings alive at end: $alive" >> "$OUT/run.txt"
++kill -TERM $st $c 2>/dev/null || true; wait || true
++'"'"' || echo "inner exit $?" >> "$OUT/run.txt"
++kill -TERM $x $k 2>/dev/null || true; wait || true
++' > "$OUT/host-stderr.log" 2>&1 || echo "stack exit $?" >> "$OUT/run.txt"
++echo "settings panics: $(grep -a -c panicked "$OUT/settings.log" || true)" >> "$OUT/run.txt"
++cat "$OUT/run.txt"
+diff --git a/packaging/arch-mesmerize/xresize.c b/packaging/arch-mesmerize/xresize.c
+new file mode 100644
+index 000000000..3d2e20f3e
+--- /dev/null
++++ b/packaging/arch-mesmerize/xresize.c
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * xresize WIDTH HEIGHT
++ * Test helper for the nested stacks: resizes every mapped top-level window on $DISPLAY (there is no
++ * window manager there, only the nested cosmic-comp's X11 window) to WIDTH x HEIGHT at 0,0.
++ * Build: gcc -O2 -o xresize xresize.c $(pkg-config --cflags --libs xcb)
++ */
++#include <xcb/xcb.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++int main(int argc, char **argv) {
++    if (argc != 3) { fprintf(stderr, "usage: xresize WIDTH HEIGHT\n"); return 2; }
++    uint32_t values[4] = { 0, 0, (uint32_t)atoi(argv[1]), (uint32_t)atoi(argv[2]) };
++    xcb_connection_t *c = xcb_connect(NULL, NULL);
++    if (xcb_connection_has_error(c)) { fprintf(stderr, "cannot open $DISPLAY\n"); return 1; }
++    xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
++    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, screen->root), NULL);
++    if (!tree) { fprintf(stderr, "query_tree failed\n"); return 1; }
++    xcb_window_t *children = xcb_query_tree_children(tree);
++    int n = 0;
++    for (int i = 0; i < xcb_query_tree_children_length(tree); i++) {
++        xcb_get_window_attributes_reply_t *a =
++            xcb_get_window_attributes_reply(c, xcb_get_window_attributes(c, children[i]), NULL);
++        if (a && a->map_state == XCB_MAP_STATE_VIEWABLE) {
++            xcb_configure_window(c, children[i],
++                                 XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH |
++                                     XCB_CONFIG_WINDOW_HEIGHT,
++                                 values);
++            n++;
++        }
++        free(a);
++    }
++    free(tree);
++    xcb_flush(c);
++    xcb_disconnect(c);
++    printf("resized %d window(s) to %ux%u\n", n, values[2], values[3]);
++    return n ? 0 : 1;
++}

@@ -1,0 +1,67 @@
+From 019200a6541906b15eaa00e335d9dae30f81ac1e Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 01:22:25 -0500
+Subject: [PATCH 14/14] packaging: cosmic-tk-defaults and Mesmerize smithay pin
+ for mesmerize-cosmic-hdr
+
+---
+ packaging/arch-mesmerize/PKGBUILD                         | 6 +++++-
+ .../com.system76.CosmicTk/v1/apply_theme_global           | 1 +
+ packaging/arch-mesmerize/mesmerize-cosmic-hdr.install     | 8 ++++----
+ 3 files changed, 10 insertions(+), 5 deletions(-)
+ create mode 100644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 1639164d9..5d701479b 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -56,7 +56,7 @@ _top=${COSMIC_HDR_TOP:-abcab22e764f450699ee94d62e909a74ec9ec17b}
+ # + Automatic VRR policy f0d8a489a
+ _comp=${COSMIC_HDR_COMP:-f0d8a489ac0d18e3fd483808571dc713869c9405}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+-_smithay=${COSMIC_HDR_SMITHAY:-6b257996659a6eaa7b8137eab18f3e7f56900eab}
++_smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+ _settings=${COSMIC_HDR_SETTINGS:-4e4f595ec9d6adb9c08979f7169565c4399a024b}
+ _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
+@@ -152,6 +152,10 @@ package() {
+   DESTDIR="$pkgdir" \
+     sh packaging/install-files.sh
+   install -Dm0644 README.md "$pkgdir/usr/share/doc/cosmic-hdr/README.md"
++  # Mesmerize: "Match all applications to desktop theme" is on by default. libcosmic reads a packaged
++  # default from $XDG_DATA_DIRS/cosmic/<id>/v<N>/<key>, so every COSMIC reader sees it on a fresh install.
++  install -Dm0644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global \
++    "$pkgdir/usr/share/cosmic/com.system76.CosmicTk/v1/apply_theme_global"
+   # Upstream notices: COSMIC and COSMIC HDR (GPL-3.0-only), Smithay (MIT),
+   # libdisplay-info (MIT; headers compiled in).
+   install -Dm0644 cosmic-comp/LICENSE "$pkgdir/usr/share/licenses/$pkgname/cosmic-comp-LICENSE"
+diff --git a/packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global b/packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global
+new file mode 100644
+index 000000000..27ba77dda
+--- /dev/null
++++ b/packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global
+@@ -0,0 +1 @@
++true
+diff --git a/packaging/arch-mesmerize/mesmerize-cosmic-hdr.install b/packaging/arch-mesmerize/mesmerize-cosmic-hdr.install
+index 866777cb8..fd57614ef 100644
+--- a/packaging/arch-mesmerize/mesmerize-cosmic-hdr.install
++++ b/packaging/arch-mesmerize/mesmerize-cosmic-hdr.install
+@@ -7,14 +7,14 @@ _source_install() {
+ }
+ 
+ post_install() {
+-  echo 'Log out and pick "COSMIC (HDR)" at the login screen.'
++  echo 'Log out and pick "Mesmerize" (plain) or "MesmerizeHDR" at the login screen.'
+   echo 'HDR is switched on per display in Settings -> Displays, or with `cosmic-hdr on`.'
+-  /usr/bin/start-cosmic-hdr --check || true
++  /usr/bin/start-mesmerize --check || true
+   _source_install
+ }
+ 
+ post_upgrade() {
+-  echo 'The new build runs from the next login to "COSMIC (HDR)".'
+-  /usr/bin/start-cosmic-hdr --check || true
++  echo 'The new build runs from the next login to "MesmerizeHDR".'
++  /usr/bin/start-mesmerize --check || true
+   _source_install
+ }

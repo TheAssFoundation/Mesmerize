@@ -1,0 +1,44 @@
+From 9ab3ad88a37ae72e9fc87d186d4075012cd4ca41 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 20:20:33 -0500
+Subject: [PATCH 09/14] mesmerize-cosmic-hdr 1.12.0+hdr1.mz6: Automatic VRR
+ tested by the kernel, refused only with a reason (comp f0d8a489a, smithay
+ 6b2579966)
+
+---
+ packaging/arch-mesmerize/PKGBUILD | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 9dabc48e3..46d5f69b0 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz5
++pkgver=1.12.0+hdr1.mz6
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -49,13 +49,14 @@ options=('!lto' '!debug')
+ install=mesmerize-cosmic-hdr.install
+ 
+ _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
+-# cosmic-hdr main 8a5313f8c (packaging, tools, docs)
+-_top=${COSMIC_HDR_TOP:-8a5313f8c9be75dc9e5911827ca28b734c1dad9a}
++# cosmic-hdr mesmerize/main f88c2c0c2 (packaging, tools, docs; live VRR mode check)
++_top=${COSMIC_HDR_TOP:-f88c2c0c2c483fa19549b34493358ad237c7ecf9}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+-_comp=${COSMIC_HDR_COMP:-b984ba91305bebd0dfe53f24f5501980003357eb}
+-# mesmerize/smithay = smithay/hdr 4180cb02c
+-_smithay=${COSMIC_HDR_SMITHAY:-4180cb02c8e6b96fc25a6b2d5a919152f4c3b297}
++# + Automatic VRR policy f0d8a489a
++_comp=${COSMIC_HDR_COMP:-f0d8a489ac0d18e3fd483808571dc713869c9405}
++# mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
++_smithay=${COSMIC_HDR_SMITHAY:-6b257996659a6eaa7b8137eab18f3e7f56900eab}
+ # mesmerize/settings = settings/hdr 7946b8b1c
+ _settings=${COSMIC_HDR_SETTINGS:-7946b8b1c7049793f2476a5ac1b4bb35e8d841cf}
+ _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}

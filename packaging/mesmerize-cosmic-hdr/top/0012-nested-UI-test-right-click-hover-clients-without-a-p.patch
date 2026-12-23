@@ -1,0 +1,75 @@
+From d5b284e626d9269278ae076c852de71de08669b8 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 22:43:09 -0500
+Subject: [PATCH 12/14] nested UI test: right click, hover, clients without a
+ page argument (PAGE=-)
+
+---
+ packaging/arch-mesmerize/eipointer.c             | 7 ++++---
+ packaging/arch-mesmerize/nested-settings-test.sh | 9 ++++++++-
+ 2 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/eipointer.c b/packaging/arch-mesmerize/eipointer.c
+index d309350b6..5e1f81836 100644
+--- a/packaging/arch-mesmerize/eipointer.c
++++ b/packaging/arch-mesmerize/eipointer.c
+@@ -6,7 +6,7 @@
+  * moves the virtual absolute pointer to X,Y (logical), then 8 px right/down,
+  * and keeps the device for HOLD_SECONDS. Never point it at the real session bus.
+  * Optional, for UI tests: MZ_SCROLL=DY scrolls by DY logical pixels there first,
+- * MZ_CLICK=1 then clicks the left button there.
++ * MZ_CLICK=1 then clicks the left button there (MZ_CLICK=right: the right button).
+  * Build: gcc -O2 -o eipointer eipointer.c $(pkg-config --cflags --libs libei-1.0 libsystemd)
+  */
+ #include <libei.h>
+@@ -77,9 +77,10 @@ int main(int argc, char **argv) {
+                         fprintf(stderr, "device cannot scroll\n");
+                     }
+                     if (getenv("MZ_CLICK") && ei_device_has_capability(abs, EI_DEVICE_CAP_BUTTON)) {
+-                        ei_device_button_button(abs, BTN_LEFT, true);
++                        int button = strcmp(getenv("MZ_CLICK"), "right") == 0 ? BTN_RIGHT : BTN_LEFT;
++                        ei_device_button_button(abs, button, true);
+                         ei_device_frame(abs, ei_now(ei));
+-                        ei_device_button_button(abs, BTN_LEFT, false);
++                        ei_device_button_button(abs, button, false);
+                         ei_device_frame(abs, ei_now(ei));
+                         printf("clicked\n");
+                     } else if (getenv("MZ_CLICK")) {
+diff --git a/packaging/arch-mesmerize/nested-settings-test.sh b/packaging/arch-mesmerize/nested-settings-test.sh
+index e9d25e439..fd5e2e774 100644
+--- a/packaging/arch-mesmerize/nested-settings-test.sh
++++ b/packaging/arch-mesmerize/nested-settings-test.sh
+@@ -8,10 +8,14 @@
+ # GTK (dconf), KDE and COSMIC settings into a known state. STEPS is a file of lines:
+ #   shot NAME          screenshot of the output to OUTDIR/NAME.ppm
+ #   click X Y          left click at X,Y (logical)
++#   rclick X Y         right click at X,Y
++#   move X Y           move the pointer to X,Y (hover)
+ #   scroll X Y DY      scroll by DY at X,Y
+ #   sleep SECONDS
+ #   state NAME         record the toolkit settings to OUTDIR/NAME.state
+ # Outputs: the screenshots, *.state, run.txt, logs. OUTDIR must not exist.
++# SETTINGS may be any COSMIC client: it gets PAGE as its argument (PAGE=- for none, e.g. cosmic-files-applet).
++# SEED may replace the stub systemctl in $S/bin (first in PATH) or add other stubs there.
+ set -euo pipefail
+ COMP=$(readlink -f "$1"); SETTINGS=$(readlink -f "$2"); SHOT=$(readlink -f "$3"); EIPTR=$(readlink -f "$4")
+ STEPS=$(readlink -f "$5"); OUT=$6
+@@ -53,7 +57,8 @@ sleep 2
+ # The X11 backend opens at its default size; make the output the whole test height (XRESIZE: xresize.c).
+ [ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
+ sleep 1
+-env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$PAGE" > "$OUT/settings.log" 2>&1 & st=$!
++if [ "$PAGE" = - ]; then set --; else set -- "$PAGE"; fi
++env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
+ sleep 8
+ state() {
+   { echo "gtk-theme $(gsettings get org.gnome.desktop.interface gtk-theme)"
+@@ -74,6 +79,8 @@ while read -r cmd a b d; do
+     ""|"#"*) ;;
+     shot) env WAYLAND_DISPLAY="$sock" timeout 10 "$SHOT" "$OUT/$a.ppm" >> "$OUT/run.txt" 2>&1 || echo "shot $a failed" >> "$OUT/run.txt" ;;
+     click) MZ_PRIVATE_BUS=1 MZ_CLICK=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "click failed" >> "$OUT/run.txt" ;;
++    rclick) MZ_PRIVATE_BUS=1 MZ_CLICK=right "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "rclick failed" >> "$OUT/run.txt" ;;
++    move) MZ_PRIVATE_BUS=1 "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "move failed" >> "$OUT/run.txt" ;;
+     scroll) MZ_PRIVATE_BUS=1 MZ_SCROLL="$d" "$EIPTR" "$((a - 8))" "$((b - 8))" 0.3 >> "$OUT/run.txt" 2>&1 || echo "scroll failed" >> "$OUT/run.txt" ;;
+     sleep) sleep "$a" ;;
+     state) state "$a" ;;

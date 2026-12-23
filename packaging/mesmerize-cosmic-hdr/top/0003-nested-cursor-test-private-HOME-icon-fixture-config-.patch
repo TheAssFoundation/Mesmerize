@@ -1,0 +1,48 @@
+From 430001feb91ee39b4cc0305759fb8a027af4491f Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 07:36:19 -0500
+Subject: [PATCH 03/14] nested-cursor-test: private HOME icon fixture, config
+ v1+v2, EI pointer, client window, summary
+
+---
+ packaging/arch-mesmerize/nested-cursor-test.sh | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/nested-cursor-test.sh b/packaging/arch-mesmerize/nested-cursor-test.sh
+index 4845d6557..67ee5280d 100755
+--- a/packaging/arch-mesmerize/nested-cursor-test.sh
++++ b/packaging/arch-mesmerize/nested-cursor-test.sh
+@@ -23,15 +23,17 @@ FROM=${FROM_THEME:-Adwaita}; TO=${TO_THEME:-capitaine-cursors-light}; XN=${XDISP
+ mkdir -p "$OUT/frames"
+ S=$(mktemp -d /dev/shm/mz-nested.XXXXXX)
+ trap 'rm -rf -- "$S"' EXIT
+-mkdir -m700 "$S/run"; mkdir -p "$S/bin" "$S/config" "$S/state" "$S/cache" "$S/data"
+-# A private XDG_DATA_HOME, so the user's own ~/.local/share/icons/default is not
+-# used. USER_DEFAULT_INHERITS (default breeze_cursors, an SVG cursor theme)
+-# reproduces a user `default` theme that leads to SVG cursors; set it empty for
+-# no user default at all.
++mkdir -m700 "$S/run"; mkdir -p "$S/bin" "$S/config" "$S/state" "$S/cache" "$S/home"
++# A private HOME for the compositor (and no XDG_DATA_HOME, as in a normal
++# session), so the user's own ~/.local/share/icons/default is not used.
++# USER_DEFAULT_INHERITS (default breeze_cursors, an SVG cursor theme) puts a
++# user `default` theme there that leads to SVG cursors, as Mesmerize Desk's
++# default -> MineralKiteMesh -> breeze_cursors does; empty: no user default.
++# (xcursor 0.3.11 searches $XDG_DATA_HOME itself, without /icons, when it is set.)
+ UDI=${USER_DEFAULT_INHERITS-breeze_cursors}
+ if [ -n "$UDI" ]; then
+-  mkdir -p "$S/data/icons/default"
+-  printf '[Icon Theme]\nName=Default\nInherits=%s\n' "$UDI" > "$S/data/icons/default/index.theme"
++  mkdir -p "$S/home/.local/share/icons/default"
++  printf '[Icon Theme]\nName=Default\nInherits=%s\n' "$UDI" > "$S/home/.local/share/icons/default/index.theme"
+ fi
+ printf '#!/bin/sh\nexit 0\n' > "$S/bin/systemctl"; chmod +x "$S/bin/systemctl"
+ C=$S/config/cosmic
+@@ -55,7 +57,7 @@ WAYLAND_DISPLAY=mzk Xwayland ":$XN" -geometry 1600x900 -noreset > "$OUT/xwayland
+ for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
+ # the compositor and its test clients get a private bus of their own
+ dbus-run-session -- bash -euo pipefail -c '"'"'
+-env -u WAYLAND_DISPLAY -u XCURSOR_PATH DISPLAY=":$XN" PATH="$S/bin:$PATH" XDG_CONFIG_HOME="$S/config" XDG_DATA_HOME="$S/data" \
++env -u WAYLAND_DISPLAY -u XCURSOR_PATH -u XDG_DATA_HOME HOME="$S/home" DISPLAY=":$XN" PATH="$S/bin:$PATH" XDG_CONFIG_HOME="$S/config" \
+   XDG_STATE_HOME="$S/state" XDG_CACHE_HOME="$S/cache" COSMIC_BACKEND=x11 \
+   XCURSOR_THEME="$FROM" XCURSOR_SIZE=24 RUST_LOG="${RUST_LOG:-info}" \
+   "$COMP" > "$OUT/comp.log" 2>&1 & c=$!

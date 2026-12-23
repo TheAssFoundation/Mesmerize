@@ -1,0 +1,33 @@
+From 604c0a05d0db424134dc5acf482a7068d76bed44 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Tue, 22 Dec 2026 16:36:34 -0500
+Subject: [PATCH 2/2] gles: refuse out-of-bounds SHM buffers instead of
+ asserting
+
+A client controls offset, size and stride. An assert in import_shm_buffer
+panicked the whole compositor on one bad buffer. Return UnexpectedSize.
+---
+ src/backend/renderer/gles/mod.rs | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
+index c5c99ffd4..63918fb47 100644
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -924,8 +924,14 @@ impl ImportMemWl for GlesRenderer {
+ 
+             // number of bytes per pixel
+             let pixelsize = gl_bpp(read_format, type_).expect("We check the format before") / 8;
+-            // ensure consistency, the SHM handler of smithay should ensure this
+-            assert!((offset + (height - 1) * stride + width * pixelsize as i32) as usize <= len);
++            // A client controls offset, size and stride. A buffer that does not fit its pool is refused,
++            // not asserted: an assert here panicked the whole compositor on one bad client buffer.
++            if width <= 0 || height <= 0 {
++                return Err(GlesError::UnexpectedSize);
++            }
++            if (offset + (height - 1) * stride + width * pixelsize as i32) as usize > len {
++                return Err(GlesError::UnexpectedSize);
++            }
+ 
+             let mut upload_full = false;
+ 

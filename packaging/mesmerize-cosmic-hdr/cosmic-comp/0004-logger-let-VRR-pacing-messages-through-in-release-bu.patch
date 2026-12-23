@@ -1,0 +1,52 @@
+From eb2678bd6545d6b38c3d18962bd31533d55cde3d Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 16:55:34 -0500
+Subject: [PATCH 4/7] logger: let VRR pacing messages through in release builds
+
+Release builds log cosmic_comp at warn. The pacing limits per mode and the
+optional 10 s summary (MESMERIZE_VRR_GLIDE_LOG=1) use the target
+cosmic_comp::vrr, which is let through at info like cosmic_comp::hdr.
+---
+ src/backend/kms/surface/mod.rs     | 1 +
+ src/backend/kms/surface/timings.rs | 1 +
+ src/logger/mod.rs                  | 3 +++
+ 3 files changed, 5 insertions(+)
+
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index f11e4f9d6..f08edc3aa 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -955,6 +955,7 @@ impl SurfaceThreadState {
+         };
+         match &glide {
+             Some(glide) => info!(
++                target: "cosmic_comp::vrr",
+                 output = self.output.name(),
+                 ?min_hz,
+                 ?freesync_range,
+diff --git a/src/backend/kms/surface/timings.rs b/src/backend/kms/surface/timings.rs
+index 8eef50da9..be821e4e0 100644
+--- a/src/backend/kms/surface/timings.rs
++++ b/src/backend/kms/surface/timings.rs
+@@ -321,6 +321,7 @@ impl Timings {
+         if at.saturating_sub(since) >= Duration::from_secs(10) {
+             if GlideTuning::get().log {
+                 info!(
++                    target: "cosmic_comp::vrr",
+                     frames = stats.frames,
+                     shortest_ms = stats.shortest.unwrap_or_default().as_secs_f64() * 1e3,
+                     longest_ms = stats.longest.as_secs_f64() * 1e3,
+diff --git a/src/logger/mod.rs b/src/logger/mod.rs
+index 6347c2a99..ed8ad5f98 100644
+--- a/src/logger/mod.rs
++++ b/src/logger/mod.rs
+@@ -31,6 +31,9 @@ pub fn init_logger() -> Result<()> {
+         .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap())
+         // HDR state changes are rare and worth having in a release build's journal.
+         .add_directive(Directive::from_str("cosmic_comp::hdr=info").unwrap())
++        // VRR desktop pacing: its limits per mode, and the optional summary of
++        // the paced frames (MESMERIZE_VRR_GLIDE_LOG=1).
++        .add_directive(Directive::from_str("cosmic_comp::vrr=info").unwrap())
+         // So are modesets: which connectors, which mode, and whether new HDR
+         // metadata needed one.
+         .add_directive(Directive::from_str("smithay::backend::drm::surface::atomic=info").unwrap());

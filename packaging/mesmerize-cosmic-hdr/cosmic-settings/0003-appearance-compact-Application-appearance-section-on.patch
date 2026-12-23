@@ -1,0 +1,753 @@
+From 28518c889e7b5e07573476de003b3adc983d91cd Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 05:44:15 -0500
+Subject: [PATCH 3/3] appearance: compact Application appearance section (one
+ status row, master switch, compatibility details); lint cleanups in keyboard,
+ networking, sound and wallpaper pages
+
+---
+ cosmic-settings/src/app.rs                    |   2 +-
+ .../src/pages/desktop/appearance/custom.rs    |   4 +-
+ .../src/pages/desktop/appearance/look.rs      |  89 ++++++-
+ .../src/pages/desktop/appearance/mod.rs       | 240 +++++++++++++++---
+ .../src/pages/desktop/wallpaper/mod.rs        |   5 +-
+ .../src/pages/input/keyboard/mod.rs           |   6 +-
+ .../src/pages/networking/backend.rs           |  10 +-
+ .../src/pages/sound/device_profiles.rs        |   8 +-
+ i18n/en/cosmic_settings.ftl                   |  15 +-
+ pages/wallpapers/src/lib.rs                   |  11 +-
+ 10 files changed, 324 insertions(+), 66 deletions(-)
+
+diff --git a/cosmic-settings/src/app.rs b/cosmic-settings/src/app.rs
+index 1fa7dba8e..87136f793 100644
+--- a/cosmic-settings/src/app.rs
++++ b/cosmic-settings/src/app.rs
+@@ -971,7 +971,7 @@ impl cosmic::Application for SettingsApp {
+                     cd
+                 }
+             })
+-            .unwrap_or_else(|| cosmic::widget::context_drawer_disabled())
++            .unwrap_or_else(cosmic::widget::context_drawer_disabled)
+     }
+ 
+     fn dialog(&self) -> Option<Element<'_, Self::Message>> {
+diff --git a/cosmic-settings/src/pages/desktop/appearance/custom.rs b/cosmic-settings/src/pages/desktop/appearance/custom.rs
+index 492336494..4ecc59e8e 100644
+--- a/cosmic-settings/src/pages/desktop/appearance/custom.rs
++++ b/cosmic-settings/src/pages/desktop/appearance/custom.rs
+@@ -607,7 +607,9 @@ fn cursor_previews(theme: &str) -> Vec<icon::Handle> {
+ 
+ /// XCursor pixels are premultiplied little-endian ARGB, i.e. BGRA bytes in file order.
+ fn xcursor_to_rgba(bgra: &[u8]) -> Vec<u8> {
+-    bgra.chunks_exact(4)
++    bgra.as_chunks::<4>()
++        .0
++        .iter()
+         .flat_map(|p| {
+             let a = u16::from(p[3]);
+             let un = |c: u8| {
+diff --git a/cosmic-settings/src/pages/desktop/appearance/look.rs b/cosmic-settings/src/pages/desktop/appearance/look.rs
+index 61e72ffb6..725eec933 100644
+--- a/cosmic-settings/src/pages/desktop/appearance/look.rs
++++ b/cosmic-settings/src/pages/desktop/appearance/look.rs
+@@ -177,7 +177,7 @@ pub fn gtk_themes() -> Vec<String> {
+     names
+ }
+ 
+-fn kde_color_scheme_installed(name: &str) -> bool {
++pub fn kde_color_scheme_installed(name: &str) -> bool {
+     !name.is_empty()
+         && !name.contains('/')
+         && data_dirs().iter().any(|dir| {
+@@ -300,6 +300,54 @@ pub fn mismatches(toolkits: &[Toolkit]) -> Vec<&'static str> {
+         .collect()
+ }
+ 
++// ---- status ----------------------------------------------------------------------------------------
++
++/// What the application appearance row shows, derived from what is applied now (not from the switches).
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Health {
++    /// Automatic sync is off: each toolkit keeps its own choice.
++    Manual,
++    /// On, and GTK, KDE/Qt and the pointers all match the desktop.
++    Synced,
++    /// On, but these toolkits differ from the desktop.
++    Attention(Vec<&'static str>),
++}
++
++/// `master`: the automatic sync is on. `installed` tells whether a KDE colour scheme is installed.
++pub fn health(
++    master: bool,
++    look: &Look,
++    is_dark: bool,
++    installed: impl Fn(&str) -> bool,
++) -> Health {
++    if !master {
++        return Health::Manual;
++    }
++    let mut differ = mismatches(&look.toolkits);
++    // GTK: the applied style must be the one for this mode (a dark/light pair follows the mode).
++    if let Some(style) = look.gtk_styles.iter().find(|s| s.contains(&look.gtk_current))
++        && style.is_pair()
++        && style.for_mode(is_dark) != look.gtk_current
++        && !differ.contains(&"GTK")
++    {
++        differ.push("GTK");
++    }
++    // KDE/Qt: the applied colour scheme must be the twin for this mode, when KDE tools exist.
++    if look.kde_tools
++        && let Some(kde) = look.toolkits.iter().find(|t| t.name == "KDE/Qt")
++        && let Some(expected) = kde_scheme_for_mode(&kde.style, is_dark, installed)
++        && expected != kde.style
++        && !differ.contains(&"KDE/Qt")
++    {
++        differ.push("KDE/Qt");
++    }
++    if differ.is_empty() {
++        Health::Synced
++    } else {
++        Health::Attention(differ)
++    }
++}
++
+ // ---- changing them ---------------------------------------------------------------------------------
+ 
+ fn run(program: &str, args: &[&str]) -> Result<(), String> {
+@@ -341,7 +389,7 @@ pub fn kde_follow_now(is_dark: bool, cosmic_icons: &str) -> Result<(), String> {
+     {
+         run("plasma-apply-colorscheme", &[&scheme])?;
+     }
+-    if !cosmic_icons.is_empty() {
++    if !cosmic_icons.is_empty() && which("kwriteconfig6") {
+         run(
+             "kwriteconfig6",
+             &[
+@@ -538,6 +586,43 @@ mod tests {
+         assert_eq!(kept_icons(true, None, Some("Theirs")), None);
+     }
+ 
++    #[test]
++    fn health_comes_from_applied_state() {
++        let has = |n: &str| ["MineralGlassDark", "MineralGlassLight"].contains(&n);
++        let tk = |name: &'static str, icons: &str, cursor: &str, style: &str| Toolkit {
++            name,
++            icons: icons.into(),
++            cursor: cursor.into(),
++            style: style.into(),
++        };
++        let mut look = Look {
++            toolkits: vec![
++                tk("COSMIC", "Icons-Dark", "Kite", ""),
++                tk("GTK", "Icons-Dark", "Kite", "adw-gtk3-dark"),
++                tk("KDE/Qt", "Icons-Dark", "Kite", "MineralGlassDark"),
++                tk("X11 pointer", "", "Kite", ""),
++            ],
++            gtk_styles: group_gtk(&names(&["adw-gtk3", "adw-gtk3-dark"])),
++            gtk_current: "adw-gtk3-dark".into(),
++            kde_tools: true,
++        };
++        // Switch off: manual whatever the applied state is.
++        assert_eq!(health(false, &look, true, has), Health::Manual);
++        // On and applied state matches dark mode: synced.
++        assert_eq!(health(true, &look, true, has), Health::Synced);
++        // Light mode but the dark GTK style and KDE scheme are still applied: both need attention.
++        assert_eq!(
++            health(true, &look, false, has),
++            Health::Attention(vec!["GTK", "KDE/Qt"])
++        );
++        // The pointer differs from COSMIC: that toolkit is named too.
++        look.toolkits[1].cursor = "Other".into();
++        assert_eq!(
++            health(true, &look, true, has),
++            Health::Attention(vec!["GTK"])
++        );
++    }
++
+     #[test]
+     fn xcursor_default_file() {
+         let dir = std::env::temp_dir().join(format!("look-xcursor-{}", std::process::id()));
+diff --git a/cosmic-settings/src/pages/desktop/appearance/mod.rs b/cosmic-settings/src/pages/desktop/appearance/mod.rs
+index 5ec838458..b0385af44 100644
+--- a/cosmic-settings/src/pages/desktop/appearance/mod.rs
++++ b/cosmic-settings/src/pages/desktop/appearance/mod.rs
+@@ -18,7 +18,7 @@ pub mod wallpaper;
+ use cosmic::widget::ContextDrawer;
+ //TODO: use embedded cosmic-files for portability
+ use cosmic::config::CosmicTk;
+-use cosmic::cosmic_config::{Config, ConfigSet, CosmicConfigEntry};
++use cosmic::cosmic_config::{Config, ConfigGet, ConfigSet, CosmicConfigEntry};
+ use cosmic::cosmic_theme::palette::{FromColor, Hsv, Srgb};
+ use cosmic::cosmic_theme::{Density, Roundness, ThemeBuilder, ThemeMode};
+ #[cfg(feature = "xdg-portal")]
+@@ -88,6 +88,8 @@ pub struct Page {
+     gtk_labels: Vec<String>,
+     gtk_selected: Option<usize>,
+     look_error: Option<String>,
++    toolkit_open: bool,
++    details_open: bool,
+ }
+ 
+ impl Default for Page {
+@@ -99,6 +101,9 @@ impl Default for Page {
+ impl From<theme_manager::Manager> for Page {
+     fn from(theme_manager: theme_manager::Manager) -> Self {
+         let tk_config = CosmicTk::config().ok();
++        let apply_theme_global = tk_config
++            .as_ref()
++            .map_or_else(cosmic::config::apply_theme_global, match_all_default);
+         let theme_mode = theme_manager.mode();
+ 
+         let frosted = theme_manager.theme().frosted as u8;
+@@ -136,7 +141,7 @@ impl From<theme_manager::Manager> for Page {
+             import: None,
+             rename: None,
+             tk_config,
+-            apply_theme_global: cosmic::config::apply_theme_global(),
++            apply_theme_global,
+             day_time: true,
+             keep_icons: look::flag(look::KEEP_ICONS),
+             kde_follow: look::flag(look::KDE_FOLLOW),
+@@ -144,6 +149,8 @@ impl From<theme_manager::Manager> for Page {
+             gtk_labels: Vec::new(),
+             gtk_selected: None,
+             look_error: None,
++            toolkit_open: false,
++            details_open: false,
+         }
+     }
+ }
+@@ -187,7 +194,7 @@ pub enum Message {
+     DrawerFont(drawer::FontMessage),
+     DrawerIcon(drawer::IconMessage),
+     CursorTheme(usize),
+-    ApplyThemeGlobal(bool),
++    AppSync(bool),
+ 
+     FocusFontInput,
+     GapSize(u32),
+@@ -218,6 +225,8 @@ pub enum Message {
+     LookLoaded(look::Look),
+     LookChanged(Result<(), String>),
+     MatchToolkits,
++    ToggleToolkit,
++    ToggleDetails,
+     Surface(surface::Action<crate::app::Message>),
+ }
+ 
+@@ -259,6 +268,9 @@ impl Page {
+                         tasks.push(cosmic::task::future(async {
+                             Message::BundlesLoaded(theme_bundles::load())
+                         }));
++                        if self.app_sync_on() {
++                            tasks.push(self.sync_task().map(app::Message::from));
++                        }
+                         tasks.push(self.load_look(0).map(app::Message::from));
+                     }
+                     Err(error) => {
+@@ -472,6 +484,9 @@ impl Page {
+                 if let Err(err) = self.theme_manager.dark_mode(enabled) {
+                     tracing::error!(?err, "Error setting dark mode");
+                 }
++                if self.app_sync_on() {
++                    tasks.push(self.sync_task().map(app::Message::from));
++                }
+ 
+                 tasks.push(cosmic::task::future(async {
+                     Message::BundlesLoaded(theme_bundles::load())
+@@ -497,17 +512,25 @@ impl Page {
+                 ));
+             }
+ 
+-            Message::ApplyThemeGlobal(enabled) => {
++            // The one master switch: GNOME export (apply_theme_global) and KDE/Qt follow, together.
++            Message::AppSync(on) => {
+                 if let Some(config) = self.tk_config.as_ref() {
+-                    if let Err(error) = config.set("apply_theme_global", enabled) {
++                    if let Err(error) = config.set("apply_theme_global", on) {
+                         tracing::error!(?error, "failed to set GNOME theme export");
+                     }
+-                    self.apply_theme_global = enabled;
++                    self.apply_theme_global = on;
+                 } else {
+                     tracing::error!(
+                         "failed to apply theme to GNOME apps because the CosmicTk config is missing"
+                     );
+                 }
++                match look::set_flag(look::KDE_FOLLOW, on) {
++                    Ok(()) => self.kde_follow = on,
++                    Err(error) => self.look_error = Some(error),
++                }
++                if on {
++                    tasks.push(self.sync_task().map(app::Message::from));
++                }
+             }
+ 
+             Message::DrawerColor(u) => {
+@@ -766,6 +789,9 @@ impl Page {
+                 }
+             }
+ 
++            Message::ToggleToolkit => self.toolkit_open = !self.toolkit_open,
++            Message::ToggleDetails => self.details_open = !self.details_open,
++
+             Message::MatchToolkits => {
+                 let theme = self.theme_manager.theme();
+                 let icons = theme.icon_theme.clone();
+@@ -914,6 +940,39 @@ impl Page {
+         })
+     }
+ 
++    /// The master switch is on only when both of its flags are (what the row reports).
++    fn app_sync_on(&self) -> bool {
++        self.apply_theme_global && self.kde_follow
++    }
++
++    /// Put GTK (the selected style for this mode) and KDE/Qt (scheme and COSMIC icons) in line with the
++    /// desktop now. Idempotent, so it is safe after every theme or mode change.
++    fn sync_task(&self) -> Task<Message> {
++        let is_dark = self.theme_manager.mode().is_dark;
++        let theme = self.theme_manager.theme();
++        let icons = theme.icon_theme.clone();
++        let cursor = theme.cursor_theme.clone();
++        let gtk = self
++            .gtk_selected
++            .and_then(|i| self.look.gtk_styles.get(i))
++            .map(|s| s.for_mode(is_dark).to_owned());
++        // The sync runs external tools (gsettings, kwriteconfig6, plasma-apply-colorscheme): keep them
++        // off the UI executor, as load_look does for its reads.
++        cosmic::task::future(async move {
++            let result = tokio::task::spawn_blocking(move || {
++                match gtk {
++                    Some(name) => look::set_gtk_style(&name),
++                    None => Ok(()),
++                }
++                .and_then(|()| look::match_cosmic(&icons, cursor.as_deref()))
++                .and_then(|()| look::kde_follow_now(is_dark, &icons))
++            })
++            .await
++            .unwrap_or_else(|error| Err(error.to_string()));
++            Message::LookChanged(result)
++        })
++    }
++
+     fn reload_theme(&mut self) -> Task<app::Message> {
+         self.refresh_theme();
+ 
+@@ -921,6 +980,42 @@ impl Page {
+     }
+ }
+ 
++/// "Match all applications to desktop theme" (libcosmic's `CosmicTk.apply_theme_global`) is on by
++/// default. libcosmic's own default is off. When no value is stored (and no packaged system default
++/// supplies one), store `true` once and use it. A packaged default in
++/// `$XDG_DATA_DIRS/cosmic/com.system76.CosmicTk/v1/apply_theme_global` is read by libcosmic for every
++/// COSMIC reader, so this fallback only matters without it.
++fn match_all_default(config: &Config) -> bool {
++    match config.get::<bool>("apply_theme_global") {
++        Ok(value) => value,
++        Err(error) if not_stored(&error) => match config.set("apply_theme_global", true) {
++            Ok(()) => true,
++            Err(error) => {
++                tracing::error!(
++                    ?error,
++                    "failed to store the default for matching applications"
++                );
++                false
++            }
++        },
++        Err(error) => {
++            tracing::error!(?error, "failed to read the matching applications setting");
++            false
++        }
++    }
++}
++
++/// libcosmic reports a missing key as `NotFound`, or as `NoConfigDirectory` when there is no system
++/// default directory to look in; an unreadable file is `GetKey` with the io error.
++fn not_stored(error: &cosmic::cosmic_config::Error) -> bool {
++    use cosmic::cosmic_config::Error;
++    match error {
++        Error::NotFound | Error::NoConfigDirectory => true,
++        Error::GetKey(_, err) => err.kind() == std::io::ErrorKind::NotFound,
++        _ => false,
++    }
++}
++
+ fn frosted_mode_of(frosted: u8, glass: f32) -> Frosted {
+     if frosted == 6 && (glass - 0.5).abs() < 0.1 {
+         Frosted::Frosted
+@@ -1108,20 +1203,58 @@ pub fn window_management() -> Section<crate::pages::Message> {
+         })
+ }
+ 
++/// Application appearance: one collapsed row that reports what is applied now. Expanded, it holds the
++/// master sync switch, the GTK style and the KDE/Qt override; "Compatibility details" lists the exact
++/// theme names. A warning shows only when a toolkit differs from the desktop.
+ pub fn toolkit_theming() -> Section<crate::pages::Message> {
+     Section::default()
+         .title(fl!("toolkit-theming"))
+-        .view::<Page>(|_, page, section| {
+-            settings::section()
+-                .title(&section.title)
+-                .add(
+-                    settings::item::builder(fl!("enable-export"))
+-                        .description(fl!("enable-export", "desc"))
+-                        .toggler(page.apply_theme_global, |enabled| {
+-                            Message::ApplyThemeGlobal(enabled)
+-                        }),
+-                )
+-                .add(
++        .view::<Page>(|_, page, _section| {
++            let is_dark = page.theme_manager.mode().is_dark;
++            let health = look::health(
++                page.app_sync_on(),
++                &page.look,
++                is_dark,
++                look::kde_color_scheme_installed,
++            );
++            let caption = match (&page.look_error, &health) {
++                (Some(error), _) => error.clone(),
++                (None, look::Health::Manual) => fl!("toolkit-theming", "manual"),
++                (None, look::Health::Synced) => fl!("toolkit-theming", "synced"),
++                (None, look::Health::Attention(names)) => {
++                    fl!("toolkit-theming", "attention", names = names.join(", "))
++                }
++            };
++            // A check only when synced, a warning only when something needs attention; none when manual.
++            let icon = match (&page.look_error, &health) {
++                (Some(_), _) | (None, look::Health::Attention(_)) => Some("dialog-warning-symbolic"),
++                (None, look::Health::Synced) => Some("object-select-symbolic"),
++                (None, look::Health::Manual) => None,
++            };
++            let chevron = |open: bool| {
++                if open {
++                    "go-up-symbolic"
++                } else {
++                    "go-down-symbolic"
++                }
++            };
++            let mut header = settings::item::builder(fl!("toolkit-theming")).description(caption);
++            if let Some(name) = icon {
++                header = header.icon(widget::icon::from_name(name).size(16));
++            }
++            let mut rows = settings::section().add(
++                header.control(
++                        widget::button::icon(widget::icon::from_name(chevron(page.toolkit_open)))
++                            .on_press(Message::ToggleToolkit),
++                    ),
++            );
++            if page.toolkit_open {
++                rows = rows.add(
++                    settings::item::builder(fl!("app-sync"))
++                        .description(fl!("app-sync", "desc"))
++                        .toggler(page.app_sync_on(), Message::AppSync),
++                );
++                rows = rows.add(
+                     settings::item::builder(fl!("gtk-app-style"))
+                         .description(fl!("gtk-app-style", "desc"))
+                         .control(widget::dropdown::popup_dropdown(
+@@ -1136,8 +1269,8 @@ pub fn toolkit_theming() -> Section<crate::pages::Message> {
+                                 ))
+                             },
+                         )),
+-                )
+-                .add(
++                );
++                rows = rows.add(
+                     settings::item::builder(fl!("kde-follow"))
+                         .description(if page.look.kde_tools || page.kde_follow {
+                             fl!("kde-follow", "desc")
+@@ -1145,31 +1278,43 @@ pub fn toolkit_theming() -> Section<crate::pages::Message> {
+                             fl!("kde-follow", "missing")
+                         })
+                         .toggler(page.kde_follow, Message::KdeFollow),
+-                )
+-                .add(toolkit_report(page))
+-                .apply(Element::from)
++                );
++                if let look::Health::Attention(names) = &health {
++                    rows = rows.add(
++                        settings::item::builder(fl!("toolkit-themes", "match-button"))
++                            .description(fl!(
++                                "toolkit-themes",
++                                "differ",
++                                names = names.join(", ")
++                            ))
++                            .control(
++                                widget::button::standard(fl!("toolkit-themes", "match-button"))
++                                    .on_press(Message::MatchToolkits),
++                            ),
++                    );
++                }
++                rows = rows.add(
++                    settings::item::builder(fl!("details"))
++                        .description(fl!("details", "desc"))
++                        .control(
++                            widget::button::icon(widget::icon::from_name(chevron(
++                                page.details_open,
++                            )))
++                            .on_press(Message::ToggleDetails),
++                        ),
++                );
++                if page.details_open {
++                    rows = rows.add(toolkit_report(page));
++                }
++            }
++            rows.apply(Element::from)
+                 .map(crate::pages::Message::Appearance)
+         })
+ }
+ 
+-/// "Themes in each toolkit": one row per toolkit with what it uses now, and a button that puts
+-/// them in line with COSMIC when they differ.
++/// Compatibility details: the exact icon, pointer and style names each toolkit uses now.
+ fn toolkit_report(page: &Page) -> Element<'_, Message> {
+     let differ = look::mismatches(&page.look.toolkits);
+-    let status = if let Some(error) = &page.look_error {
+-        error.clone()
+-    } else if differ.is_empty() {
+-        fl!("toolkit-themes", "match")
+-    } else {
+-        fl!("toolkit-themes", "differ", names = differ.join(", "))
+-    };
+-    let header = settings::item::builder(fl!("toolkit-themes"))
+-        .description(status)
+-        .control(
+-            widget::button::standard(fl!("toolkit-themes", "match-button"))
+-                .on_press_maybe((!differ.is_empty()).then_some(Message::MatchToolkits)),
+-        );
+-
+     let unset = fl!("toolkit-themes", "unset");
+     let value = |v: &str| {
+         if v.is_empty() {
+@@ -1178,7 +1323,7 @@ fn toolkit_report(page: &Page) -> Element<'_, Message> {
+             v.to_owned()
+         }
+     };
+-    let mut column = widget::column::with_capacity(1 + page.look.toolkits.len()).push(header);
++    let mut column = widget::column::with_capacity(page.look.toolkits.len());
+     for toolkit in &page.look.toolkits {
+         let mut parts = Vec::with_capacity(3);
+         if toolkit.name != "X11 pointer" {
+@@ -1215,3 +1360,20 @@ impl page::AutoBind<crate::pages::Message> for Page {
+         page
+     }
+ }
++
++#[cfg(test)]
++mod default_tests {
++    use super::not_stored;
++    use cosmic::cosmic_config::Error;
++
++    #[test]
++    fn only_a_missing_value_is_stored_as_the_default() {
++        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
++        assert!(not_stored(&Error::NotFound));
++        assert!(not_stored(&Error::NoConfigDirectory));
++        assert!(not_stored(&Error::GetKey("apply_theme_global".into(), missing)));
++        // A value that exists but cannot be read is not overwritten.
++        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
++        assert!(!not_stored(&Error::GetKey("apply_theme_global".into(), denied)));
++    }
++}
+diff --git a/cosmic-settings/src/pages/desktop/wallpaper/mod.rs b/cosmic-settings/src/pages/desktop/wallpaper/mod.rs
+index 9f959e701..8983b29b4 100644
+--- a/cosmic-settings/src/pages/desktop/wallpaper/mod.rs
++++ b/cosmic-settings/src/pages/desktop/wallpaper/mod.rs
+@@ -32,6 +32,9 @@ use slotmap::{DefaultKey, Key, SecondaryMap, SlotMap};
+ 
+ use crate::subscription::WallpaperEvent;
+ 
++/// A config update waiting for its images: the output index and, per output, the wallpaper source and size.
++type PendingConfigUpdate = (usize, HashMap<String, (String, (u32, u32))>);
++
+ const ZOOM: usize = 0;
+ const FIT: usize = 1;
+ 
+@@ -185,7 +188,7 @@ pub struct Page {
+     selection: Context,
+ 
+     /// When set, applys a config update after images are loaded.
+-    update_config: Option<(usize, HashMap<String, (String, (u32, u32))>)>,
++    update_config: Option<PendingConfigUpdate>,
+ 
+     /// Whether the next update should write the selected wallpaper to config.
+     config_dirty: bool,
+diff --git a/cosmic-settings/src/pages/input/keyboard/mod.rs b/cosmic-settings/src/pages/input/keyboard/mod.rs
+index ba0ea9a78..d7b289f07 100644
+--- a/cosmic-settings/src/pages/input/keyboard/mod.rs
++++ b/cosmic-settings/src/pages/input/keyboard/mod.rs
+@@ -178,7 +178,7 @@ impl Default for Page {
+ }
+ 
+ enum Context {
+-    ShowInputSourcesContext,
++    InputSources,
+     SpecialCharacter(SpecialKey),
+     NumlockState,
+ }
+@@ -352,7 +352,7 @@ impl page::Page<crate::pages::Message> for Page {
+         };
+ 
+         match context {
+-            Context::ShowInputSourcesContext => {
++            Context::InputSources => {
+                 let search = widget::search_input("", &self.input_source_search)
+                     .on_input(Message::InputSourceSearch)
+                     .on_clear(Message::InputSourceSearch(String::new()))
+@@ -562,7 +562,7 @@ impl Page {
+             }
+ 
+             Message::ShowInputSourcesContext => {
+-                self.context = Some(Context::ShowInputSourcesContext);
++                self.context = Some(Context::InputSources);
+                 return cosmic::task::message(crate::app::Message::OpenContextDrawer(self.entity));
+             }
+ 
+diff --git a/cosmic-settings/src/pages/networking/backend.rs b/cosmic-settings/src/pages/networking/backend.rs
+index d72827ada..38fed9df1 100644
+--- a/cosmic-settings/src/pages/networking/backend.rs
++++ b/cosmic-settings/src/pages/networking/backend.rs
+@@ -62,7 +62,7 @@ pub mod hw_address {
+     }
+ 
+     impl HwAddress {
+-        pub fn from_str(arg: &str) -> Option<Self> {
++        pub fn parse(arg: &str) -> Option<Self> {
+             let segments: Vec<&str> = arg.split(':').collect();
+             if segments.len() != 6 && segments.len() != 8 {
+                 return None;
+@@ -735,7 +735,7 @@ async fn set_vpn_username(
+     nm: &NetworkManager,
+     uuid: &str,
+     username: &str,
+-) -> Result<(), nmrs::ConnectionError> {
++) -> Result<(), Box<nmrs::ConnectionError>> {
+     let settings = nm.get_saved_connection_raw(uuid).await?;
+ 
+     // The whole dict is rewritten, so the keys already in it have to be carried over.
+@@ -768,7 +768,9 @@ async fn set_vpn_username(
+         HashMap::from([("data".to_string(), data)]),
+     )]));
+ 
+-    nm.update_saved_connection(uuid, patch).await
++    nm.update_saved_connection(uuid, patch)
++        .await
++        .map_err(Box::new)
+ }
+ 
+ async fn request_response(nm: &NetworkManager, req: Request, success: bool) -> Event {
+@@ -1081,7 +1083,7 @@ fn access_point_from_nmrs(ap: nmrs::AccessPoint) -> available_wifi::AccessPoint
+         state: devices::DeviceState::from(ap.device_state),
+         working: false,
+         path: ap.path,
+-        hw_address: hw_address::HwAddress::from_str(&ap.bssid).unwrap_or_default(),
++        hw_address: hw_address::HwAddress::parse(&ap.bssid).unwrap_or_default(),
+         secured: !ap.security.is_open(),
+         wps_push: ap.security.wps,
+         network_type,
+diff --git a/cosmic-settings/src/pages/sound/device_profiles.rs b/cosmic-settings/src/pages/sound/device_profiles.rs
+index a5fe6b254..d00f5ed02 100644
+--- a/cosmic-settings/src/pages/sound/device_profiles.rs
++++ b/cosmic-settings/src/pages/sound/device_profiles.rs
+@@ -8,7 +8,6 @@ use cosmic_settings_audio_client::{self as audio_client, CosmicAudioProxy};
+ use cosmic_settings_page::{self as page, Section, section};
+ use futures::executor::block_on;
+ use slotmap::SlotMap;
+-use std::cell::RefCell;
+ use std::rc::Rc;
+ use std::sync::Arc;
+ 
+@@ -38,7 +37,7 @@ impl From<Message> for crate::Message {
+ pub struct Page {
+     entity: page::Entity,
+     model: model::Model,
+-    client: Option<Rc<RefCell<audio_client::Client>>>,
++    client: Option<Rc<futures::lock::Mutex<audio_client::Client>>>,
+ }
+ 
+ impl page::AutoBind<crate::pages::Message> for Page {}
+@@ -89,7 +88,7 @@ impl Page {
+ 
+             Message::Model(cosmic_settings_sound::Message::Client(client)) => {
+                 if let Some(client) = Arc::into_inner(client) {
+-                    self.client = Some(Rc::new(RefCell::new(client)));
++                    self.client = Some(Rc::new(futures::lock::Mutex::new(client)));
+                     self.model = model::Model {
+                         text: model::Text {
+                             hd_audio: fl!("sound-hd-audio"),
+@@ -105,7 +104,8 @@ impl Page {
+             Message::SetProfile(id, index) => {
+                 if let Some(client) = self.client.clone() {
+                     block_on(async move {
+-                        _ = client.borrow_mut().conn.set_profile(id, index, true).await;
++                        let mut client = client.lock().await;
++                        _ = client.conn.set_profile(id, index, true).await;
+                     });
+                 }
+             }
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 68f941db9..43d8dbe79 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -423,17 +423,13 @@ control-tint = Control component tint
+ frosted = Frosted glass effect on system interface
+     .desc = Applies background blur to panel, dock, applets, launcher, and application library
+ 
+-enable-export = Apply current theme to GNOME apps
+-    .desc = Not all toolkits support auto-switching. Non-COSMIC apps may need to be restarted after a theme change.
+-
+-gtk-app-style = GTK app style
++gtk-app-style = Application style
+     .desc = Theme of GTK 3 apps. A dark and light pair switches with the mode
+     .pair = { $name } (dark and light)
+ kde-follow = KDE and Qt apps follow the theme
+     .desc = Their color scheme switches with dark and light, and they use the COSMIC icon theme
+     .missing = Needs kwriteconfig6 and plasma-apply-colorscheme (plasma-workspace)
+ toolkit-themes = Themes in each toolkit
+-    .match = All toolkits match COSMIC
+     .differ = Different from COSMIC: { $names }
+     .match-button = Match COSMIC
+     .icons = Icons { $name }
+@@ -484,7 +480,14 @@ window-management-appearance = Window management
+ font-and-icons = Font and icons
+ icons-theme = Icons theme
+ cursor-theme = Cursor theme
+-toolkit-theming = Toolkit theming
++toolkit-theming = Application appearance
++    .synced = Synced with the desktop theme
++    .manual = Manual: each app keeps its own choices
++    .attention = Needs attention: { $names }
++app-sync = Match apps to the desktop theme
++    .desc = GTK and KDE/Qt follow light and dark, and use COSMIC's icons and cursor. Some apps need a restart.
++details = Compatibility details
++    .desc = The exact theme names each toolkit uses now
+ interface-font = System font
+ monospace-font = Monospace font
+ shadow-and-corners = Window shadow and corners
+diff --git a/pages/wallpapers/src/lib.rs b/pages/wallpapers/src/lib.rs
+index b68c42dc1..ba2894297 100644
+--- a/pages/wallpapers/src/lib.rs
++++ b/pages/wallpapers/src/lib.rs
+@@ -184,14 +184,15 @@ pub async fn load_each_from_path(
+     Box::pin(future)
+ }
+ 
+-#[must_use]
+-pub fn load_image_with_thumbnail(
+-    path: PathBuf,
+-) -> Option<(
++/// A wallpaper path with its full-size and thumbnail images.
++pub type LoadedImage = (
+     PathBuf,
+     ImageBuffer<Rgba<u8>, Vec<u8>>,
+     ImageBuffer<Rgba<u8>, Vec<u8>>,
+-)> {
++);
++
++#[must_use]
++pub fn load_image_with_thumbnail(path: PathBuf) -> Option<LoadedImage> {
+     let cache_dir = cache_dir();
+     let image_operation = load_thumbnail(&mut Vec::new(), cache_dir.as_deref(), &path);
+ 

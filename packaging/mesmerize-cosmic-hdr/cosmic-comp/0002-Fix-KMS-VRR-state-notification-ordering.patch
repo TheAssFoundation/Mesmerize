@@ -1,0 +1,26 @@
+From 99a100869ef65fc6c4875386d760e0e03e9e0981 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Mon, 21 Dec 2026 08:07:13 -0500
+Subject: [PATCH 2/7] Fix KMS VRR state notification ordering
+
+---
+ src/state.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/state.rs b/src/state.rs
+index a840ef0e7..9487ab351 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -586,7 +586,11 @@ impl LockedBackend<'_> {
+             .filter(|x| *x != output.current_location());
+             output.change_current_state(mode, transform, scale.map(Scale::Fractional), location);
+ 
+-            output.set_adaptive_sync(final_config.0.vrr);
++            // KMS must compare against the previous applied VRR
++            // state before notifying its rendering thread.
++            if !matches!(self, LockedBackend::Kms(_)) {
++                output.set_adaptive_sync(final_config.0.vrr);
++            }
+         }
+ 
+         match self {
