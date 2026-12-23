@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz12-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz13-1
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -8,7 +8,7 @@ are kept here as patch series, one folder per cosmic-hdr branch, so that upstrea
 | Folder | Applies on cosmic-hdr branch (commit) | What |
 |---|---|---|
 | `smithay/` | `smithay/hdr` (4180cb02) | an out-of-bounds SHM buffer is refused instead of asserting (the assert took the whole compositor down); a VRR toggle is tested with the kernel instead of assuming HDMI needs a modeset |
-| `cosmic-comp/` | `comp/hdr` (c2cba4ad) | cursor theme fix; KMS VRR state notification ordering; VRR pacing of the desktop and of static fullscreen windows; Automatic VRR refused only with a reason; Mesmerize glass: lens on blurred surfaces (values from the store `net.mesmerize.Glass`), glass behind desktop widgets (eww), live switch for the HDR cursor plane (`cursor_plane`) |
+| `cosmic-comp/` | `comp/hdr` (c2cba4ad) | cursor theme fix; KMS VRR state notification ordering; VRR pacing of the desktop and of static fullscreen windows; Automatic VRR refused only with a reason; Mesmerize glass: lens on blurred surfaces (values from the store `net.mesmerize.Glass`), glass behind desktop widgets (eww), the pointer is drawn into the frame by default, because the HDR cursor plane cut it off at the bottom (`cursor_plane = true` in the store puts it back on the plane) |
 | `cosmic-settings/` | `settings/hdr` (7946b8b1) | one fractional scale control (50–300 %); Appearance: GTK, KDE and Qt apps beside COSMIC, compact section; Process protection page; scale as a dropdown (50–200 % in 10 % steps) |
 | `top/` | `main` (8a5313f8) | Arch packaging (`packaging/arch-mesmerize`), nested UI test tools, live VRR check |
 

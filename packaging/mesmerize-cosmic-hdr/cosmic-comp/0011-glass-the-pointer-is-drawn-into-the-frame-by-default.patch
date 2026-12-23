@@ -1,0 +1,60 @@
+From 9b2004802221047c5b763d0bbf0f03e0aca71876 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 15:04:41 -0500
+Subject: [PATCH] glass: the pointer is drawn into the frame by default; the
+ HDR cursor plane (cursor_plane = true) cut it off at the bottom
+
+---
+ src/backend/render/glass.rs | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 639d2cd34..682b9cb81 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -35,8 +35,9 @@ pub struct Glass {
+     pub aberration: f32,
+     /// Opacity of the glass layer: 0 shows the backdrop untouched.
+     pub reveal: f32,
+-    /// `false`: the pointer is drawn into the frame instead of going on the display's cursor plane
+-    /// (store key `cursor_plane`; a live switch, for telling the two paths apart).
++    /// `false` (the default): the pointer is drawn into the frame. `true` (store key `cursor_plane`,
++    /// a live switch): it goes on the display's cursor plane, which cut the pointer off at the bottom
++    /// on the reference machine (RX 9070 XT, 4K HDR, 150 %; seen by the owner 2026-12-23).
+     pub cursor_plane: bool,
+     pub widget_radius: u8,
+ }
+@@ -52,7 +53,7 @@ impl Default for Glass {
+             tilt_y: 0.0,
+             aberration: ABERRATION,
+             reveal: 1.0,
+-            cursor_plane: true,
++            cursor_plane: false,
+             widget_radius: WIDGET_RADIUS,
+         }
+     }
+@@ -106,7 +107,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
+         aberration: number("aberration", 0.0, 1.0, d.aberration),
+         reveal: number("reveal", 0.0, 1.0, d.reveal),
+-        cursor_plane: read("cursor_plane").is_none_or(|text| text.trim() != "false"),
++        cursor_plane: read("cursor_plane").is_some_and(|text| text.trim() == "true"),
+         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
+     }
+ }
+@@ -266,9 +267,9 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_cursor_plane_is_used_unless_switched_off() {
+-        assert!(from(&[]).cursor_plane);
+-        assert!(from(&[("cursor_plane", "true")]).cursor_plane);
++    fn the_cursor_plane_is_used_only_when_switched_on() {
++        assert!(!from(&[]).cursor_plane);
++        assert!(from(&[("cursor_plane", "true\n")]).cursor_plane);
+         assert!(!from(&[("cursor_plane", "false\n")]).cursor_plane);
+     }
+ 
+-- 
+2.98.0
+
