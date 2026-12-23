@@ -651,6 +651,38 @@ fn panel_and_notifications_are_restarted_together_with_new_sockets() {
 }
 
 #[test]
+fn dead_notification_socket_restarts_the_pair_once_and_is_no_failure() {
+	let s = Session::start("link");
+	let panel = s.pid("cosmic-panel");
+	let notifications = s.pid("cosmic-notifications");
+	let failures_before = s.history().len();
+	// Three complaints in a row, as three notifications would produce.
+	for _ in 0..3 {
+		signal(notifications, "USR1");
+	}
+	let took = s.wait("both back with a new socket", 8_000, |s| {
+		s.pid("cosmic-panel") != panel
+			&& s.pid("cosmic-notifications") != notifications
+			&& s.is_ready("cosmic-panel")
+			&& s.is_ready("cosmic-notifications")
+	});
+	println!("MEASURED link: pair back in {} ms", took.as_millis());
+	assert!(s.starts("cosmic-panel").last().unwrap().contains(":open"));
+	assert!(
+		s.starts("cosmic-notifications")
+			.last()
+			.unwrap()
+			.contains(":open")
+	);
+	// One restart of each, not three; and nobody failed.
+	assert_eq!(s.starts("cosmic-notifications").len(), 2);
+	assert_eq!(s.starts("cosmic-panel").len(), 2);
+	assert_eq!(s.history().len(), failures_before);
+	assert_eq!(s.service("cosmic-notifications")["failures"], 0);
+	assert_eq!(s.service("cosmic-panel")["failures"], 0);
+}
+
+#[test]
 fn concurrent_failures_recover_independently() {
 	let s = Session::start("concurrent");
 	let victims = ["cosmic-osd", "cosmic-bg", "cosmic-launcher", "cosmic-idle"];

@@ -25,6 +25,10 @@ pub struct Peer {
 	pub id: String,
 	/// Environment variable that tells the service its end of the socket.
 	pub fd_env: String,
+	/// What the service prints on stderr when its end of the socket has no
+	/// one at the other end any more. The supervisor then restarts the pair
+	/// with a new socket. `None`: the service does not say.
+	pub link_lost_line: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,7 +70,25 @@ fn with_peer(mut def: ServiceDef, peer: &str, fd_env: &str) -> ServiceDef {
 	def.peer = Some(Peer {
 		id: peer.to_string(),
 		fd_env: fd_env.to_string(),
+		link_lost_line: None,
 	});
+	def
+}
+
+/// cosmic-panel hands its end of the notifications socket to the applet it
+/// starts. When the panel restarts its applets (any change to an applet
+/// list does that) the new applet has no socket, and every notification
+/// from then on only produces this line in cosmic-notifications
+/// (subscriptions/notifications.rs). Seen on a real session.
+fn notifications() -> ServiceDef {
+	let mut def = with_peer(
+		named("cosmic-notifications", "org.freedesktop.Notifications"),
+		"cosmic-panel",
+		DAEMON_NOTIFICATIONS_FD,
+	);
+	if let Some(peer) = &mut def.peer {
+		peer.link_lost_line = Some("Failed to notify applet".to_string());
+	}
 	def
 }
 
@@ -104,11 +126,7 @@ pub fn session_services() -> Vec<ServiceDef> {
 			"cosmic-settings-daemon",
 			"com.system76.CosmicSettingsDaemon",
 		),
-		with_peer(
-			named("cosmic-notifications", "org.freedesktop.Notifications"),
-			"cosmic-panel",
-			DAEMON_NOTIFICATIONS_FD,
-		),
+		notifications(),
 		with_peer(
 			unnamed("cosmic-panel"),
 			"cosmic-notifications",

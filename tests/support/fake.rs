@@ -86,6 +86,21 @@ async fn main() {
 		}
 	}
 
+	// SIGUSR1: say what the real cosmic-notifications says when the applet at the
+	// other end of its socket is gone.
+	if name == "cosmic-notifications"
+		&& let Ok(mut usr1) =
+			tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())
+	{
+		tokio::spawn(async move {
+			while usr1.recv().await.is_some() {
+				eprintln!(
+					"Failed to notify applet of notification I/O error: Broken pipe (stand-in)"
+				);
+			}
+		});
+	}
+
 	// Which socket end did the supervisor hand over, and is it a live fd?
 	let fd = ["PANEL_NOTIFICATIONS_FD", "DAEMON_NOTIFICATIONS_FD"]
 		.iter()

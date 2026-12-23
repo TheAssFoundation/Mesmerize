@@ -60,6 +60,11 @@ enum Msg {
 		generation: u64,
 		ok: bool,
 	},
+	/// The service said that the socket to its peer is dead.
+	LinkLost {
+		id: String,
+		generation: u64,
+	},
 	Package {
 		id: String,
 		binary: Binary,
@@ -131,6 +136,8 @@ struct Proc {
 	ctl: mpsc::UnboundedSender<Ctl>,
 	watch: Option<JoinHandle<()>>,
 	stderr: Arc<Mutex<VecDeque<String>>>,
+	/// A restart for a dead peer socket has been asked for (once per process).
+	relinking: bool,
 	binary: Option<Binary>,
 }
 
@@ -356,6 +363,24 @@ impl Supervisor {
 					Vec::new()
 				}
 			}
+			Msg::LinkLost { id, generation } => {
+				// Once per process: the restart gives both sides a new socket,
+				// and lines still in flight from the old process are ignored.
+				if self.procs.get_mut(&id).is_some_and(|p| {
+					p.generation == generation && !std::mem::replace(&mut p.relinking, true)
+				}) {
+					warn!(
+						"{id}: its socket to {} is dead; restarting both with a new one",
+						self.defs
+							.get(&id)
+							.and_then(|d| d.peer.as_ref())
+							.map_or("its peer", |p| p.id.as_str())
+					);
+					self.engine.peer_restart(&id, now)
+				} else {
+					Vec::new()
+				}
+			}
 			Msg::Package {
 				id,
 				binary,
@@ -570,11 +595,20 @@ impl Supervisor {
 		}
 		if let Some(stderr) = child.stderr.take() {
 			let tail = stderr_tail.clone();
+			let link_lost = def.peer.as_ref().and_then(|p| p.link_lost_line.clone());
+			let tx = self.tx.clone();
+			let link_id = id.to_string();
 			tokio::spawn(
 				async move {
 					let mut lines = BufReader::new(stderr).lines();
 					while let Ok(Some(line)) = lines.next_line().await {
 						warn!("{}", line);
+						if link_lost.as_deref().is_some_and(|mark| line.contains(mark)) {
+							_ = tx.send(Msg::LinkLost {
+								id: link_id.clone(),
+								generation,
+							});
+						}
 						let mut tail = tail.lock().unwrap();
 						if tail.len() >= super::ledger::STDERR_LINES {
 							tail.pop_front();
@@ -615,6 +649,7 @@ impl Supervisor {
 				watch: None,
 				stderr: stderr_tail,
 				binary,
+				relinking: false,
 			},
 		);
 		actions.extend(self.engine.spawned(id, now));
