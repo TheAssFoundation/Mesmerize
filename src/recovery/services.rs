@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! The services cosmic-session supervises, with the readiness and health
+//! criteria each one declares.
+//!
+//! The bus names were read from a running COSMIC 1.12.0 session (each name
+//! owned by the component's own process, each answering Peer.Ping). Names
+//! that other software may hold instead (FileManager1, ScreenSaver) are not
+//! used as criteria. Components without a name of their own can only declare
+//! "has stayed up": their health stays unverified, and is shown as such.
+
+use super::engine::{HealthProbe, Readiness, Spec};
+
+pub const PANEL_NOTIFICATIONS_FD: &str = "PANEL_NOTIFICATIONS_FD";
+pub const DAEMON_NOTIFICATIONS_FD: &str = "DAEMON_NOTIFICATIONS_FD";
+pub const SCREEN_READER: &str = "screen-reader";
+
+const ORCA: Option<&'static str> = option_env!("ORCA");
+/// "Has stayed up this long" for components with nothing better to show.
+const ALIVE_MS: u64 = 3_000;
+
+/// A service and the socket-pair partner it must be restarted together with.
+#[derive(Clone, Debug)]
+pub struct Peer {
+	pub id: String,
+	/// Environment variable that tells the service its end of the socket.
+	pub fd_env: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServiceDef {
+	pub spec: Spec,
+	pub executable: String,
+	pub args: Vec<String>,
+	pub peer: Option<Peer>,
+}
+
+fn named(id: &str, bus_name: &str) -> ServiceDef {
+	ServiceDef {
+		spec: Spec {
+			id: id.to_string(),
+			readiness: Readiness::DbusName(bus_name.to_string()),
+			probe: HealthProbe::DbusPing(bus_name.to_string()),
+			requires: Vec::new(),
+			// Not restarted on a failing probe until that has been
+			// qualified on a real session: reported as degraded instead.
+			restart_on_hang: false,
+			config_exit_codes: vec![78],
+			autostart: true,
+		},
+		executable: id.to_string(),
+		args: Vec::new(),
+		peer: None,
+	}
+}
+
+fn unnamed(id: &str) -> ServiceDef {
+	let mut def = named(id, "");
+	def.spec.readiness = Readiness::AliveFor(ALIVE_MS);
+	def.spec.probe = HealthProbe::None;
+	def
+}
+
+fn with_peer(mut def: ServiceDef, peer: &str, fd_env: &str) -> ServiceDef {
+	def.peer = Some(Peer {
+		id: peer.to_string(),
+		fd_env: fd_env.to_string(),
+	});
+	def
+}
+
+/// In start order (the order upstream cosmic-session uses).
+pub fn session_services() -> Vec<ServiceDef> {
+	let mut screen_reader = unnamed(SCREEN_READER);
+	screen_reader.executable = ORCA.unwrap_or("/usr/bin/orca").to_string();
+	// Runs only while the accessibility setting asks for it.
+	screen_reader.spec.autostart = false;
+
+	vec![
+		named(
+			"cosmic-settings-daemon",
+			"com.system76.CosmicSettingsDaemon",
+		),
+		with_peer(
+			named("cosmic-notifications", "org.freedesktop.Notifications"),
+			"cosmic-panel",
+			DAEMON_NOTIFICATIONS_FD,
+		),
+		with_peer(
+			unnamed("cosmic-panel"),
+			"cosmic-notifications",
+			PANEL_NOTIFICATIONS_FD,
+		),
+		named("cosmic-app-library", "com.system76.CosmicAppLibrary"),
+		named("cosmic-launcher", "com.system76.CosmicLauncher"),
+		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
+		named("cosmic-osd", "com.system76.CosmicOsd"),
+		named("cosmic-osk", "com.system76.CosmicOSK"),
+		unnamed("cosmic-bg"),
+		unnamed("cosmic-greeter"),
+		unnamed("cosmic-files-applet"),
+		unnamed("cosmic-idle"),
+		screen_reader,
+	]
+}

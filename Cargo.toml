@@ -19,7 +19,7 @@ shell-words = { version = "1.1.1", optional = true }
 dirs = { version = "7", optional = true }
 launch-pad = { git = "https://github.com/pop-os/launch-pad" }
 log-panics = { version = "2", features = ["with-backtrace"] }
-rustix = "1.1"
+rustix = { version = "1.1", features = ["process"] }
 scopeguard = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -50,3 +50,16 @@ systemd = ["dep:zbus_systemd", "dep:tracing-journald"]
 logind = ["dep:cosmic-login1-zbus"]
 default = ["logind", "systemd"]
 autostart = ["dep:shell-words", "dep:dirs", "dep:freedesktop-desktop-entry"]
+# Builds the stand-in compositor and components the recovery tests inject
+# faults into. Never part of an installed build.
+fault-injection = []
+
+[[bin]]
+name = "cosmic-session"
+path = "src/main.rs"
+
+[[bin]]
+name = "recovery-fake"
+path = "tests/support/fake.rs"
+required-features = ["fault-injection"]
+test = false

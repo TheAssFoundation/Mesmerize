@@ -56,6 +56,7 @@ async fn receive_ipc(
 	Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_compositor(
 	process_manager: &ProcessManager,
 	exec: String,
@@ -64,6 +65,7 @@ pub fn run_compositor(
 	_token: CancellationToken,
 	env_tx: oneshot::Sender<HashMap<String, String>>,
 	session_dbus_tx: mpsc::Sender<SessionRequest>,
+	recovery: crate::recovery::runtime::Handle,
 ) -> Result<JoinHandle<Result<()>>> {
 	let process_manager = process_manager.clone();
 	// Create a pair of unix sockets for the ipc channel to the compositor
@@ -88,6 +90,9 @@ pub fn run_compositor(
 					.with_env(env.into_iter().chain(comp_env))
 					.with_on_exit(move |pman, _, err_code, _will_restart| {
 						let session_dbus_tx = session_dbus_tx.clone();
+						// Services that die with the compositor are waiting
+						// for a dependency, not failing.
+						recovery.compositor_lost();
 						async move {
 							pman.stop();
 							if err_code == Some(0) {

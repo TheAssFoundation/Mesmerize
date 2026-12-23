@@ -23,3 +23,45 @@ impl SessionService {
 		_ = self.session_tx.send(SessionRequest::Restart).await;
 	}
 }
+
+pub const RECOVERY_NAME: &str = "net.mesmerize.Recovery1";
+pub const RECOVERY_PATH: &str = "/net/mesmerize/Recovery1";
+
+/// The recovery ledger and the user's lifecycle requests, for Settings and
+/// for tools.
+pub struct RecoveryService {
+	pub recovery: crate::recovery::runtime::Handle,
+}
+
+#[interface(name = "net.mesmerize.Recovery1")]
+impl RecoveryService {
+	/// The whole ledger as JSON (same content as the ledger file).
+	async fn ledger(&self) -> String {
+		self.recovery.ledger_json().await
+	}
+
+	/// Try a service in backoff or quarantine again now.
+	async fn retry(&self, service: &str) -> bool {
+		self.recovery.knows(service) && {
+			self.recovery.retry(service);
+			true
+		}
+	}
+
+	/// Stop a service until it is started again or the session ends. This is
+	/// a user request: it overrides recovery.
+	async fn stop(&self, service: &str) -> bool {
+		self.recovery.knows(service) && {
+			self.recovery.user_stop(service);
+			true
+		}
+	}
+
+	/// Start a service that was stopped.
+	async fn start(&self, service: &str) -> bool {
+		self.recovery.knows(service) && {
+			self.recovery.user_start(service);
+			true
+		}
+	}
+}

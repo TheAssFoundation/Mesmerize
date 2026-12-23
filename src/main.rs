@@ -4,7 +4,7 @@ extern crate tracing;
 
 mod a11y;
 mod comp;
-mod notifications;
+mod recovery;
 mod service;
 #[cfg(feature = "systemd")]
 mod systemd;
@@ -12,22 +12,16 @@ mod systemd;
 use color_eyre::Result;
 use color_eyre::eyre::WrapErr;
 use launch_pad::ProcessManager;
-use launch_pad::process::Process;
 use service::SessionRequest;
-use std::borrow::Cow;
 use std::env;
-use std::os::fd::AsRawFd;
-use std::sync::Arc;
 #[cfg(any(feature = "autostart", feature = "systemd"))]
 use std::{path::Path, sync::OnceLock};
 #[cfg(feature = "systemd")]
-use systemd::{get_systemd_env, spawn_scope};
+use systemd::get_systemd_env;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{Receiver, Sender};
-use tokio::sync::{Mutex, oneshot};
-use tokio::time::Duration;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
 use tracing::metadata::LevelFilter;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, fmt};
@@ -38,9 +32,6 @@ use {
 	std::process::{Command, Stdio},
 };
 
-use crate::notifications::{
-	DAEMON_NOTIFICATIONS_FD, PANEL_NOTIFICATIONS_FD, notifications_process,
-};
 #[cfg(feature = "autostart")]
 const AUTOSTART_DIR: &str = "autostart";
 #[cfg(feature = "autostart")]
@@ -89,7 +80,7 @@ async fn main() -> Result<()> {
 
 	let (session_tx, mut session_rx) = tokio::sync::mpsc::channel(10);
 	let session_tx_clone = session_tx.clone();
-	let _conn = zbus::connection::Builder::session()
+	let conn = zbus::connection::Builder::session()
 		.name("com.system76.CosmicSession")
 		.serve_at(
 			"/com/system76/CosmicSession",
@@ -98,8 +89,40 @@ async fn main() -> Result<()> {
 		.build()
 		.await?;
 
+	#[cfg(feature = "systemd")]
+	let use_scopes = *is_systemd_used();
+	#[cfg(not(feature = "systemd"))]
+	let use_scopes = false;
+	let recovery = recovery::runtime::spawn(
+		recovery::runtime::load_policy(),
+		recovery::services::session_services(),
+		Some(conn.clone()),
+		use_scopes,
+	);
+	conn.object_server()
+		.at(
+			service::RECOVERY_PATH,
+			service::RecoveryService {
+				recovery: recovery.clone(),
+			},
+		)
+		.await?;
+	if let Err(err) = conn.request_name(service::RECOVERY_NAME).await {
+		warn!(
+			"could not take the bus name {}: {err}",
+			service::RECOVERY_NAME
+		);
+	}
+
+	// The compositor is recovered by restarting the session. That, too, is
+	// bounded: the first restart is immediate, repeated ones back off (capped),
+	// and a session that lasted a minute clears the count. There is no
+	// quarantine here: without a compositor there is no desktop to report to.
+	let backoff = recovery::runtime::load_policy();
+	let mut quick_restarts: u32 = 0;
 	loop {
-		match start(session_tx_clone.clone(), &mut session_rx).await {
+		let began = std::time::Instant::now();
+		match start(session_tx_clone.clone(), &mut session_rx, &recovery).await {
 			Ok(Status::Exited) => {
 				info!("Exited cleanly");
 				break;
@@ -111,6 +134,18 @@ async fn main() -> Result<()> {
 				error!("Restarting after error: {:?}", error);
 			}
 		};
+		if began.elapsed() >= std::time::Duration::from_millis(backoff.healthy_reset_ms) {
+			quick_restarts = 0;
+		}
+		if quick_restarts > 0 {
+			let delay = backoff.backoff(quick_restarts + 1);
+			warn!(
+				"session restart {} in a row: waiting {delay} ms before starting the compositor again",
+				quick_restarts + 1
+			);
+			tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+		}
+		quick_restarts = quick_restarts.saturating_add(1);
 		// Drain the session channel.
 		while session_rx.try_recv().is_ok() {}
 	}
@@ -126,6 +161,7 @@ pub enum Status {
 async fn start(
 	session_tx: Sender<SessionRequest>,
 	session_rx: &mut Receiver<SessionRequest>,
+	recovery: &recovery::runtime::Handle,
 ) -> Result<Status> {
 	info!("Starting cosmic-session");
 
@@ -135,13 +171,11 @@ async fn start(
 		args.collect::<Vec<_>>(),
 	);
 
+	// launch-pad now runs the compositor only. It must not restart it: a
+	// compositor exit restarts the whole session below, and a second
+	// compositor started by launch-pad would race with that one.
 	let process_manager = ProcessManager::new().await;
-	_ = process_manager.set_max_restarts(usize::MAX).await;
-	_ = process_manager
-		.set_restart_mode(launch_pad::RestartMode::ExponentialBackoff(
-			Duration::from_millis(10),
-		))
-		.await;
+	_ = process_manager.set_max_restarts(0).await;
 	let token = CancellationToken::new();
 	let (env_tx, env_rx) = oneshot::channel();
 
@@ -161,6 +195,7 @@ async fn start(
 		token.child_token(),
 		env_tx,
 		session_tx,
+		recovery.clone(),
 	)
 	.wrap_err("failed to start compositor")?;
 
@@ -221,38 +256,9 @@ async fn start(
 		}
 	};
 
-	let stdout_span = info_span!(parent: None, "cosmic-settings-daemon");
-	let stderr_span = stdout_span.clone();
-	let (settings_exit_tx, settings_exit_rx) = oneshot::channel();
-	let settings_exit_tx = Arc::new(std::sync::Mutex::new(Some(settings_exit_tx)));
-	let settings_daemon = process_manager
-		.start(
-			Process::new()
-				.with_executable("cosmic-settings-daemon")
-				.with_env(env_vars.iter().cloned())
-				.with_on_stdout(move |_, _, line| {
-					let stdout_span = stdout_span.clone();
-					async move {
-						info!("{}", line);
-					}
-					.instrument(stdout_span)
-				})
-				.with_on_stderr(move |_, _, line| {
-					let stderr_span = stderr_span.clone();
-					async move {
-						warn!("{}", line);
-					}
-					.instrument(stderr_span)
-				})
-				.with_on_exit(move |_, _, _, will_restart| {
-					if !will_restart && let Some(tx) = settings_exit_tx.lock().unwrap().take() {
-						_ = tx.send(());
-					}
-					async {}
-				}),
-		)
-		.await
-		.expect("failed to start settings daemon");
+	// Everything else in the session is started, watched and recovered by
+	// the recovery supervisor (see src/recovery).
+	recovery.start_session(env_vars.clone());
 
 	// notifying the user service manager that we've reached the
 	// graphical-session.target, which should only happen after:
@@ -268,92 +274,7 @@ async fn start(
 	}
 
 	// start a11y if configured
-	tokio::spawn(a11y::start_a11y(env_vars.clone(), process_manager.clone()));
-
-	let (panel_notifications_fd, daemon_notifications_fd) =
-		notifications::create_socket().expect("Failed to create notification socket");
-
-	let mut daemon_env_vars = env_vars.clone();
-	daemon_env_vars.push((
-		DAEMON_NOTIFICATIONS_FD.to_string(),
-		daemon_notifications_fd.as_raw_fd().to_string(),
-	));
-	let mut panel_env_vars = env_vars.clone();
-	panel_env_vars.push((
-		PANEL_NOTIFICATIONS_FD.to_string(),
-		panel_notifications_fd.as_raw_fd().to_string(),
-	));
-
-	let panel_key = Arc::new(Mutex::new(None));
-	let notif_key = Arc::new(Mutex::new(None));
-
-	let notifications_span = info_span!(parent: None, "cosmic-notifications");
-	let panel_span = info_span!(parent: None, "cosmic-panel");
-
-	let mut guard = notif_key.lock().await;
-	*guard = Some(
-		process_manager
-			.start(notifications_process(
-				notifications_span.clone(),
-				"cosmic-notifications",
-				notif_key.clone(),
-				daemon_env_vars.clone(),
-				daemon_notifications_fd,
-				panel_span.clone(),
-				"cosmic-panel",
-				panel_key.clone(),
-				panel_env_vars.clone(),
-			))
-			.await
-			.expect("failed to start notifications daemon"),
-	);
-	drop(guard);
-
-	let mut guard = panel_key.lock().await;
-	*guard = Some(
-		process_manager
-			.start(notifications_process(
-				panel_span,
-				"cosmic-panel",
-				panel_key.clone(),
-				panel_env_vars,
-				panel_notifications_fd,
-				notifications_span,
-				"cosmic-notifications",
-				notif_key,
-				daemon_env_vars,
-			))
-			.await
-			.expect("failed to start panel"),
-	);
-	drop(guard);
-
-	let span = info_span!(parent: None, "cosmic-app-library");
-	start_component("cosmic-app-library", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-launcher");
-	start_component("cosmic-launcher", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-workspaces");
-	start_component("cosmic-workspaces", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-osd");
-	start_component("cosmic-osd", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-osk");
-	start_component("cosmic-osk", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-bg");
-	start_component("cosmic-bg", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-greeter");
-	start_component("cosmic-greeter", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-files-applet");
-	start_component("cosmic-files-applet", span, &process_manager, &env_vars).await;
-
-	let span = info_span!(parent: None, "cosmic-idle");
-	start_component("cosmic-idle", span, &process_manager, &env_vars).await;
+	tokio::spawn(a11y::start_a11y(recovery.clone()));
 
 	#[cfg(feature = "autostart")]
 	if !*is_systemd_used() {
@@ -493,76 +414,14 @@ async fn start(
 
 	compositor_handle.abort();
 	token.cancel();
-	if let Err(err) = process_manager.stop_process(settings_daemon).await {
-		tracing::error!(?err, "Failed to gracefully stop settings daemon.");
-	} else {
-		match tokio::time::timeout(Duration::from_secs(1), settings_exit_rx).await {
-			Ok(Ok(_)) => {}
-			_ => {
-				tracing::error!("Settings daemon process did not respond to the request to stop.");
-			}
-		};
-	};
+	// Logout, shutdown or session restart: stop every managed service. This
+	// overrides any recovery that is pending.
+	recovery.end_session().await;
 
-	tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+	// Upstream slept two seconds here to let the children die. The line
+	// above has already waited for each of them (bounded by the stop
+	// timeout), so the session can end or restart at once.
 	Ok(status)
-}
-
-async fn start_component(
-	cmd: impl Into<Cow<'static, str>>,
-	span: tracing::Span,
-	process_manager: &ProcessManager,
-	env_vars: &[(String, String)],
-) {
-	let stdout_span = span.clone();
-	let stderr_span = span.clone();
-	let stderr_span_clone = stderr_span.clone();
-	let cmd = cmd.into();
-	let cmd_clone = cmd.clone();
-
-	if let Err(err) = process_manager
-		.start(
-			Process::new()
-				.with_executable(cmd.clone())
-				.with_env(env_vars.iter().cloned())
-				.with_on_stdout(move |_, _, line| {
-					let stdout_span = stdout_span.clone();
-					async move {
-						info!("{}", line);
-					}
-					.instrument(stdout_span)
-				})
-				.with_on_stderr(move |_, _, line| {
-					let stderr_span = stderr_span.clone();
-					async move {
-						warn!("{}", line);
-					}
-					.instrument(stderr_span)
-				})
-				.with_on_start(move |pman, pkey, _will_restart| async move {
-					#[cfg(feature = "systemd")]
-					if *is_systemd_used()
-						&& let Ok((innr_cmd, Some(pid))) = pman.get_exe_and_pid(pkey).await
-						&& let Err(err) = spawn_scope(innr_cmd.clone(), vec![pid]).await
-					{
-						warn!(
-							"Failed to spawn scope for {}. Creating transient unit failed with {}",
-							innr_cmd, err
-						);
-					};
-				})
-				.with_on_exit(move |mut _pman, _key, err_code, _will_restart| {
-					if let Some(err) = err_code {
-						error!("{cmd_clone} exited with error {}", err.to_string());
-					}
-					async {}
-				}),
-		)
-		.await
-	{
-		let _enter = stderr_span_clone.enter();
-		error!("failed to start {}: {}", cmd, err);
-	}
 }
 
 /// Determine if systemd is used as the init system. This should work on all
