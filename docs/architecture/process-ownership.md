@@ -105,7 +105,8 @@ launch-pad cannot restart a clean exit and does not report signals.
 | Declared services with readiness and health criteria | `src/recovery/services.rs` |
 | Spawning, stopping, probes, notifications | `src/recovery/runtime.rs` |
 | Ledger (atomic, bounded) | `src/recovery/ledger.rs` |
-| Bus interface `net.mesmerize.Recovery1` (`Ledger`, `Retry`, `Stop`, `Start`) | `src/service.rs` |
+| Bus interface `net.mesmerize.Recovery1` (`Ledger`, `Status`, `Retry`, `Stop`, `Start`, `SetProtection`) | `src/service.rs` |
+| Settings page (System & accounts, Process protection): the switch and a short status | cosmic-settings `src/pages/system/protection.rs` (patch 0004 in `packaging/mesmerize-cosmic-hdr/cosmic-settings/`) |
 | Deterministic fault injection on the engine | `src/recovery/tests.rs` |
 | Fault injection on the real binary, isolated | `tests/recovery_session.rs`, `tests/support/` |
 
@@ -164,8 +165,8 @@ launch-pad cannot restart a clean exit and does not report signals.
 
 ### Test status
 
-Isolated, on stand-ins (`cargo test --no-default-features --features fault-injection`; 28 engine tests,
-15 scenarios on the real binary with a private bus, a stand-in compositor and stand-in components):
+Isolated, on stand-ins (`cargo test --no-default-features --features fault-injection`; 29 engine tests,
+17 scenarios on the real binary with a private bus, a stand-in compositor and stand-in components):
 single crash, clean unexpected exit, outside SIGTERM, hang, crash loop into quarantine, automatic and
 explicit retry, package update ending quarantine, missing executable, panel/notifications restart with new
 sockets, concurrent failures, user stop against recovery (including the same-moment race), session end
@@ -196,6 +197,21 @@ scope per component. One wrong "cosmic-osd is not responding" notice: cosmic-osd
 health is probed on `com.system76.CosmicOnScreenDisplay` (its application connection). Lesson for the
 table in `services.rs`: a name being owned says nothing about Ping being answered on it; check each one on
 a real session (`scripts/boot-check.sh`).
+
+Since mz5 (2026-12-23):
+
+- The panel and the notification service share a socket pair. When the panel restarts its applets by
+  itself (any change of the applet list does that), the notification service keeps a dead socket and logs
+  `Failed to notify applet` for every notification. The supervisor reads that line from the service's
+  output and restarts the pair once with a new socket. It is a relink, not a failure: no failure is
+  counted and nothing is reported.
+- Process protection can be switched off by the user (`SetProtection`, kept in the ledger as `protection`,
+  default on). Off: a failure is still classified, recorded and reported once ("Process protection is
+  switched off"), and the part stays down until the user starts it or switches protection on again, which
+  starts everything that was left down.
+- `Status` (mz6) gives Settings the switch and four counts without it having to read the ledger.
+
+Verified on stand-ins only so far; neither has been seen on the live session.
 
 Not tested, or not built:
 

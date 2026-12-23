@@ -1,0 +1,116 @@
+From 0896aac3c24c4682c6e272543342791e90330a88 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 09:32:20 -0500
+Subject: [PATCH] packaging: mz9 (settings 592d3f98d: Process protection page),
+ one login entry (no cosmic-hdr.desktop); nested-settings-test:
+ NESTED_HOST=winit for machines without KWin
+
+---
+ packaging/arch-mesmerize/PKGBUILD             | 11 +++++++---
+ .../arch-mesmerize/nested-settings-test.sh    | 21 ++++++++++++++++---
+ 2 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 5d701479b..36e38571a 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz7
++pkgver=1.12.0+hdr1.mz9
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -50,7 +50,7 @@ install=mesmerize-cosmic-hdr.install
+ 
+ _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
+ # cosmic-hdr mesmerize/main abcab22e7 (packaging, tools, docs; live VRR mode check, nested Settings test)
+-_top=${COSMIC_HDR_TOP:-abcab22e764f450699ee94d62e909a74ec9ec17b}
++_top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+@@ -58,7 +58,8 @@ _comp=${COSMIC_HDR_COMP:-f0d8a489ac0d18e3fd483808571dc713869c9405}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ _smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+-_settings=${COSMIC_HDR_SETTINGS:-4e4f595ec9d6adb9c08979f7169565c4399a024b}
++# + one fractional scale control a7efac907 + compact Application appearance section
++_settings=${COSMIC_HDR_SETTINGS:-592d3f98d1a602927979b2e003883db99b6bd381}
+ _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
+ # libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
+ _ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329
+@@ -152,6 +153,10 @@ package() {
+   DESTDIR="$pkgdir" \
+     sh packaging/install-files.sh
+   install -Dm0644 README.md "$pkgdir/usr/share/doc/cosmic-hdr/README.md"
++  # Mesmerize has one login entry ("Mesmerize", from mesmerize-cosmic-session >= 1.12.0.mz4), which starts
++  # this compositor through start-cosmic-hdr when the package is installed. No entry of its own.
++  rm -f "$pkgdir/usr/share/wayland-sessions/cosmic-hdr.desktop"
++  rmdir --ignore-fail-on-non-empty "$pkgdir/usr/share/wayland-sessions" 2>/dev/null || true
+   # Mesmerize: "Match all applications to desktop theme" is on by default. libcosmic reads a packaged
+   # default from $XDG_DATA_DIRS/cosmic/<id>/v<N>/<key>, so every COSMIC reader sees it on a fresh install.
+   install -Dm0644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global \
+diff --git a/packaging/arch-mesmerize/nested-settings-test.sh b/packaging/arch-mesmerize/nested-settings-test.sh
+index 657490085..c25e9647d 100644
+--- a/packaging/arch-mesmerize/nested-settings-test.sh
++++ b/packaging/arch-mesmerize/nested-settings-test.sh
+@@ -36,19 +36,34 @@ echo true > "$C/com.system76.CosmicComp/v1/autotile"
+ { echo "compositor: $COMP"; sha256sum "$COMP"; echo "settings: $SETTINGS"; sha256sum "$SETTINGS"
+   echo "steps: $STEPS"; echo "output ${W}x${H}"; date -u +%FT%TZ; } > "$OUT/run.txt"
+ # Private everything, set before any bus starts (activated services inherit it).
++# NESTED_HOST=winit: no kwin/Xwayland; the compositor opens as a window in the calling Wayland session
++# (for machines without KWin). The window is the only thing that touches the real session.
++NESTED_HOST=${NESTED_HOST:-kwin}; HOSTWL=""
++if [ "$NESTED_HOST" = winit ]; then
++  case ${WAYLAND_DISPLAY:?NESTED_HOST=winit needs a Wayland session} in
++    /*) HOSTWL=$WAYLAND_DISPLAY ;; *) HOSTWL=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;; esac
++fi
++export NESTED_HOST HOSTWL
+ export HOME="$S/home" XDG_CONFIG_HOME="$S/home/.config" XDG_DATA_HOME="$S/home/.local/share" \
+   XDG_STATE_HOME="$S/home/.local/state" XDG_CACHE_HOME="$S/home/.cache" XDG_RUNTIME_DIR="$S/run" \
+   PATH="$S/bin:$PATH"
+ unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XCURSOR_PATH SESSION_MANAGER
+ export S OUT COMP SETTINGS SHOT EIPTR STEPS W H XN C PAGE SEED="${SEED:-}" XRESIZE="${XRESIZE:+$(readlink -f "${XRESIZE}")}" EIKEYS="${EIKEYS:+$(readlink -f "${EIKEYS}")}" APP_ARGS="${APP_ARGS:-}"
+ timeout "${NESTED_TIMEOUT:-240}" dbus-run-session -- bash -euo pipefail -c '
++k=""; x=""
++if [ "$NESTED_HOST" = kwin ]; then
+ kwin_wayland --virtual --socket mzk --width "$W" --height "$H" > "$OUT/kwin.log" 2>&1 & k=$!
+ for i in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/mzk" ] && break; sleep 0.2; done
+ WAYLAND_DISPLAY=mzk Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
+ for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
++fi
+ dbus-run-session -- bash -euo pipefail -c '"'"'
+ [ -n "$SEED" ] && bash -euo pipefail -c "$SEED" >> "$OUT/seed.log" 2>&1
+-env DISPLAY=":$XN" COSMIC_BACKEND=x11 XCURSOR_SIZE=24 RUST_LOG=warn "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
++if [ "$NESTED_HOST" = winit ]; then
++env WAYLAND_DISPLAY="$HOSTWL" COSMIC_BACKEND=winit XCURSOR_SIZE=24 RUST_LOG=${COMP_RUST_LOG:-warn} "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
++else
++env DISPLAY=":$XN" COSMIC_BACKEND=x11 XCURSOR_SIZE=24 RUST_LOG=${COMP_RUST_LOG:-warn} "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
++fi
+ sock=""
+ for i in $(seq 100); do
+   sock=$(ss -xlHp 2>/dev/null | grep "pid=$c," | grep -o "wayland-[0-9]*" | head -1 || true)
+@@ -61,7 +76,7 @@ sleep 2
+ [ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
+ sleep 1
+ if [ -n "${APP_ARGS:-}" ]; then eval "set -- $APP_ARGS"; elif [ "$PAGE" = - ]; then set --; else set -- "$PAGE"; fi
+-env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
++env WAYLAND_DISPLAY="$sock" RUST_LOG=warn ${SETTINGS_ENV:-} "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
+ sleep 8
+ state() {
+   { echo "gtk-theme $(gsettings get org.gnome.desktop.interface gtk-theme)"
+@@ -96,7 +111,7 @@ done < "$STEPS"
+ alive=yes; kill -0 $st 2>/dev/null || alive=no; echo "settings alive at end: $alive" >> "$OUT/run.txt"
+ kill -TERM $st $c 2>/dev/null || true; wait || true
+ '"'"' || echo "inner exit $?" >> "$OUT/run.txt"
+-kill -TERM $x $k 2>/dev/null || true; wait || true
++[ -z "$x$k" ] || kill -TERM $x $k 2>/dev/null || true; wait || true
+ ' > "$OUT/host-stderr.log" 2>&1 || echo "stack exit $?" >> "$OUT/run.txt"
+ echo "settings panics: $(grep -a -c panicked "$OUT/settings.log" || true)" >> "$OUT/run.txt"
+ cat "$OUT/run.txt"
+-- 
+2.98.0
+

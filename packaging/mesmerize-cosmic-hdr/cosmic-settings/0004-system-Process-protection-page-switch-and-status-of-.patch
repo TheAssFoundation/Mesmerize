@@ -1,0 +1,326 @@
+From 592d3f98d1a602927979b2e003883db99b6bd381 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 09:00:52 -0500
+Subject: [PATCH] system: Process protection page (switch and status of the
+ session's recovery supervisor, net.mesmerize.Recovery1)
+
+---
+ cosmic-settings/src/app.rs                    |   8 +
+ cosmic-settings/src/main.rs                   |   3 +
+ cosmic-settings/src/pages/mod.rs              |   2 +
+ cosmic-settings/src/pages/system/mod.rs       |   3 +
+ .../src/pages/system/protection.rs            | 204 ++++++++++++++++++
+ i18n/en/cosmic_settings.ftl                   |  12 ++
+ 6 files changed, 232 insertions(+)
+ create mode 100644 cosmic-settings/src/pages/system/protection.rs
+
+diff --git a/cosmic-settings/src/app.rs b/cosmic-settings/src/app.rs
+index 87136f793..d5b54b3b4 100644
+--- a/cosmic-settings/src/app.rs
++++ b/cosmic-settings/src/app.rs
+@@ -83,6 +83,8 @@ impl SettingsApp {
+             PageCommands::AccessibilityOsk => self.pages.page_id::<accessibility::osk::Page>(),
+             #[cfg(feature = "page-about")]
+             PageCommands::About => self.pages.page_id::<system::about::Page>(),
++            #[cfg(feature = "page-about")]
++            PageCommands::ProcessProtection => self.pages.page_id::<system::protection::Page>(),
+             PageCommands::Appearance { command: _ } => {
+                 self.pages.page_id::<desktop::appearance::Page>()
+             }
+@@ -424,6 +426,12 @@ impl cosmic::Application for SettingsApp {
+                     }
+                 }
+                 #[cfg(feature = "page-about")]
++                crate::pages::Message::Protection(message) => {
++                    if let Some(page) = self.pages.page_mut::<system::protection::Page>() {
++                        return page.update(message).map(Into::into);
++                    }
++                }
++                #[cfg(feature = "page-about")]
+                 crate::pages::Message::About(message) => {
+                     if let Some(page) = self.pages.page_mut::<system::about::Page>() {
+                         return page.update(message).map(Into::into);
+diff --git a/cosmic-settings/src/main.rs b/cosmic-settings/src/main.rs
+index c547dcf4c..217e6d2e6 100644
+--- a/cosmic-settings/src/main.rs
++++ b/cosmic-settings/src/main.rs
+@@ -91,6 +91,9 @@ pub enum PageCommands {
+     /// About settings page
+     #[cfg(feature = "page-about")]
+     About,
++    /// Process protection settings page
++    #[cfg(feature = "page-about")]
++    ProcessProtection,
+     /// Appearance settings page
+     Appearance {
+         #[command(subcommand)]
+diff --git a/cosmic-settings/src/pages/mod.rs b/cosmic-settings/src/pages/mod.rs
+index 0df7d58e4..379db2846 100644
+--- a/cosmic-settings/src/pages/mod.rs
++++ b/cosmic-settings/src/pages/mod.rs
+@@ -37,6 +37,8 @@ pub enum Message {
+     AccessibilityShortcuts(input::keyboard::shortcuts::ShortcutMessage),
+     #[cfg(feature = "page-about")]
+     About(system::about::Message),
++    #[cfg(feature = "page-about")]
++    Protection(system::protection::Message),
+     Appearance(desktop::appearance::Message),
+     AppearanceTheme(desktop::appearance::Message),
+     AppearancePreview(Option<cosmic::theme::Theme>),
+diff --git a/cosmic-settings/src/pages/system/mod.rs b/cosmic-settings/src/pages/system/mod.rs
+index 1a80dd8fb..d2deed7f4 100644
+--- a/cosmic-settings/src/pages/system/mod.rs
++++ b/cosmic-settings/src/pages/system/mod.rs
+@@ -7,6 +7,8 @@ pub mod about;
+ pub mod info;
+ #[cfg(feature = "pop-os")]
+ pub mod os_updates;
++#[cfg(feature = "page-about")]
++pub mod protection;
+ #[cfg(feature = "page-users")]
+ pub mod users;
+ 
+@@ -48,6 +50,7 @@ impl page::AutoBind<crate::pages::Message> for Page {
+ 
+         #[cfg(feature = "page-about")]
+         {
++            page = page.sub_page::<protection::Page>();
+             page = page.sub_page::<about::Page>();
+         }
+ 
+diff --git a/cosmic-settings/src/pages/system/protection.rs b/cosmic-settings/src/pages/system/protection.rs
+new file mode 100644
+index 000000000..3db92bde2
+--- /dev/null
++++ b/cosmic-settings/src/pages/system/protection.rs
+@@ -0,0 +1,204 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Process protection: the switch and a short status of the session's
++//! recovery supervisor (`net.mesmerize.Recovery1`, owned by cosmic-session).
++
++use cosmic::widget::{settings, text};
++use cosmic::{Apply, Task};
++use cosmic_settings_page::{self as page, Section, section};
++use slotmap::SlotMap;
++
++const NAME: &str = "net.mesmerize.Recovery1";
++const PATH: &str = "/net/mesmerize/Recovery1";
++
++/// What the supervisor reports: the switch, managed parts, working parts,
++/// parts waiting after failures, failures since login.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Status {
++    pub protection: bool,
++    pub managed: u32,
++    pub working: u32,
++    pub waiting: u32,
++    pub failures: u32,
++}
++
++#[derive(Clone, Debug)]
++pub enum Message {
++    /// `None`: no supervisor answered in this session.
++    Status(Option<Status>),
++    Toggle(bool),
++}
++
++impl From<Message> for crate::app::Message {
++    fn from(message: Message) -> Self {
++        crate::pages::Message::Protection(message).into()
++    }
++}
++
++impl From<Message> for crate::pages::Message {
++    fn from(message: Message) -> Self {
++        crate::pages::Message::Protection(message)
++    }
++}
++
++#[derive(Clone, Debug, Default)]
++pub struct Page {
++    entity: page::Entity,
++    /// Asked at least once.
++    loaded: bool,
++    status: Option<Status>,
++    on_enter_handle: Option<cosmic::iced::task::Handle>,
++}
++
++impl page::AutoBind<crate::pages::Message> for Page {}
++
++impl page::Page<crate::pages::Message> for Page {
++    fn set_id(&mut self, entity: page::Entity) {
++        self.entity = entity;
++    }
++
++    fn content(
++        &self,
++        sections: &mut SlotMap<section::Entity, Section<crate::pages::Message>>,
++    ) -> Option<page::Content> {
++        Some(vec![sections.insert(switch()), sections.insert(state())])
++    }
++
++    fn info(&self) -> page::Info {
++        page::Info::new("process-protection", "security-high-symbolic")
++            .title(fl!("process-protection"))
++            .description(fl!("process-protection", "desc"))
++    }
++
++    fn on_enter(&mut self) -> Task<crate::pages::Message> {
++        let (task, handle) = Task::future(async move {
++            crate::pages::Message::Protection(Message::Status(read().await))
++        })
++        .abortable();
++        self.on_enter_handle = Some(handle);
++        task
++    }
++
++    fn on_leave(&mut self) -> Task<crate::pages::Message> {
++        if let Some(handle) = self.on_enter_handle.take() {
++            handle.abort();
++        }
++        Task::none()
++    }
++}
++
++impl Page {
++    pub fn update(&mut self, message: Message) -> cosmic::app::Task<crate::Message> {
++        match message {
++            Message::Status(status) => {
++                self.loaded = true;
++                self.status = status;
++            }
++            Message::Toggle(on) => {
++                // Shown at once; the supervisor's answer follows and wins.
++                if let Some(status) = self.status.as_mut() {
++                    status.protection = on;
++                }
++                return cosmic::Task::future(async move { Message::Status(set(on).await) })
++                    .map(crate::app::Message::from)
++                    .map(Into::into);
++            }
++        }
++        Task::none()
++    }
++}
++
++async fn proxy() -> zbus::Result<zbus::Proxy<'static>> {
++    let connection = zbus::Connection::session().await?;
++    zbus::Proxy::new(&connection, NAME, PATH, NAME).await
++}
++
++async fn read() -> Option<Status> {
++    let (protection, managed, working, waiting, failures): (bool, u32, u32, u32, u32) =
++        match proxy().await {
++            Ok(proxy) => proxy.call("Status", &()).await,
++            Err(why) => Err(why),
++        }
++        .inspect_err(|why| tracing::warn!("process protection: no status: {why}"))
++        .ok()?;
++    Some(Status {
++        protection,
++        managed,
++        working,
++        waiting,
++        failures,
++    })
++}
++
++async fn set(on: bool) -> Option<Status> {
++    match proxy().await {
++        Ok(proxy) => {
++            if let Err(why) = proxy.call::<_, _, bool>("SetProtection", &(on,)).await {
++                tracing::error!("process protection: switch not applied: {why}");
++            }
++        }
++        Err(why) => tracing::error!("process protection: {why}"),
++    }
++    read().await
++}
++
++fn switch() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        title = fl!("process-protection");
++        about = fl!("process-protection", "about");
++        unavailable = fl!("process-protection", "unavailable");
++    });
++
++    Section::default()
++        .descriptions(descriptions)
++        .view::<Page>(move |_binder, page, section| {
++            let desc = &section.descriptions;
++            let item = settings::item::builder(&*desc[title]).description(&*desc[about]);
++            let item = match page.status {
++                Some(status) => item.control(cosmic::Element::from(
++                    cosmic::widget::toggler(status.protection).on_toggle(Message::Toggle),
++                )),
++                None if page.loaded => {
++                    item.control(cosmic::Element::from(text::body(&*desc[unavailable])))
++                }
++                None => item.control(cosmic::Element::from(text::body(""))),
++            };
++            settings::section()
++                .add(item)
++                .apply(cosmic::Element::from)
++                .map(crate::pages::Message::Protection)
++        })
++}
++
++fn state() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        working = fl!("process-protection-status", "working");
++        waiting = fl!("process-protection-status", "waiting");
++        failures = fl!("process-protection-status", "failures");
++    });
++
++    Section::default()
++        .title(fl!("process-protection-status"))
++        .descriptions(descriptions)
++        .show_while::<Page>(|page| page.status.is_some())
++        .view::<Page>(move |_binder, page, section| {
++            let desc = &section.descriptions;
++            let status = page.status.unwrap_or(Status {
++                protection: true,
++                managed: 0,
++                working: 0,
++                waiting: 0,
++                failures: 0,
++            });
++            let row = |label: &str, value: u32| {
++                settings::flex_item(label.to_string(), text::body(value.to_string()))
++                    .align_items(cosmic::iced::Alignment::Center)
++            };
++            settings::section()
++                .title(&section.title)
++                .add(row(&desc[working], status.working))
++                .add(row(&desc[waiting], status.waiting))
++                .add(row(&desc[failures], status.failures))
++                .apply(cosmic::Element::from)
++                .map(crate::pages::Message::Protection)
++        })
++}
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 43d8dbe79..364388c25 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -1150,6 +1150,18 @@ legacy-app-scaling = X11 window system application scaling
+ 
+ system = System & accounts
+ 
++## System: Process protection
++
++process-protection = Process protection
++    .desc = Restart parts of the desktop that stop working.
++    .about = When the panel, the dock, notifications or another part of the desktop crashes or hangs, it is restarted by itself. Off: failures are still recorded and reported, but nothing is restarted.
++    .unavailable = Not available in this session
++
++process-protection-status = Since login
++    .working = Protected parts running
++    .waiting = Stopped after repeated failures
++    .failures = Failures recorded
++
+ ## System: About
+ 
+ about = About
+-- 
+2.98.0
+

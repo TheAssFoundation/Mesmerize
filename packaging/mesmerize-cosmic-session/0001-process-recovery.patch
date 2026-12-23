@@ -4281,10 +4281,10 @@ index 0000000..e86ed4a
 +	}
 +}
 diff --git a/src/service.rs b/src/service.rs
-index 43fc741..4b40d6d 100644
+index 43fc741..88e1bc1 100644
 --- a/src/service.rs
 +++ b/src/service.rs
-@@ -23,3 +23,52 @@ impl SessionService {
+@@ -23,3 +23,79 @@ impl SessionService {
  		_ = self.session_tx.send(SessionRequest::Restart).await;
  	}
  }
@@ -4329,6 +4329,33 @@ index 43fc741..4b40d6d 100644
 +		true
 +	}
 +
++	/// A short summary for Settings: the switch, how many parts are managed,
++	/// how many of them are working (ready, or done for this session), how
++	/// many are waiting in backoff or quarantine, and the failures recorded
++	/// since the session started.
++	async fn status(&self) -> (bool, u32, u32, u32, u32) {
++		let ledger: serde_json::Value =
++			serde_json::from_str(&self.recovery.ledger_json().await).unwrap_or_default();
++		let services = ledger["services"].as_array().cloned().unwrap_or_default();
++		let count = |phases: &[&str]| {
++			services
++				.iter()
++				.filter(|s| phases.contains(&s["phase"].as_str().unwrap_or_default()))
++				.count() as u32
++		};
++		let failures = services
++			.iter()
++			.map(|s| s["failures_this_session"].as_u64().unwrap_or(0) as u32)
++			.sum();
++		(
++			ledger["protection"].as_bool().unwrap_or(true),
++			services.len() as u32,
++			count(&["ready", "finished"]),
++			count(&["backoff", "quarantined"]),
++			failures,
++		)
++	}
++
 +	/// Start a service that was stopped.
 +	async fn start(&self, service: &str) -> bool {
 +		self.recovery.knows(service) && {
@@ -4339,10 +4366,10 @@ index 43fc741..4b40d6d 100644
 +}
 diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
 new file mode 100644
-index 0000000..3d7ef7d
+index 0000000..7e59b83
 --- /dev/null
 +++ b/tests/recovery_session.rs
-@@ -0,0 +1,983 @@
+@@ -0,0 +1,1014 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Fault injection against the real cosmic-session binary, in isolation: a
 +//! private session bus without service activation, a stand-in compositor and
@@ -5055,6 +5082,32 @@ index 0000000..3d7ef7d
 +			String::from_utf8_lossy(&out.stderr)
 +		);
 +	};
++	let status = || {
++		let out = Command::new("busctl")
++			.arg(format!("--address={}", s.bus_address))
++			.args([
++				"call",
++				"net.mesmerize.Recovery1",
++				"/net/mesmerize/Recovery1",
++				"net.mesmerize.Recovery1",
++				"Status",
++			])
++			.output()
++			.expect("busctl");
++		String::from_utf8_lossy(&out.stdout).trim().to_string()
++	};
++	let managed = s.ledger()["services"].as_array().map_or(0, Vec::len);
++	// Whatever is not started in this session (phase idle) is managed but
++	// not counted as working.
++	let working = s.ledger()["services"].as_array().map_or(0, |all| {
++		all.iter()
++			.filter(|s| s["phase"] == "ready" || s["phase"] == "finished")
++			.count()
++	});
++	assert!(working >= 10 && working <= managed);
++	s.wait("status: all working, switch on", 5_000, |_| {
++		status() == format!("buuuu true {managed} {working} 0 0")
++	});
 +	bus("false");
 +	s.wait("switch off in the ledger", 3_000, |s| {
 +		s.ledger()["protection"] == false
@@ -5075,6 +5128,11 @@ index 0000000..3d7ef7d
 +	assert!(
 +		s.session_log().contains("cosmic-osd stopped working"),
 +		"the user is told once"
++	);
++	assert_eq!(
++		status(),
++		format!("buuuu false {managed} {} 1 1", working - 1),
++		"status shows the switch, the waiting part and the failure"
 +	);
 +	bus("true");
 +	s.wait("back after switching on", 5_000, |s| {
