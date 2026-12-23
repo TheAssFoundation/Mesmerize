@@ -150,7 +150,7 @@ Do not replace a working desktop session or display manager without preserving a
 
 Complete installation documentation will accompany qualified public builds.
 
-Starting points: [source preparation](scripts/prepare-rustoleum.sh), [upstream build notes](README.upstream.md), [component pins](docs/epoch-1.12.0-pins.txt) and [packaging](packaging/).
+Starting points: [source preparation](scripts/prepare-rustoleum.sh), [upstream build notes](README.upstream.md), [component pins](docs/epoch-1.12.0-pins.txt), [process recovery policy](docs/architecture/process-recovery.md) and [packaging](packaging/).
 
 ## Upstream acknowledgments
 
