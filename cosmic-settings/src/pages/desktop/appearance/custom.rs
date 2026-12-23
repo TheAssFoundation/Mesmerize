@@ -607,7 +607,9 @@ fn cursor_previews(theme: &str) -> Vec<icon::Handle> {
 
 /// XCursor pixels are premultiplied little-endian ARGB, i.e. BGRA bytes in file order.
 fn xcursor_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    bgra.chunks_exact(4)
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| {
             let a = u16::from(p[3]);
             let un = |c: u8| {

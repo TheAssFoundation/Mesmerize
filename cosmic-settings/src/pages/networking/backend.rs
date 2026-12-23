@@ -62,7 +62,7 @@ pub mod hw_address {
     }
 
     impl HwAddress {
-        pub fn from_str(arg: &str) -> Option<Self> {
+        pub fn parse(arg: &str) -> Option<Self> {
             let segments: Vec<&str> = arg.split(':').collect();
             if segments.len() != 6 && segments.len() != 8 {
                 return None;
@@ -735,7 +735,7 @@ async fn set_vpn_username(
     nm: &NetworkManager,
     uuid: &str,
     username: &str,
-) -> Result<(), nmrs::ConnectionError> {
+) -> Result<(), Box<nmrs::ConnectionError>> {
     let settings = nm.get_saved_connection_raw(uuid).await?;
 
     // The whole dict is rewritten, so the keys already in it have to be carried over.
@@ -768,7 +768,9 @@ async fn set_vpn_username(
         HashMap::from([("data".to_string(), data)]),
     )]));
 
-    nm.update_saved_connection(uuid, patch).await
+    nm.update_saved_connection(uuid, patch)
+        .await
+        .map_err(Box::new)
 }
 
 async fn request_response(nm: &NetworkManager, req: Request, success: bool) -> Event {
@@ -1081,7 +1083,7 @@ fn access_point_from_nmrs(ap: nmrs::AccessPoint) -> available_wifi::AccessPoint 
         state: devices::DeviceState::from(ap.device_state),
         working: false,
         path: ap.path,
-        hw_address: hw_address::HwAddress::from_str(&ap.bssid).unwrap_or_default(),
+        hw_address: hw_address::HwAddress::parse(&ap.bssid).unwrap_or_default(),
         secured: !ap.security.is_open(),
         wps_push: ap.security.wps,
         network_type,

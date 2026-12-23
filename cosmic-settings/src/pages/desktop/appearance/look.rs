@@ -177,7 +177,7 @@ pub fn gtk_themes() -> Vec<String> {
     names
 }
 
-fn kde_color_scheme_installed(name: &str) -> bool {
+pub fn kde_color_scheme_installed(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('/')
         && data_dirs().iter().any(|dir| {
@@ -300,6 +300,54 @@ pub fn mismatches(toolkits: &[Toolkit]) -> Vec<&'static str> {
         .collect()
 }
 
+// ---- status ----------------------------------------------------------------------------------------
+
+/// What the application appearance row shows, derived from what is applied now (not from the switches).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    /// Automatic sync is off: each toolkit keeps its own choice.
+    Manual,
+    /// On, and GTK, KDE/Qt and the pointers all match the desktop.
+    Synced,
+    /// On, but these toolkits differ from the desktop.
+    Attention(Vec<&'static str>),
+}
+
+/// `master`: the automatic sync is on. `installed` tells whether a KDE colour scheme is installed.
+pub fn health(
+    master: bool,
+    look: &Look,
+    is_dark: bool,
+    installed: impl Fn(&str) -> bool,
+) -> Health {
+    if !master {
+        return Health::Manual;
+    }
+    let mut differ = mismatches(&look.toolkits);
+    // GTK: the applied style must be the one for this mode (a dark/light pair follows the mode).
+    if let Some(style) = look.gtk_styles.iter().find(|s| s.contains(&look.gtk_current))
+        && style.is_pair()
+        && style.for_mode(is_dark) != look.gtk_current
+        && !differ.contains(&"GTK")
+    {
+        differ.push("GTK");
+    }
+    // KDE/Qt: the applied colour scheme must be the twin for this mode, when KDE tools exist.
+    if look.kde_tools
+        && let Some(kde) = look.toolkits.iter().find(|t| t.name == "KDE/Qt")
+        && let Some(expected) = kde_scheme_for_mode(&kde.style, is_dark, installed)
+        && expected != kde.style
+        && !differ.contains(&"KDE/Qt")
+    {
+        differ.push("KDE/Qt");
+    }
+    if differ.is_empty() {
+        Health::Synced
+    } else {
+        Health::Attention(differ)
+    }
+}
+
 // ---- changing them ---------------------------------------------------------------------------------
 
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
@@ -341,7 +389,7 @@ pub fn kde_follow_now(is_dark: bool, cosmic_icons: &str) -> Result<(), String> {
     {
         run("plasma-apply-colorscheme", &[&scheme])?;
     }
-    if !cosmic_icons.is_empty() {
+    if !cosmic_icons.is_empty() && which("kwriteconfig6") {
         run(
             "kwriteconfig6",
             &[
@@ -536,6 +584,43 @@ mod tests {
         assert_eq!(kept_icons(true, Some("Mine"), Some("Mine")), None);
         assert_eq!(kept_icons(false, Some("Mine"), Some("Theirs")), None);
         assert_eq!(kept_icons(true, None, Some("Theirs")), None);
+    }
+
+    #[test]
+    fn health_comes_from_applied_state() {
+        let has = |n: &str| ["MineralGlassDark", "MineralGlassLight"].contains(&n);
+        let tk = |name: &'static str, icons: &str, cursor: &str, style: &str| Toolkit {
+            name,
+            icons: icons.into(),
+            cursor: cursor.into(),
+            style: style.into(),
+        };
+        let mut look = Look {
+            toolkits: vec![
+                tk("COSMIC", "Icons-Dark", "Kite", ""),
+                tk("GTK", "Icons-Dark", "Kite", "adw-gtk3-dark"),
+                tk("KDE/Qt", "Icons-Dark", "Kite", "MineralGlassDark"),
+                tk("X11 pointer", "", "Kite", ""),
+            ],
+            gtk_styles: group_gtk(&names(&["adw-gtk3", "adw-gtk3-dark"])),
+            gtk_current: "adw-gtk3-dark".into(),
+            kde_tools: true,
+        };
+        // Switch off: manual whatever the applied state is.
+        assert_eq!(health(false, &look, true, has), Health::Manual);
+        // On and applied state matches dark mode: synced.
+        assert_eq!(health(true, &look, true, has), Health::Synced);
+        // Light mode but the dark GTK style and KDE scheme are still applied: both need attention.
+        assert_eq!(
+            health(true, &look, false, has),
+            Health::Attention(vec!["GTK", "KDE/Qt"])
+        );
+        // The pointer differs from COSMIC: that toolkit is named too.
+        look.toolkits[1].cursor = "Other".into();
+        assert_eq!(
+            health(true, &look, true, has),
+            Health::Attention(vec!["GTK"])
+        );
     }
 
     #[test]

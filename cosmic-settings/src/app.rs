@@ -971,7 +971,7 @@ impl cosmic::Application for SettingsApp {
                     cd
                 }
             })
-            .unwrap_or_else(|| cosmic::widget::context_drawer_disabled())
+            .unwrap_or_else(cosmic::widget::context_drawer_disabled)
     }
 
     fn dialog(&self) -> Option<Element<'_, Self::Message>> {

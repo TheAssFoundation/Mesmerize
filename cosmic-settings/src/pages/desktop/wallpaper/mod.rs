@@ -32,6 +32,9 @@ use slotmap::{DefaultKey, Key, SecondaryMap, SlotMap};
 
 use crate::subscription::WallpaperEvent;
 
+/// A config update waiting for its images: the output index and, per output, the wallpaper source and size.
+type PendingConfigUpdate = (usize, HashMap<String, (String, (u32, u32))>);
+
 const ZOOM: usize = 0;
 const FIT: usize = 1;
 
@@ -185,7 +188,7 @@ pub struct Page {
     selection: Context,
 
     /// When set, applys a config update after images are loaded.
-    update_config: Option<(usize, HashMap<String, (String, (u32, u32))>)>,
+    update_config: Option<PendingConfigUpdate>,
 
     /// Whether the next update should write the selected wallpaper to config.
     config_dirty: bool,

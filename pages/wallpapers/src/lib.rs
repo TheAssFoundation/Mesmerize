@@ -184,14 +184,15 @@ pub async fn load_each_from_path(
     Box::pin(future)
 }
 
-#[must_use]
-pub fn load_image_with_thumbnail(
-    path: PathBuf,
-) -> Option<(
+/// A wallpaper path with its full-size and thumbnail images.
+pub type LoadedImage = (
     PathBuf,
     ImageBuffer<Rgba<u8>, Vec<u8>>,
     ImageBuffer<Rgba<u8>, Vec<u8>>,
-)> {
+);
+
+#[must_use]
+pub fn load_image_with_thumbnail(path: PathBuf) -> Option<LoadedImage> {
     let cache_dir = cache_dir();
     let image_operation = load_thumbnail(&mut Vec::new(), cache_dir.as_deref(), &path);
 

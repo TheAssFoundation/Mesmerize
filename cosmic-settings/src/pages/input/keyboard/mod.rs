@@ -178,7 +178,7 @@ impl Default for Page {
 }
 
 enum Context {
-    ShowInputSourcesContext,
+    InputSources,
     SpecialCharacter(SpecialKey),
     NumlockState,
 }
@@ -352,7 +352,7 @@ impl page::Page<crate::pages::Message> for Page {
         };
 
         match context {
-            Context::ShowInputSourcesContext => {
+            Context::InputSources => {
                 let search = widget::search_input("", &self.input_source_search)
                     .on_input(Message::InputSourceSearch)
                     .on_clear(Message::InputSourceSearch(String::new()))
@@ -562,7 +562,7 @@ impl Page {
             }
 
             Message::ShowInputSourcesContext => {
-                self.context = Some(Context::ShowInputSourcesContext);
+                self.context = Some(Context::InputSources);
                 return cosmic::task::message(crate::app::Message::OpenContextDrawer(self.entity));
             }
 

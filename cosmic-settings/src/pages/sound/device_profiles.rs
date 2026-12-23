@@ -8,7 +8,6 @@ use cosmic_settings_audio_client::{self as audio_client, CosmicAudioProxy};
 use cosmic_settings_page::{self as page, Section, section};
 use futures::executor::block_on;
 use slotmap::SlotMap;
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,7 +37,7 @@ impl From<Message> for crate::Message {
 pub struct Page {
     entity: page::Entity,
     model: model::Model,
-    client: Option<Rc<RefCell<audio_client::Client>>>,
+    client: Option<Rc<futures::lock::Mutex<audio_client::Client>>>,
 }
 
 impl page::AutoBind<crate::pages::Message> for Page {}
@@ -89,7 +88,7 @@ impl Page {
 
             Message::Model(cosmic_settings_sound::Message::Client(client)) => {
                 if let Some(client) = Arc::into_inner(client) {
-                    self.client = Some(Rc::new(RefCell::new(client)));
+                    self.client = Some(Rc::new(futures::lock::Mutex::new(client)));
                     self.model = model::Model {
                         text: model::Text {
                             hd_audio: fl!("sound-hd-audio"),
@@ -105,7 +104,8 @@ impl Page {
             Message::SetProfile(id, index) => {
                 if let Some(client) = self.client.clone() {
                     block_on(async move {
-                        _ = client.borrow_mut().conn.set_profile(id, index, true).await;
+                        let mut client = client.lock().await;
+                        _ = client.conn.set_profile(id, index, true).await;
                     });
                 }
             }
