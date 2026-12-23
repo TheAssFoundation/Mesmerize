@@ -36,19 +36,34 @@ echo true > "$C/com.system76.CosmicComp/v1/autotile"
 { echo "compositor: $COMP"; sha256sum "$COMP"; echo "settings: $SETTINGS"; sha256sum "$SETTINGS"
   echo "steps: $STEPS"; echo "output ${W}x${H}"; date -u +%FT%TZ; } > "$OUT/run.txt"
 # Private everything, set before any bus starts (activated services inherit it).
+# NESTED_HOST=winit: no kwin/Xwayland; the compositor opens as a window in the calling Wayland session
+# (for machines without KWin). The window is the only thing that touches the real session.
+NESTED_HOST=${NESTED_HOST:-kwin}; HOSTWL=""
+if [ "$NESTED_HOST" = winit ]; then
+  case ${WAYLAND_DISPLAY:?NESTED_HOST=winit needs a Wayland session} in
+    /*) HOSTWL=$WAYLAND_DISPLAY ;; *) HOSTWL=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;; esac
+fi
+export NESTED_HOST HOSTWL
 export HOME="$S/home" XDG_CONFIG_HOME="$S/home/.config" XDG_DATA_HOME="$S/home/.local/share" \
   XDG_STATE_HOME="$S/home/.local/state" XDG_CACHE_HOME="$S/home/.cache" XDG_RUNTIME_DIR="$S/run" \
   PATH="$S/bin:$PATH"
 unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XCURSOR_PATH SESSION_MANAGER
 export S OUT COMP SETTINGS SHOT EIPTR STEPS W H XN C PAGE SEED="${SEED:-}" XRESIZE="${XRESIZE:+$(readlink -f "${XRESIZE}")}" EIKEYS="${EIKEYS:+$(readlink -f "${EIKEYS}")}" APP_ARGS="${APP_ARGS:-}"
 timeout "${NESTED_TIMEOUT:-240}" dbus-run-session -- bash -euo pipefail -c '
+k=""; x=""
+if [ "$NESTED_HOST" = kwin ]; then
 kwin_wayland --virtual --socket mzk --width "$W" --height "$H" > "$OUT/kwin.log" 2>&1 & k=$!
 for i in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/mzk" ] && break; sleep 0.2; done
 WAYLAND_DISPLAY=mzk Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
 for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
+fi
 dbus-run-session -- bash -euo pipefail -c '"'"'
 [ -n "$SEED" ] && bash -euo pipefail -c "$SEED" >> "$OUT/seed.log" 2>&1
-env DISPLAY=":$XN" COSMIC_BACKEND=x11 XCURSOR_SIZE=24 RUST_LOG=warn "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
+if [ "$NESTED_HOST" = winit ]; then
+env WAYLAND_DISPLAY="$HOSTWL" COSMIC_BACKEND=winit XCURSOR_SIZE=24 RUST_LOG=${COMP_RUST_LOG:-warn} "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
+else
+env DISPLAY=":$XN" COSMIC_BACKEND=x11 XCURSOR_SIZE=24 RUST_LOG=${COMP_RUST_LOG:-warn} "$COMP" > "$OUT/comp.log" 2>&1 & c=$!
+fi
 sock=""
 for i in $(seq 100); do
   sock=$(ss -xlHp 2>/dev/null | grep "pid=$c," | grep -o "wayland-[0-9]*" | head -1 || true)
@@ -61,7 +76,7 @@ sleep 2
 [ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
 sleep 1
 if [ -n "${APP_ARGS:-}" ]; then eval "set -- $APP_ARGS"; elif [ "$PAGE" = - ]; then set --; else set -- "$PAGE"; fi
-env WAYLAND_DISPLAY="$sock" RUST_LOG=warn "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
+env WAYLAND_DISPLAY="$sock" RUST_LOG=warn ${SETTINGS_ENV:-} "$SETTINGS" "$@" > "$OUT/settings.log" 2>&1 & st=$!
 sleep 8
 state() {
   { echo "gtk-theme $(gsettings get org.gnome.desktop.interface gtk-theme)"
@@ -96,7 +111,7 @@ done < "$STEPS"
 alive=yes; kill -0 $st 2>/dev/null || alive=no; echo "settings alive at end: $alive" >> "$OUT/run.txt"
 kill -TERM $st $c 2>/dev/null || true; wait || true
 '"'"' || echo "inner exit $?" >> "$OUT/run.txt"
-kill -TERM $x $k 2>/dev/null || true; wait || true
+[ -z "$x$k" ] || kill -TERM $x $k 2>/dev/null || true; wait || true
 ' > "$OUT/host-stderr.log" 2>&1 || echo "stack exit $?" >> "$OUT/run.txt"
 echo "settings panics: $(grep -a -c panicked "$OUT/settings.log" || true)" >> "$OUT/run.txt"
 cat "$OUT/run.txt"

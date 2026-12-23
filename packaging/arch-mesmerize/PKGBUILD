@@ -19,7 +19,7 @@
 # mirror of libdisplay-info.
 
 pkgname=mesmerize-cosmic-hdr
-pkgver=1.12.0+hdr1.mz7
+pkgver=1.12.0+hdr1.mz9
 pkgrel=1
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')
@@ -50,7 +50,7 @@ install=mesmerize-cosmic-hdr.install
 
 _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
 # cosmic-hdr mesmerize/main abcab22e7 (packaging, tools, docs; live VRR mode check, nested Settings test)
-_top=${COSMIC_HDR_TOP:-abcab22e764f450699ee94d62e909a74ec9ec17b}
+_top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
 # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
 # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
 # + Automatic VRR policy f0d8a489a
@@ -58,7 +58,8 @@ _comp=${COSMIC_HDR_COMP:-f0d8a489ac0d18e3fd483808571dc713869c9405}
 # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
 _smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
 # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
-_settings=${COSMIC_HDR_SETTINGS:-4e4f595ec9d6adb9c08979f7169565c4399a024b}
+# + one fractional scale control a7efac907 + compact Application appearance section
+_settings=${COSMIC_HDR_SETTINGS:-592d3f98d1a602927979b2e003883db99b6bd381}
 _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
 # libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
 _ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329
@@ -152,6 +153,10 @@ package() {
   DESTDIR="$pkgdir" \
     sh packaging/install-files.sh
   install -Dm0644 README.md "$pkgdir/usr/share/doc/cosmic-hdr/README.md"
+  # Mesmerize has one login entry ("Mesmerize", from mesmerize-cosmic-session >= 1.12.0.mz4), which starts
+  # this compositor through start-cosmic-hdr when the package is installed. No entry of its own.
+  rm -f "$pkgdir/usr/share/wayland-sessions/cosmic-hdr.desktop"
+  rmdir --ignore-fail-on-non-empty "$pkgdir/usr/share/wayland-sessions" 2>/dev/null || true
   # Mesmerize: "Match all applications to desktop theme" is on by default. libcosmic reads a packaged
   # default from $XDG_DATA_DIRS/cosmic/<id>/v<N>/<key>, so every COSMIC reader sees it on a fresh install.
   install -Dm0644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global \
