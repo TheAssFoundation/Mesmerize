@@ -1,0 +1,94 @@
+pkgname=cosmic-ext-flux-git
+pkgver=3.1.1.r34.cc9897d
+pkgrel=3
+pkgdesc="Native COSMIC video wallpapers with GStreamer"
+arch=('x86_64')
+url="https://github.com/franz-net/cosmic-ext-flux"
+license=('GPL-3.0-only')
+
+depends=(
+    'glibc'
+    'gcc-libs'
+    'wayland'
+    'libxkbcommon'
+    'gstreamer'
+    'gst-plugins-base'
+    'gst-plugins-good'
+    'gst-plugins-bad'
+    'gst-libav'
+    'mesa'
+    'libva'
+    'fontconfig'
+    'freetype2'
+    'systemd'
+)
+
+makedepends=(
+    'git'
+    'cargo'
+    'pkgconf'
+    'clang'
+    'cmake'
+)
+
+provides=('cosmic-ext-flux')
+conflicts=('cosmic-ext-flux')
+
+# Mesmerize: upstream at a fixed commit plus the frame-size gates and the cross-fade fix (offered upstream).
+source=("git+${url}.git#commit=cc9897d28e07bca59195a7e4e903c0618c7a3fcd"
+        "0001-daemon-never-read-a-frame-with-a-size-it-does-not-ha.patch")
+sha256sums=('SKIP'
+            'ef2bbfdc9aaa200f81d7b0513854b02d4f2b1c30c840118d1b1518818b4b89da')
+
+pkgver() {
+    cd "$srcdir/cosmic-ext-flux"
+    local version
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+    printf '%s.r%s.%s' "$version" \
+        "$(git rev-list --count HEAD)" \
+        "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd "$srcdir/cosmic-ext-flux"
+    git apply --check "$srcdir/0001-daemon-never-read-a-frame-with-a-size-it-does-not-ha.patch"
+    git apply "$srcdir/0001-daemon-never-read-a-frame-with-a-size-it-does-not-ha.patch"
+    sed -i "s/const FADE_DURATION_MS: u128 = 500;/const FADE_DURATION_MS: u128 = 2000;/" daemon/src/wayland.rs
+    cargo fetch --locked
+}
+
+build() {
+    cd "$srcdir/cosmic-ext-flux"
+    CARGO_BUILD_JOBS=4 cargo build --release --locked --offline
+}
+
+check() {
+    cd "$srcdir/cosmic-ext-flux"
+    # upstream path tests refuse anything under /dev/, and the RAM build keeps TMPDIR in /dev/shm
+    TMPDIR=/tmp cargo test --release --locked --offline -p cosmic-ext-flux-daemon
+}
+
+package() {
+    cd "$srcdir/cosmic-ext-flux"
+
+    install -Dm755 target/release/cosmic-ext-flux-daemon \
+        "$pkgdir/usr/bin/cosmic-ext-flux-daemon"
+
+    install -Dm755 target/release/cosmic-ext-applet-flux \
+        "$pkgdir/usr/bin/cosmic-ext-applet-flux"
+
+    install -Dm644 applet/resources/app.desktop \
+        "$pkgdir/usr/share/applications/io.github.franz_net.CosmicExtAppletFlux.desktop"
+
+    install -Dm644 applet/resources/icon.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.franz_net.CosmicExtAppletFlux.svg"
+
+    install -Dm644 applet/resources/icon-stopped.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.franz_net.CosmicExtAppletFlux-stopped.svg"
+
+    install -Dm644 data/cosmic-ext-flux-daemon.service \
+        "$pkgdir/usr/lib/systemd/user/cosmic-ext-flux-daemon.service"
+
+    install -Dm644 LICENSE \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

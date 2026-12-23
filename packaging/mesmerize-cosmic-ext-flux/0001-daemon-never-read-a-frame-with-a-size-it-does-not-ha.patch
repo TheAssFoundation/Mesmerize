@@ -1,0 +1,450 @@
+From fa4890b39265627414bb7cd8ff915d4dc8bc4938 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 10:20:58 -0500
+Subject: [PATCH] daemon: never read a frame with a size it does not have;
+ cross-fade from the first frame of the new source
+
+A display scale change re-negotiates the decode size while a frame of the old
+size is still in the shared buffer and in the cross-fade snapshot. The fade
+path stretched that frame with the new size and indexed past its end
+(panic at wayland.rs copy_row_lut, 'index out of bounds'), once per restart.
+
+- frame_fits(): every reader checks a frame against the size it is used with
+- one fade_step() for both draw paths; the previous picture is held until the
+  new source delivers its first frame, the fade runs from there, eased
+- the old pipeline stops before the snapshot, so the next frame is the new one
+- on a decode size change the waiting frame is brought to the new size
+- a frame is only put back if the decoder has not delivered a newer one
+
+Written with AI assistance (Claude), reviewed and tested by the maintainer of Mesmerize.
+---
+ daemon/src/wayland.rs | 317 ++++++++++++++++++++++++++++++------------
+ 1 file changed, 226 insertions(+), 91 deletions(-)
+
+diff --git a/daemon/src/wayland.rs b/daemon/src/wayland.rs
+index 6c99186..54a770b 100644
+--- a/daemon/src/wayland.rs
++++ b/daemon/src/wayland.rs
+@@ -145,6 +145,23 @@ struct OutputSurface {
+ 
+ /// Duration of the cross-fade transition in milliseconds.
+ const FADE_DURATION_MS: u128 = 500;
++/// How long the previous picture is held while the new source has not delivered a frame yet.
++const FADE_WAIT_MS: u128 = 5000;
++
++/// A BGRA frame can only be read with the size it was decoded at. Every reader checks this first:
++/// the decode size, the frame in the shared buffer and the frame kept for a cross-fade change at
++/// different moments (a display scale change, a new source).
++fn frame_fits(frame: &[u8], w: u32, h: u32) -> bool {
++    w > 0
++        && h > 0
++        && (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) == Some(frame.len())
++}
++
++/// Cross-fade progress for the time since the first frame of the new source: eased, 0.0 to 1.0.
++fn fade_alpha(elapsed_ms: u128) -> f32 {
++    let t = (elapsed_ms as f32 / FADE_DURATION_MS as f32).clamp(0.0, 1.0);
++    t * t * (3.0 - 2.0 * t)
++}
+ 
+ struct WallpaperRenderer {
+     registry_state: RegistryState,
+@@ -186,7 +203,10 @@ struct WallpaperRenderer {
+     prev_frame: Option<Vec<u8>>,
+     prev_decode_w: u32,
+     prev_decode_h: u32,
++    /// When the first frame of the new source arrived: the fade runs from here.
+     fade_start: Option<std::time::Instant>,
++    /// When the source was changed: the previous picture is held from here until `fade_start`.
++    fade_requested: Option<std::time::Instant>,
+ 
+     // Frame cache for static fallback
+     last_cache_save: Option<std::time::Instant>,
+@@ -252,6 +272,7 @@ pub fn run(
+         prev_decode_w: 0,
+         prev_decode_h: 0,
+         fade_start: None,
++        fade_requested: None,
+         last_cache_save: None,
+         frames_drawn: 0,
+         fps_last_update: std::time::Instant::now(),
+@@ -533,6 +554,12 @@ fn blit_viewport(
+ /// Alpha-blend two BGRA frames. alpha: 0.0 = fully old, 1.0 = fully new.
+ /// Processes pixels as u32 with channel extraction for better auto-vectorization.
+ fn blend_frames(old: &[u8], new: &[u8], dst: &mut Vec<u8>, alpha: f32) {
++    if old.len() != new.len() {
++        // Not the same size: there is nothing to blend. Show the new frame.
++        dst.clear();
++        dst.extend_from_slice(new);
++        return;
++    }
+     let len = (old.len().min(new.len())) & !3;
+     dst.resize(len, 0);
+     let a = (alpha * 256.0) as u32;
+@@ -664,49 +691,26 @@ impl WallpaperRenderer {
+         let src_w = self.decode_width;
+         let src_h = self.decode_height;
+         let span = self.span_mode;
+-        let playing = self.is_playing || self.fade_start.is_some();
++        let playing = self.is_playing || self.prev_frame.is_some();
+         let fit_mode = self.fit_mode;
+         let (bb_origin, bb_size) = self.bounding_box();
+ 
+-        // Cross-fade path: reuses self.blend_buffer to avoid per-frame allocation
+-        if let (Some(prev), Some(start)) = (&self.prev_frame, self.fade_start) {
+-            let elapsed = start.elapsed().as_millis();
+-            if elapsed >= FADE_DURATION_MS {
+-                self.prev_frame = None;
+-                self.fade_start = None;
+-                // Fall through to normal path below
+-            } else {
+-                let frame_data = self.frame_buffer.lock().ok().and_then(|mut f| f.take());
+-                if let Some(ref new_frame) = frame_data {
+-                    let alpha = elapsed as f32 / FADE_DURATION_MS as f32;
+-                    if self.prev_decode_w == src_w && self.prev_decode_h == src_h {
+-                        blend_frames(prev, new_frame, &mut self.blend_buffer, alpha);
+-                    } else {
+-                        let expected = (src_w as usize) * (src_h as usize) * 4;
+-                        self.scaled_prev_buffer.resize(expected, 0);
+-                        blit_stretch(prev, self.prev_decode_w, self.prev_decode_h, &mut self.scaled_prev_buffer, src_w, src_h);
+-                        blend_frames(&self.scaled_prev_buffer, new_frame, &mut self.blend_buffer, alpha);
+-                    }
+-                } else {
+-                    self.blend_buffer.clear();
+-                    self.blend_buffer.extend_from_slice(prev);
+-                }
+-                for os in &mut self.outputs {
+-                    draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+-                }
+-                // Put the frame back so GStreamer can reuse the allocation
+-                if let Some(frame) = frame_data {
+-                    if let Ok(mut fb) = self.frame_buffer.lock() {
+-                        *fb = Some(frame);
+-                    }
+-                }
+-                return;
++        // Cross-fade path: the picture is prepared in self.blend_buffer, at the current decode size.
++        if let Some(frame_data) = self.fade_step(src_w, src_h) {
++            for os in &mut self.outputs {
++                draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+             }
++            self.return_frame(frame_data);
++            return;
+         }
+ 
+         // Swap frame out of the mutex quickly to minimize lock contention with GStreamer.
+         // The frame is put back after blitting so the next callback can reuse the allocation.
+-        let frame_data = self.frame_buffer.lock().ok().and_then(|mut f| f.take());
++        let Ok(frame_data) = self.take_frame(src_w, src_h) else {
++            // A frame of another size was waiting (the decode size changed): not drawn.
++            self.request_frame(qh);
++            return;
++        };
+ 
+         if self.is_playing {
+             if let Some(ref frame) = frame_data {
+@@ -719,11 +723,89 @@ impl WallpaperRenderer {
+         }
+ 
+         // Put the buffer back so GStreamer can reuse the allocation
+-        if let Some(frame) = frame_data {
+-            if let Ok(mut fb) = self.frame_buffer.lock() {
+-                *fb = Some(frame);
++        self.return_frame(frame_data);
++    }
++
++    /// The frame waiting in the shared buffer, if it has the current decode size. `Err`: a frame of
++    /// another size was there and was dropped.
++    fn take_frame(&mut self, w: u32, h: u32) -> Result<Option<Vec<u8>>, ()> {
++        match self.frame_buffer.lock().ok().and_then(|mut f| f.take()) {
++            Some(frame) if !frame_fits(&frame, w, h) => Err(()),
++            frame => Ok(frame),
++        }
++    }
++
++    /// Give a frame back to the shared buffer, unless the decoder has delivered a newer one meanwhile.
++    fn return_frame(&mut self, frame: Option<Vec<u8>>) {
++        if let Some(frame) = frame
++            && let Ok(mut fb) = self.frame_buffer.lock()
++            && fb.is_none()
++        {
++            *fb = Some(frame);
++        }
++    }
++
++    fn end_fade(&mut self) {
++        self.prev_frame = None;
++        self.fade_start = None;
++        self.fade_requested = None;
++    }
++
++    /// One step of the cross-fade. `None`: no fade is running, draw normally. `Some(frame)`: the
++    /// picture to show is in `self.blend_buffer` (exactly `src_w` x `src_h`), and `frame` goes back
++    /// with `return_frame`.
++    ///
++    /// The previous picture is held until the new source delivers its first frame; the fade runs from
++    /// that moment. A frame that does not have the size it is labelled with is never read.
++    fn fade_step(&mut self, src_w: u32, src_h: u32) -> Option<Option<Vec<u8>>> {
++        let requested = self.fade_requested?;
++        let (prev_w, prev_h) = (self.prev_decode_w, self.prev_decode_h);
++        let prev_fits = self.prev_frame.as_deref().is_some_and(|prev| frame_fits(prev, prev_w, prev_h));
++        if !prev_fits || src_w == 0 || src_h == 0 {
++            self.end_fade();
++            return None;
++        }
++        let frame_data = self
++            .frame_buffer
++            .lock()
++            .ok()
++            .and_then(|mut f| f.take())
++            .filter(|frame| frame_fits(frame, src_w, src_h));
++        if self.fade_start.is_none() {
++            if frame_data.is_some() {
++                self.fade_start = Some(std::time::Instant::now());
++            } else if requested.elapsed().as_millis() >= FADE_WAIT_MS {
++                // The new source shows nothing: keep the previous picture as the still image.
++                if (prev_w, prev_h) == (src_w, src_h) {
++                    let prev = self.prev_frame.take();
++                    self.return_frame(prev);
++                }
++                self.end_fade();
++                return None;
++            }
++        }
++        let elapsed = self.fade_start.map_or(0, |start| start.elapsed().as_millis());
++        if elapsed >= FADE_DURATION_MS {
++            self.end_fade();
++            self.return_frame(frame_data);
++            return None;
++        }
++        let prev = self.prev_frame.as_deref()?;
++        let prev: &[u8] = if (prev_w, prev_h) == (src_w, src_h) {
++            prev
++        } else {
++            self.scaled_prev_buffer.resize(src_w as usize * src_h as usize * 4, 0);
++            blit_stretch(prev, prev_w, prev_h, &mut self.scaled_prev_buffer, src_w, src_h);
++            &self.scaled_prev_buffer
++        };
++        match frame_data.as_deref() {
++            Some(new) => blend_frames(prev, new, &mut self.blend_buffer, fade_alpha(elapsed)),
++            None => {
++                self.blend_buffer.clear();
++                self.blend_buffer.extend_from_slice(prev);
+             }
+         }
++        Some(frame_data)
+     }
+ 
+     fn draw_output_by_surface(
+@@ -734,56 +816,30 @@ impl WallpaperRenderer {
+         let src_w = self.decode_width;
+         let src_h = self.decode_height;
+         let span = self.span_mode;
+-        let playing = self.is_playing || self.fade_start.is_some();
++        let playing = self.is_playing || self.prev_frame.is_some();
+         let fit_mode = self.fit_mode;
+         let (bb_origin, bb_size) = self.bounding_box();
+ 
+-        // Cross-fade path: reuses self.blend_buffer to avoid per-frame allocation
+-        if let (Some(prev), Some(start)) = (&self.prev_frame, self.fade_start) {
+-            let elapsed = start.elapsed().as_millis();
+-            if elapsed >= FADE_DURATION_MS {
+-                self.prev_frame = None;
+-                self.fade_start = None;
+-            } else {
+-                let frame_data = self.frame_buffer.lock().ok().and_then(|mut f| f.take());
+-                if let Some(ref new_frame) = frame_data {
+-                    let alpha = elapsed as f32 / FADE_DURATION_MS as f32;
+-                    if self.prev_decode_w == src_w && self.prev_decode_h == src_h {
+-                        blend_frames(prev, new_frame, &mut self.blend_buffer, alpha);
+-                    } else {
+-                        let expected = (src_w as usize) * (src_h as usize) * 4;
+-                        self.scaled_prev_buffer.resize(expected, 0);
+-                        blit_stretch(prev, self.prev_decode_w, self.prev_decode_h, &mut self.scaled_prev_buffer, src_w, src_h);
+-                        blend_frames(&self.scaled_prev_buffer, new_frame, &mut self.blend_buffer, alpha);
+-                    }
+-                } else {
+-                    self.blend_buffer.clear();
+-                    self.blend_buffer.extend_from_slice(prev);
+-                }
+-                if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
+-                    draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+-                }
+-                if let Some(frame) = frame_data {
+-                    if let Ok(mut fb) = self.frame_buffer.lock() {
+-                        *fb = Some(frame);
+-                    }
+-                }
+-                return;
++        // Cross-fade path: the picture is prepared in self.blend_buffer, at the current decode size.
++        if let Some(frame_data) = self.fade_step(src_w, src_h) {
++            if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
++                draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+             }
++            self.return_frame(frame_data);
++            return;
+         }
+ 
+         // Swap frame out quickly to minimize lock contention
+-        let frame_data = self.frame_buffer.lock().ok().and_then(|mut f| f.take());
++        let Ok(frame_data) = self.take_frame(src_w, src_h) else {
++            self.request_frame(qh);
++            return;
++        };
+ 
+         if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
+             draw_single_output(os, frame_data.as_deref(), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+         }
+ 
+-        if let Some(frame) = frame_data {
+-            if let Ok(mut fb) = self.frame_buffer.lock() {
+-                *fb = Some(frame);
+-            }
+-        }
++        self.return_frame(frame_data);
+     }
+ 
+     /// Start the frame callback loop on all outputs.
+@@ -799,23 +855,22 @@ impl WallpaperRenderer {
+     fn handle_command(&mut self, cmd: Command, qh: &QueueHandle<Self>) {
+         match cmd {
+             Command::SetSource(path) => {
+-                // Snapshot current frame for cross-fade — take() then clone
+-                // outside the lock to minimize mutex hold time
+-                if self.decode_width > 0 && self.decode_height > 0 {
+-                    let taken = self.frame_buffer.lock().ok().and_then(|mut fb| fb.take());
+-                    if let Some(frame) = taken {
+-                        self.prev_frame = Some(frame.clone());
++                // The old source stops first, so that the next frame in the shared buffer can only
++                // come from the new one.
++                if let Some(p) = self.pipeline.take() {
++                    p.stop();
++                }
++                // Keep the current picture for the cross-fade, if it is what its size says it is.
++                let taken = self.frame_buffer.lock().ok().and_then(|mut fb| fb.take());
++                match taken {
++                    Some(frame) if frame_fits(&frame, self.decode_width, self.decode_height) => {
++                        self.prev_frame = Some(frame);
+                         self.prev_decode_w = self.decode_width;
+                         self.prev_decode_h = self.decode_height;
+-                        self.fade_start = Some(std::time::Instant::now());
+-                        // Put the frame back for GStreamer
+-                        if let Ok(mut fb) = self.frame_buffer.lock() {
+-                            *fb = Some(frame);
+-                        }
++                        self.fade_start = None;
++                        self.fade_requested = Some(std::time::Instant::now());
+                     }
+-                }
+-                if let Some(p) = self.pipeline.take() {
+-                    p.stop();
++                    _ => self.end_fade(),
+                 }
+                 // Selecting a source implies the user wants it playing.
+                 self.user_intent = UserIntent::Playing;
+@@ -1063,9 +1118,23 @@ impl WallpaperRenderer {
+         }
+         if new_w != self.decode_width || new_h != self.decode_height {
+             tracing::info!("Decode resolution: {}x{}", new_w, new_h);
++            let (old_w, old_h) = (self.decode_width, self.decode_height);
+             self.decode_width = new_w;
+             self.decode_height = new_h;
+             self.recreate_pipeline_if_active();
++            // The frame still waiting has the old size: bring it to the new one, so that the
++            // picture stays up until the new pipeline delivers, and nothing reads it with the wrong size.
++            if let Ok(mut fb) = self.frame_buffer.lock()
++                && let Some(frame) = fb.take()
++            {
++                if frame_fits(&frame, new_w, new_h) {
++                    *fb = Some(frame);
++                } else if frame_fits(&frame, old_w, old_h) {
++                    let mut scaled = vec![0; new_w as usize * new_h as usize * 4];
++                    blit_stretch(&frame, old_w, old_h, &mut scaled, new_w, new_h);
++                    *fb = Some(scaled);
++                }
++            }
+         }
+     }
+ 
+@@ -1402,7 +1471,7 @@ impl CompositorHandler for WallpaperRenderer {
+             // New GStreamer frame — draw ALL outputs to keep them in sync.
+             // swap(false) ensures only the first callback per vsync does this.
+             self.draw_all_outputs(qh);
+-        } else if self.fade_start.is_some() {
++        } else if self.prev_frame.is_some() {
+             // Cross-fade in progress — only draw the requesting output to avoid N² work
+             self.draw_output_by_surface(surface, qh);
+         } else if self.is_playing {
+@@ -1740,3 +1809,69 @@ mod tests {
+         assert_eq!(FitMode::from_str(""), FitMode::Zoom);
+     }
+ }
++
++#[cfg(test)]
++mod frame_gate_tests {
++    use super::*;
++
++    #[test]
++    fn a_frame_fits_only_its_own_size() {
++        let frame = vec![0u8; 4 * 3 * 4];
++        assert!(frame_fits(&frame, 4, 3));
++        assert!(!frame_fits(&frame, 3, 5));
++        assert!(!frame_fits(&frame, 8, 3));
++        assert!(!frame_fits(&frame, 0, 3));
++        assert!(!frame_fits(&[], 0, 0));
++        assert!(!frame_fits(&frame, u32::MAX, u32::MAX));
++    }
++
++    /// What crashed the daemon on a display scale change: a frame of the old size, read with the
++    /// new size. The gate refuses it; the unguarded stretch would index past the end.
++    #[test]
++    fn a_frame_labelled_with_a_larger_size_is_refused() {
++        let old_size_frame = vec![7u8; 100 * 50 * 4];
++        assert!(!frame_fits(&old_size_frame, 120, 60));
++        let result = std::panic::catch_unwind(|| {
++            let mut dst = vec![0u8; 10 * 10 * 4];
++            blit_stretch(&old_size_frame, 120, 60, &mut dst, 10, 10);
++        });
++        assert!(result.is_err(), "the stretch itself does not check: callers must use frame_fits");
++    }
++
++    #[test]
++    fn blending_two_sizes_shows_the_new_frame() {
++        let old = vec![10u8; 16];
++        let new = vec![200u8; 32];
++        let mut dst = Vec::new();
++        blend_frames(&old, &new, &mut dst, 0.5);
++        assert_eq!(dst, new);
++    }
++
++    #[test]
++    fn blending_runs_from_the_old_frame_to_the_new_one() {
++        let old = vec![0u8; 8];
++        let new = vec![255u8; 8];
++        let mut dst = Vec::new();
++        blend_frames(&old, &new, &mut dst, fade_alpha(0));
++        assert_eq!(&dst[..3], &[0, 0, 0]);
++        blend_frames(&old, &new, &mut dst, fade_alpha(FADE_DURATION_MS / 2));
++        assert!((120..=135).contains(&dst[0]));
++        blend_frames(&old, &new, &mut dst, fade_alpha(FADE_DURATION_MS));
++        assert!(dst[0] >= 254);
++    }
++
++    #[test]
++    fn the_fade_is_eased_and_stays_in_range() {
++        assert_eq!(fade_alpha(0), 0.0);
++        assert_eq!(fade_alpha(FADE_DURATION_MS), 1.0);
++        assert_eq!(fade_alpha(FADE_DURATION_MS * 3), 1.0);
++        assert!(fade_alpha(FADE_DURATION_MS / 4) < 0.25);
++        assert!(fade_alpha(FADE_DURATION_MS * 3 / 4) > 0.75);
++        let mut last = 0.0;
++        for ms in (0..=FADE_DURATION_MS).step_by(50) {
++            let a = fade_alpha(ms);
++            assert!(a >= last);
++            last = a;
++        }
++    }
++}
+-- 
+2.98.0
+
