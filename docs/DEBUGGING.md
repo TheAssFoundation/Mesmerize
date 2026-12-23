@@ -3,6 +3,22 @@ Debugging COSMIC
 
 An assortment of useful tools and settings for debugging COSMIC.
 
+## Mesmerize: check after every installed build
+
+After installing a build and rebooting (or logging out and in), check what went wrong since this boot:
+
+```
+journalctl -b -p 3
+```
+
+`-b` limits it to the current boot (`-b -1` is the boot before), `-p 3` hides everything below an error.
+No `sudo` is needed for the desktop's admin user. A build is not called healthy before this has been read
+and every new line explained; compare against `-b -1` to tell new lines from old ones.
+
+`scripts/boot-check.sh` runs that command and adds what it cannot show: the state of every supervised
+session service from the recovery ledger (`~/.local/state/mesmerize/recovery/ledger.json`), failed units,
+units systemd dropped to break an ordering cycle, and core dumps since boot.
+
 ## Logs
 Cosmic-comp, cosmic-panel, and other components log to `stderr`, as well as journald (if present).
 

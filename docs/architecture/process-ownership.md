@@ -190,6 +190,13 @@ nothing left. The first nested run is what exposed the lock-screen fault describ
 Open from that run: cosmic-osd does not answer `Peer.Ping` there (it does on the live session), so it is
 shown as degraded.
 
+First real login (2026-12-23, HDR session, package mz2): all 12 components ready, no failure, no restart, a
+scope per component. One wrong "cosmic-osd is not responding" notice: cosmic-osd holds
+`com.system76.CosmicOsd` on a connection that serves no objects and never answers there. Since mz3 its
+health is probed on `com.system76.CosmicOnScreenDisplay` (its application connection). Lesson for the
+table in `services.rs`: a name being owned says nothing about Ping being answered on it; check each one on
+a real session (`scripts/boot-check.sh`).
+
 Not tested, or not built:
 
 - A real login with the packaged (systemd, logind) build, and the HDR session.

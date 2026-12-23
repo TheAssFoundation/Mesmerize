@@ -3070,16 +3070,17 @@ index 0000000..a541d8a
 +}
 diff --git a/src/recovery/services.rs b/src/recovery/services.rs
 new file mode 100644
-index 0000000..42cf1fa
+index 0000000..d82e630
 --- /dev/null
 +++ b/src/recovery/services.rs
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,128 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The services cosmic-session supervises, with the readiness and health
 +//! criteria each one declares.
 +//!
 +//! The bus names were read from a running COSMIC 1.12.0 session (each name
-+//! owned by the component's own process, each answering Peer.Ping). Names
++//! owned by the component's own process, each answering Peer.Ping, except
++//! cosmic-osd: see `osd`). Names
 +//! that other software may hold instead (FileManager1, ScreenSaver) are not
 +//! used as criteria. Components without a name of their own can only declare
 +//! "has stayed up": their health stays unverified, and is shown as such.
@@ -3156,6 +3157,17 @@ index 0000000..42cf1fa
 +	def
 +}
 +
++/// cosmic-osd holds `com.system76.CosmicOsd` on a connection that serves no
++/// objects, so nothing answers a Ping sent there (seen on the first real
++/// login: a wrong "not responding" notice). The name still shows that it has
++/// come up. Its application connection, which holds
++/// `com.system76.CosmicOnScreenDisplay`, does answer.
++fn osd() -> ServiceDef {
++	let mut def = named("cosmic-osd", "com.system76.CosmicOsd");
++	def.spec.probe = HealthProbe::DbusPing("com.system76.CosmicOnScreenDisplay".to_string());
++	def
++}
++
 +/// In start order (the order upstream cosmic-session uses).
 +pub fn session_services() -> Vec<ServiceDef> {
 +	let mut screen_reader = unnamed(SCREEN_READER);
@@ -3181,7 +3193,7 @@ index 0000000..42cf1fa
 +		named("cosmic-app-library", "com.system76.CosmicAppLibrary"),
 +		named("cosmic-launcher", "com.system76.CosmicLauncher"),
 +		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
-+		named("cosmic-osd", "com.system76.CosmicOsd"),
++		osd(),
 +		named("cosmic-osk", "com.system76.CosmicOSK"),
 +		unnamed("cosmic-bg"),
 +		locker(),
@@ -5203,10 +5215,10 @@ index 0000000..1041d08
 +    main()
 diff --git a/tests/support/fake.rs b/tests/support/fake.rs
 new file mode 100644
-index 0000000..b6bac22
+index 0000000..3029d48
 --- /dev/null
 +++ b/tests/support/fake.rs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,143 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Stand-in for the compositor and for every session component, for the
 +//! recovery fault-injection tests. What it does is decided by the name it is
@@ -5327,7 +5339,21 @@ index 0000000..b6bac22
 +	};
 +	// zbus answers Peer.Ping only once its object server runs, as it does in
 +	// the real components (they all serve objects).
-+	if let Some(conn) = &_conn {
++	// cosmic-osd is the exception, and the stand-in copies it: nothing answers
++	// on the connection that holds CosmicOsd; its application connection
++	// (CosmicOnScreenDisplay) does.
++	let mut _app_conn = None;
++	if name == "cosmic-osd" {
++		if _conn.is_some() {
++			let app = zbus::connection::Builder::session()
++				.name("com.system76.CosmicOnScreenDisplay")
++				.build()
++				.await
++				.expect("bus name");
++			_ = app.object_server();
++			_app_conn = Some(app);
++		}
++	} else if let Some(conn) = &_conn {
 +		_ = conn.object_server();
 +	}
 +	if let Some((code, after)) = exit {
