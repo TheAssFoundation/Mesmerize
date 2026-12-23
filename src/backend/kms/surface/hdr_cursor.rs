@@ -45,8 +45,10 @@ static DISABLED: LazyLock<bool> =
     LazyLock::new(|| crate::utils::env::bool_var("COSMIC_HDR_SOFTWARE_CURSOR").unwrap_or(false));
 
 /// Whether HDR outputs get their cursor as a separate, already encoded element.
+///
+/// Mesmerize: also switched off live by `cursor_plane = false` in the glass store.
 pub fn enabled() -> bool {
-    !*DISABLED
+    !*DISABLED && crate::backend::render::glass::current().cursor_plane
 }
 
 /// What the encoded pixels depend on besides the cursor image.
