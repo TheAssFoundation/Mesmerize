@@ -56,7 +56,7 @@ _top=${COSMIC_HDR_TOP:-abcab22e764f450699ee94d62e909a74ec9ec17b}
 # + Automatic VRR policy f0d8a489a
 _comp=${COSMIC_HDR_COMP:-f0d8a489ac0d18e3fd483808571dc713869c9405}
 # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
-_smithay=${COSMIC_HDR_SMITHAY:-6b257996659a6eaa7b8137eab18f3e7f56900eab}
+_smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
 # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
 _settings=${COSMIC_HDR_SETTINGS:-4e4f595ec9d6adb9c08979f7169565c4399a024b}
 _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
@@ -152,6 +152,10 @@ package() {
   DESTDIR="$pkgdir" \
     sh packaging/install-files.sh
   install -Dm0644 README.md "$pkgdir/usr/share/doc/cosmic-hdr/README.md"
+  # Mesmerize: "Match all applications to desktop theme" is on by default. libcosmic reads a packaged
+  # default from $XDG_DATA_DIRS/cosmic/<id>/v<N>/<key>, so every COSMIC reader sees it on a fresh install.
+  install -Dm0644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global \
+    "$pkgdir/usr/share/cosmic/com.system76.CosmicTk/v1/apply_theme_global"
   # Upstream notices: COSMIC and COSMIC HDR (GPL-3.0-only), Smithay (MIT),
   # libdisplay-info (MIT; headers compiled in).
   install -Dm0644 cosmic-comp/LICENSE "$pkgdir/usr/share/licenses/$pkgname/cosmic-comp-LICENSE"

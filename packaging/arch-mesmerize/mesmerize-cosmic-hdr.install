@@ -7,14 +7,14 @@ _source_install() {
 }
 
 post_install() {
-  echo 'Log out and pick "COSMIC (HDR)" at the login screen.'
+  echo 'Log out and pick "Mesmerize" (plain) or "MesmerizeHDR" at the login screen.'
   echo 'HDR is switched on per display in Settings -> Displays, or with `cosmic-hdr on`.'
-  /usr/bin/start-cosmic-hdr --check || true
+  /usr/bin/start-mesmerize --check || true
   _source_install
 }
 
 post_upgrade() {
-  echo 'The new build runs from the next login to "COSMIC (HDR)".'
-  /usr/bin/start-cosmic-hdr --check || true
+  echo 'The new build runs from the next login to "MesmerizeHDR".'
+  /usr/bin/start-mesmerize --check || true
   _source_install
 }
