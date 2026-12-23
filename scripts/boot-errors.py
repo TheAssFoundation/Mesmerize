@@ -23,7 +23,7 @@ SUBS = [
     (re.compile(r"/dev/shm/[^/\s]+"), "/dev/shm/<tmp>"),
     (re.compile(r"\b0x[0-9a-f]+\b", re.I), "<hex>"),
     (re.compile(r"\b[0-9a-f]{12,}\b", re.I), "<hash>"),
-    (re.compile(r"(?<![A-Za-z])\d+"), "N"),
+    (re.compile(r"(?<![A-Za-z0-9])\d+"), "N"),
 ]
 
 
