@@ -57,6 +57,13 @@ impl RecoveryService {
 		}
 	}
 
+	/// The user's switch for automatic recovery. Off: failed services are
+	/// recorded and reported but not restarted. Kept across sessions.
+	async fn set_protection(&self, on: bool) -> bool {
+		self.recovery.set_protection(on);
+		true
+	}
+
 	/// Start a service that was stopped.
 	async fn start(&self, service: &str) -> bool {
 		self.recovery.knows(service) && {

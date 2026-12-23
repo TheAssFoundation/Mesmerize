@@ -229,6 +229,8 @@ pub enum Notice {
 	Degraded,
 	/// Back in service after one of the above was reported.
 	Recovered,
+	/// Failed while the user's switch was off: not restarted.
+	Unprotected,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,6 +376,9 @@ pub struct Engine {
 	/// Start order, as declared.
 	order: Vec<String>,
 	session_ending: bool,
+	/// The user's switch. Off: a failed service is recorded and reported, and
+	/// stays down until it is started by hand or the switch is on again.
+	protection: bool,
 }
 
 impl Engine {
@@ -388,7 +393,35 @@ impl Engine {
 			services,
 			order,
 			session_ending: false,
+			protection: true,
 		}
+	}
+
+	pub fn protection(&self) -> bool {
+		self.protection
+	}
+
+	/// The user's switch for automatic recovery. Switching it on tries every
+	/// service again that failed while it was off.
+	pub fn set_protection(&mut self, on: bool, now: Millis) -> Vec<Action> {
+		let mut out = Vec::new();
+		let was = std::mem::replace(&mut self.protection, on);
+		if on && !was {
+			let held: Vec<String> = self
+				.order
+				.iter()
+				.filter(|id| {
+					self.services.get(*id).is_some_and(|s| {
+						s.phase == Phase::Quarantined && s.notified == Some(Notice::Unprotected)
+					})
+				})
+				.cloned()
+				.collect();
+			for id in held {
+				self.launch(&id, now, &mut out);
+			}
+		}
+		out
 	}
 
 	pub fn service(&self, id: &str) -> Option<&Service> {
@@ -760,6 +793,7 @@ impl Engine {
 
 	/// The process ended, or could not be spawned.
 	pub fn exited(&mut self, id: &str, exit: ExitInfo, now: Millis) -> Vec<Action> {
+		let protection = self.protection;
 		let mut out = Vec::new();
 		let mut missing = self.deps_not_ready(id);
 		missing.extend(exit.external_down.iter().cloned());
@@ -840,7 +874,18 @@ impl Engine {
 		});
 
 		let was_trial = s.quarantine_retries > 0 || s.notified == Some(Notice::Quarantined);
-		if !counts {
+		if counts && !protection {
+			// The user switched automatic recovery off: record, tell, and wait
+			// for the user (no deadline, so no retry by itself).
+			s.set(Phase::Quarantined, now, None);
+			if s.notified != Some(Notice::Unprotected) {
+				s.notified = Some(Notice::Unprotected);
+				out.push(Action::Notify {
+					id: id.to_string(),
+					notice: Notice::Unprotected,
+				});
+			}
+		} else if !counts {
 			// Resume by itself when the dependency is back.
 			s.waiting_on = missing;
 			s.set(Phase::WaitingDependency, now, None);

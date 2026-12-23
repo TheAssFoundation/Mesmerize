@@ -657,8 +657,13 @@ fn dead_notification_socket_restarts_the_pair_once_and_is_no_failure() {
 	let notifications = s.pid("cosmic-notifications");
 	let failures_before = s.history().len();
 	// Three complaints in a row, as three notifications would produce.
+	// The first one already has it restarted, so the later ones may find the
+	// process gone: that is the point, and not an error of the test.
 	for _ in 0..3 {
-		signal(notifications, "USR1");
+		_ = std::process::Command::new("kill")
+			.args(["-USR1", &notifications.to_string()])
+			.stderr(std::process::Stdio::null())
+			.status();
 	}
 	let took = s.wait("both back with a new socket", 8_000, |s| {
 		s.pid("cosmic-panel") != panel

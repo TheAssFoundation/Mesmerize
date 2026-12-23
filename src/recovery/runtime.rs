@@ -46,6 +46,7 @@ enum Msg {
 	UserStart(String),
 	UserStop(String),
 	Retry(String),
+	SetProtection(bool),
 	Exited {
 		id: String,
 		generation: u64,
@@ -118,6 +119,10 @@ impl Handle {
 
 	pub fn retry(&self, id: &str) {
 		_ = self.tx.send(Msg::Retry(id.to_string()));
+	}
+
+	pub fn set_protection(&self, on: bool) {
+		_ = self.tx.send(Msg::SetProtection(on));
 	}
 
 	/// The ledger as JSON, as it is right now.
@@ -208,9 +213,13 @@ pub fn spawn(
 	let (tx, rx) = mpsc::unbounded_channel();
 	let ids = Arc::new(defs.iter().map(|d| d.spec.id.clone()).collect::<Vec<_>>());
 	let stop_timeout = Duration::from_millis(policy.stop_timeout_ms);
-	let engine = Engine::new(policy, defs.iter().map(|d| d.spec.clone()).collect());
+	let mut engine = Engine::new(policy, defs.iter().map(|d| d.spec.clone()).collect());
 	let ledger_path = Ledger::path();
 	let mut ledger = Ledger::load(&ledger_path);
+	if !ledger.protection {
+		warn!("process protection is switched off (Settings, System & Accounts): failed services are not restarted");
+		_ = engine.set_protection(false, 0);
+	}
 	let now_unix_ms = SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map(|d| d.as_millis() as u64)
@@ -315,6 +324,13 @@ impl Supervisor {
 			Msg::UserStart(id) => self.engine.user_start(&id, now),
 			Msg::UserStop(id) => self.engine.user_stop(&id, now),
 			Msg::Retry(id) => self.engine.retry(&id, now),
+			Msg::SetProtection(on) => {
+				if on != self.engine.protection() {
+					warn!("process protection switched {} by the user", if on { "on" } else { "off" });
+				}
+				self.ledger.protection = on;
+				self.engine.set_protection(on, now)
+			}
 			Msg::Exited {
 				id,
 				generation,
@@ -774,6 +790,13 @@ impl Supervisor {
 			Notice::Degraded => (
 				format!("{id} is not responding"),
 				"It is running but does not answer its health check.".to_string(),
+			),
+			Notice::Unprotected => (
+				format!("{id} stopped working"),
+				format!(
+					"It failed (cause: {class}) and was not restarted, because Process protection \
+					 is switched off. Switch it on in Settings, System & Accounts, to bring it back."
+				),
 			),
 			Notice::Recovered => (
 				format!("{id} is working again"),

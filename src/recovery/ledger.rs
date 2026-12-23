@@ -17,6 +17,10 @@ pub const STDERR_LINES: usize = 20;
 /// Characters kept of each such line.
 pub const STDERR_LINE_CHARS: usize = 240;
 
+fn on() -> bool {
+	true
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Ledger {
 	pub version: u32,
@@ -24,6 +28,9 @@ pub struct Ledger {
 	pub supervisor: String,
 	pub updated_unix: u64,
 	pub session_started_unix: u64,
+	/// The user's switch for automatic recovery (kept across sessions).
+	#[serde(default = "on")]
+	pub protection: bool,
 	/// Dependencies outside the managed set, by name, and whether they are up.
 	pub external: Vec<External>,
 	pub services: Vec<ServiceEntry>,
@@ -155,6 +162,7 @@ impl Ledger {
 		let fresh = || Self {
 			version: LEDGER_VERSION,
 			next_seq: 1,
+			protection: true,
 			..Self::default()
 		};
 		let Ok(text) = std::fs::read_to_string(path) else {
