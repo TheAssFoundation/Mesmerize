@@ -53,6 +53,9 @@ const POLICY: &str = r#"{
 
 struct Session {
 	dir: PathBuf,
+	/// Folder of the bus socket. Kept short and apart from `dir`: a socket
+	/// path may be at most 107 bytes, and TMPDIR can be long.
+	bus_dir: PathBuf,
 	bus: Child,
 	bus_address: String,
 	session: Option<Child>,
@@ -77,6 +80,18 @@ impl Session {
 			std::os::unix::fs::symlink(fake, dir.join("bin").join(name)).unwrap();
 		}
 		std::fs::write(dir.join("policy.json"), POLICY).unwrap();
+		static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+		let bus_dir = PathBuf::from(format!(
+			"/tmp/mzr-{}-{}",
+			std::process::id(),
+			NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+		));
+		std::fs::create_dir(&bus_dir).unwrap();
+		std::fs::set_permissions(
+			&bus_dir,
+			std::os::unix::fs::PermissionsExt::from_mode(0o700),
+		)
+		.unwrap();
 		// A session bus that can start nothing by itself.
 		std::fs::write(
 			dir.join("bus.conf"),
@@ -92,7 +107,7 @@ impl Session {
     <allow own="*"/>
   </policy>
 </busconfig>"#,
-				dir.join("run").display()
+				bus_dir.display()
 			),
 		)
 		.unwrap();
@@ -120,6 +135,7 @@ impl Session {
 
 		let mut me = Self {
 			dir,
+			bus_dir,
 			bus,
 			bus_address,
 			session: None,
@@ -311,6 +327,7 @@ impl Drop for Session {
 		}
 		_ = self.bus.kill();
 		_ = self.bus.wait();
+		_ = std::fs::remove_dir_all(&self.bus_dir);
 		if std::thread::panicking() {
 			eprintln!("test folder kept: {}", self.dir.display());
 		} else {

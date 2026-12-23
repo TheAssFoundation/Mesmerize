@@ -31,7 +31,9 @@ class World:
         for name in COMPONENTS + ["fake-comp"]:
             os.symlink(fake, os.path.join(self.dir, "bin", name))
         conf = os.path.join(self.dir, "bus.conf")
-        open(conf, "w").write(BUS_CONF.format(run=os.path.join(self.dir, "run")))
+        # Short and apart from TMPDIR: a socket path may be at most 107 bytes.
+        self.bus_dir = tempfile.mkdtemp(prefix="mzr-", dir="/tmp")
+        open(conf, "w").write(BUS_CONF.format(run=self.bus_dir))
         self.bus = subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork", "--print-address=1"],
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         address = self.bus.stdout.readline().strip()
@@ -72,6 +74,7 @@ class World:
             self.session.wait()
         self.bus.kill()
         self.bus.wait()
+        shutil.rmtree(self.bus_dir, ignore_errors=True)
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -133,7 +136,7 @@ def main():
     result["session_end_survivors"] = len(survivors)
     for pid in survivors:  # ours: started by this script's session
         os.kill(pid, signal.SIGKILL)
-    w.bus.kill(); w.bus.wait(); shutil.rmtree(w.dir, ignore_errors=True)
+    w.bus.kill(); w.bus.wait(); shutil.rmtree(w.bus_dir, ignore_errors=True); shutil.rmtree(w.dir, ignore_errors=True)
 
     print(json.dumps(result))
 
