@@ -116,6 +116,7 @@ impl BlurShaders {
                 UniformName::new("noise", UniformType::_1f),
                 UniformName::new("lens", UniformType::_4f),
                 UniformName::new("lens2", UniformType::_4f),
+                UniformName::new("lens3", UniformType::_4f),
             ]
             .into_iter()
             .chain(color::uniform_names())
@@ -146,7 +147,7 @@ pub struct BlurState {
     pub passes: usize,
     pub region: Vec<Rectangle<i32, Logical>>,
     /// The lens uniforms last drawn with: a change is damage.
-    pub lens: ([f32; 4], [f32; 4]),
+    pub lens: ([f32; 4], [f32; 4], [f32; 4]),
     pub commit: CommitCounter,
 }
 
@@ -162,7 +163,7 @@ impl Default for BlurState {
             offset: 0.,
             passes: 0,
             region: Vec::new(),
-            lens: ([0.; 4], [0.; 4]),
+            lens: ([0.; 4], [0.; 4], [0.; 4]),
             commit: CommitCounter::default(),
         }
     }
@@ -232,6 +233,40 @@ impl BlurElement {
         )
     }
 
+    /// Glass behind a surface that did not ask for it (a desktop widget): the whole `geometry`.
+    /// `None` when the surface has its own blur region, which `from_surface` handles.
+    pub fn forced<R: ImportAll + AsGlowRenderer>(
+        renderer: &mut R,
+        states: &SurfaceData,
+        geometry: Rectangle<f64, Logical>,
+        output_scale: f64,
+        radii: [u8; 4],
+        strength: usize,
+    ) -> Result<Option<Self>, R::Error> {
+        if states
+            .cached_state
+            .get::<ComputedBlurRegionCachedState>()
+            .current()
+            .blur_region
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let state = states
+            .data_map
+            .get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
+        let region = vec![Rectangle::from_size(geometry.size.to_i32_round())];
+        Self::internal(
+            renderer,
+            &mut state.lock().unwrap(),
+            geometry,
+            &region,
+            output_scale,
+            radii,
+            strength,
+        )
+    }
+
     pub fn internal<R: ImportAll + AsGlowRenderer>(
         renderer: &mut R,
         state: &mut BlurState,
@@ -265,10 +300,13 @@ impl BlurElement {
         };
         let input_to_geo = Mat3::from(geo_scale * geo_translation);
 
-        let lens = glass::current().uniforms((radius / output_scale) as f32);
+        let glass = glass::current();
+        let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
+        let lens = (lens1, lens2, glass.uniforms3());
         let uniforms = vec![
             Uniform::new("lens", lens.0),
             Uniform::new("lens2", lens.1),
+            Uniform::new("lens3", lens.2),
             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
             Uniform::new(
                 "corner_radius",

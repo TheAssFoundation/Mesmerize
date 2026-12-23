@@ -1245,7 +1245,7 @@ impl<P: Program + Send + 'static> IcedElement<P> {
                     ),
                     scale.x,
                     radii,
-                    (internal_ref.theme.cosmic().frosted as u8 + 1) as usize,
+                    crate::backend::render::glass::strength((internal_ref.theme.cosmic().frosted as u8 + 1) as usize),
                 ) {
                     Ok(Some(elem)) => {
                         if let Some(push_below) = push_below {

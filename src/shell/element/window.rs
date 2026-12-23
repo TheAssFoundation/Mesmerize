@@ -369,7 +369,7 @@ impl CosmicWindow {
 
         self.0.with_program(|p| {
             let frosted = if p.theme.cosmic().frosted_windows {
-                (p.theme.cosmic().frosted as u8 + 1) as usize
+                crate::backend::render::glass::strength((p.theme.cosmic().frosted as u8 + 1) as usize)
             } else {
                 0
             };
@@ -552,7 +552,7 @@ impl CosmicWindow {
                 radii[1] = 0;
             }
             let frosted = if p.theme.cosmic().frosted_windows {
-                (p.theme.cosmic().frosted as u8 + 1) as usize
+                crate::backend::render::glass::strength((p.theme.cosmic().frosted as u8 + 1) as usize)
             } else {
                 0
             };

@@ -14,7 +14,14 @@ use std::{
 /// As in Mesmer Glass (`src/glass.rs`).
 const BEVEL_DEPTH: f32 = 0.03;
 const BEVEL_WIDTH: f32 = 0.12;
-const ABERRATION: f32 = 0.8;
+/// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
+const ABERRATION: f32 = 0.2;
+/// Corner radius of a widget's glass when the widget does not tell the compositor its own.
+const WIDGET_RADIUS: u8 = 24;
+/// Layer-shell namespaces that get glass without asking for it: eww (GTK's default namespace).
+const WIDGETS: &[&str] = &["gtk-layer-shell", "eww", "mesmer-glass"];
+/// Blur steps the Frost slider spans (see `BLUR_PARAMS` in blur_effect.rs).
+const FROST_STEPS: f32 = 13.0;
 /// The store is looked at again this long after the last look, at most.
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -26,23 +33,58 @@ pub struct Glass {
     pub magnify: f32,
     pub tilt_x: f32,
     pub tilt_y: f32,
+    /// Colour fringe (chromatic aberration) at the rim, 0 to 1.
+    pub aberration: f32,
+    /// Opacity of the glass layer: 0 shows the backdrop untouched.
+    pub reveal: f32,
+    /// The Frost slider, 0 to 1. `None`: the user has not moved it, the theme's frost applies.
+    pub frost: Option<f32>,
+    pub widget_radius: u8,
 }
 
 impl Default for Glass {
     /// The defaults of the applet: LiquidGL.
     fn default() -> Self {
-        Glass { lens: true, refraction: 0.12, magnify: 1.0, tilt_x: 0.0, tilt_y: 0.0 }
+        Glass {
+            lens: true,
+            refraction: 0.12,
+            magnify: 1.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            aberration: ABERRATION,
+            reveal: 1.0,
+            frost: None,
+            widget_radius: WIDGET_RADIUS,
+        }
     }
 }
 
 impl Glass {
     /// The two uniforms of the lens stage. `margin` is how far (logical px) outside the surface the
     /// blurred copy reaches; no sample goes further. A margin of 0 switches the stage off.
+    /// Blur strength for the blur element: the Frost slider when set, else the theme's.
+    pub fn strength(&self, theme: usize) -> usize {
+        match self.frost {
+            Some(frost) => 1 + (frost.clamp(0.0, 1.0) * FROST_STEPS).round() as usize,
+            None => theme,
+        }
+    }
+
+    /// Whether a layer surface with this namespace gets glass behind it without asking.
+    pub fn is_widget(&self, namespace: &str) -> bool {
+        WIDGETS.contains(&namespace)
+    }
+
+    /// Third uniform: reveal, then three unused.
+    pub fn uniforms3(&self) -> [f32; 4] {
+        [self.reveal, 0.0, 0.0, 0.0]
+    }
+
     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
         let neutral = self.refraction == 0.0 && self.magnify == 1.0 && self.tilt_x == 0.0 && self.tilt_y == 0.0;
         let margin = if self.lens && !neutral { margin.max(0.0) } else { 0.0 };
         (
-            [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, ABERRATION],
+            [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
             [self.magnify, self.tilt_x, self.tilt_y, margin],
         )
     }
@@ -65,6 +107,10 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         magnify: number("magnify", 0.5, 2.0, d.magnify),
         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
+        aberration: number("aberration", 0.0, 1.0, d.aberration),
+        reveal: number("reveal", 0.0, 1.0, d.reveal),
+        frost: read("frost").and_then(|text| parse_number(&text, 0.0, 1.0)),
+        widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
     }
 }
 
@@ -93,6 +139,11 @@ pub fn current() -> Glass {
     glass
 }
 
+/// Blur strength with the user's Frost slider applied (`theme` is what the COSMIC theme asks for).
+pub fn strength(theme: usize) -> usize {
+    current().strength(theme)
+}
+
 /// The blur element's draw shader with the lens stage put in: `source` is clipped_surface.frag.
 pub fn lens_shader(source: &str) -> String {
     const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
@@ -106,6 +157,8 @@ const LENS_FUNCTIONS: &str = r"
 // aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
 uniform vec4 lens;
 uniform vec4 lens2;
+// lens3: reveal (opacity of the glass layer), three unused.
+uniform vec4 lens3;
 
 float lens_box(vec2 p, vec2 b, float r) {
     return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
@@ -165,6 +218,7 @@ const LENS_SAMPLE: &str = r"    vec4 color;
     } else {
         color = texture2D(tex, v_coords);
     }
+    color *= lens3.x;
 ";
 
 #[cfg(test)]
@@ -204,7 +258,29 @@ mod tests {
         let neutral = Glass { refraction: 0.0, ..Glass::default() };
         assert_eq!(neutral.uniforms(50.0).1[3], 0.0);
         assert_eq!(Glass::default().uniforms(50.0).1[3], 50.0);
-        assert_eq!(Glass::default().uniforms(50.0).0, [0.12, 0.03, 0.12, 0.8]);
+        assert_eq!(Glass::default().uniforms(50.0).0, [0.12, 0.03, 0.12, 0.2]);
+    }
+
+    #[test]
+    fn frost_is_the_themes_until_the_slider_is_moved() {
+        assert_eq!(from(&[]).strength(2), 2);
+        assert_eq!(from(&[("frost", "0")]).strength(2), 1);
+        assert_eq!(from(&[("frost", "0.5")]).strength(2), 8);
+        assert_eq!(from(&[("frost", "1")]).strength(2), 14);
+    }
+
+    #[test]
+    fn fringe_and_reveal_are_read() {
+        let glass = from(&[("aberration", "0.05"), ("reveal", "0.5")]);
+        assert_eq!(glass.uniforms(10.0).0[3], 0.05);
+        assert_eq!(glass.uniforms3()[0], 0.5);
+        assert_eq!(from(&[]).uniforms3()[0], 1.0);
+    }
+
+    #[test]
+    fn eww_is_a_widget_and_the_panel_is_not() {
+        assert!(Glass::default().is_widget("gtk-layer-shell"));
+        assert!(!Glass::default().is_widget("panel"));
     }
 
     #[test]

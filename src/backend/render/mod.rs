@@ -19,7 +19,7 @@ use crate::{
             shadow::{SHADOW_SHADER, ShadowShader},
             wayland::{
                 SurfaceRenderElement,
-                blur_effect::BlurShaders,
+                blur_effect::{BlurElement, BlurShaders},
                 clipped_surface::{CLIPPING_SHADER, ClippingShader},
                 push_render_elements_from_surface_tree,
             },
@@ -813,7 +813,7 @@ where
         return Ok(Vec::new());
     }
     let theme = shell_ref.theme().clone();
-    let blur_strength = (theme.cosmic().frosted as u8 + 1) as usize;
+    let blur_strength = crate::backend::render::glass::strength((theme.cosmic().frosted as u8 + 1) as usize);
     let scale = output.current_scale().fractional_scale();
     // we don't want to hold a shell lock across `cursor_elements`,
     // that is prone to deadlock with the main-thread on some grabs.
@@ -1007,6 +1007,33 @@ where
                     },
                     None,
                 );
+
+                // Desktop widgets (eww) do not ask for blur: Mesmerize glass goes behind them anyway.
+                let glass = glass::current();
+                if glass.is_widget(layer.namespace()) {
+                    let widget_radii = if radii == [0; 4] {
+                        [glass.widget_radius; 4]
+                    } else {
+                        radii
+                    };
+                    let forced = with_states(layer.wl_surface(), |states| {
+                        BlurElement::forced(
+                            renderer,
+                            states,
+                            padded.to_f64(),
+                            scale,
+                            widget_radii,
+                            blur_strength,
+                        )
+                    });
+                    if let Ok(Some(blur)) = forced {
+                        let elem: SurfaceRenderElement<R> = blur.into();
+                        elements.extend(
+                            crop_to_output(NamespacedElement::new(elem, namespace).into())
+                                .map(Into::into),
+                        );
+                    }
+                }
             }
             Stage::OverrideRedirect { surface, location } => {
                 if let Some(wl_surface) = surface.wl_surface() {
