@@ -688,6 +688,57 @@ fn dead_notification_socket_restarts_the_pair_once_and_is_no_failure() {
 }
 
 #[test]
+fn protection_switch_is_honoured_and_kept_across_sessions() {
+	let s = Session::start("switch");
+	let bus = |on: &str| {
+		let out = Command::new("busctl")
+			.arg(format!("--address={}", s.bus_address))
+			.args([
+				"call",
+				"net.mesmerize.Recovery1",
+				"/net/mesmerize/Recovery1",
+				"net.mesmerize.Recovery1",
+				"SetProtection",
+				"b",
+				on,
+			])
+			.output()
+			.expect("busctl");
+		assert!(
+			out.status.success(),
+			"{}",
+			String::from_utf8_lossy(&out.stderr)
+		);
+	};
+	bus("false");
+	s.wait("switch off in the ledger", 3_000, |s| {
+		s.ledger()["protection"] == false
+	});
+	let osd = s.pid("cosmic-osd");
+	let bystander = s.pid("cosmic-launcher");
+	segv(osd);
+	s.wait("failure recorded, not restarted", 4_000, |s| {
+		s.service("cosmic-osd")["phase"] == "quarantined"
+	});
+	std::thread::sleep(Duration::from_millis(2_500));
+	assert_eq!(
+		s.starts("cosmic-osd").len(),
+		1,
+		"no restart while switched off"
+	);
+	assert_eq!(s.pid("cosmic-launcher"), bystander);
+	assert!(
+		s.session_log().contains("cosmic-osd stopped working"),
+		"the user is told once"
+	);
+	bus("true");
+	s.wait("back after switching on", 5_000, |s| {
+		s.is_ready("cosmic-osd") && s.starts("cosmic-osd").len() == 2
+	});
+	assert_eq!(s.ledger()["protection"], true);
+}
+
+#[test]
 fn concurrent_failures_recover_independently() {
 	let s = Session::start("concurrent");
 	let victims = ["cosmic-osd", "cosmic-bg", "cosmic-launcher", "cosmic-idle"];

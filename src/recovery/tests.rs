@@ -297,24 +297,32 @@ fn protection_off_records_and_reports_but_does_not_restart_until_switched_on() {
 	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
 	sim.start();
 	let acts = sim.engine.set_protection(false, sim.now);
-	sim.run(acts);
-	sim.crash("a");
+	sim.apply(acts);
+	sim.die("a", signal(11));
 	sim.advance(10 * 60_000);
-	assert_eq!(sim.spawn_count("a"), 1, "not restarted while the switch is off");
+	assert_eq!(
+		sim.spawn_count("a"),
+		1,
+		"not restarted while the switch is off"
+	);
 	assert_eq!(sim.phase("a"), Phase::Quarantined);
 	assert_eq!(sim.failures.len(), 1, "the failure is still recorded");
 	assert_eq!(sim.notices, vec![("a".to_string(), Notice::Unprotected)]);
 	assert_eq!(sim.engine.service("a").unwrap().desired, Desired::Running);
-	assert_eq!(sim.phase("b"), Phase::Ready, "the other service is untouched");
+	assert_eq!(
+		sim.phase("b"),
+		Phase::Ready,
+		"the other service is untouched"
+	);
 	// Switching it on brings the service back, and tells the user once.
 	let acts = sim.engine.set_protection(true, sim.now);
-	sim.run(acts);
+	sim.apply(acts);
 	sim.advance(1_000);
 	assert_eq!(sim.spawn_count("a"), 2);
 	assert_eq!(sim.phase("a"), Phase::Ready);
 	assert_eq!(sim.notices.last().unwrap().1, Notice::Recovered);
 	// And from here on failures are recovered again.
-	sim.crash("a");
+	sim.die("a", signal(11));
 	sim.advance(5_000);
 	assert_eq!(sim.spawn_count("a"), 3);
 }

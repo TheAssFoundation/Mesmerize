@@ -217,7 +217,9 @@ pub fn spawn(
 	let ledger_path = Ledger::path();
 	let mut ledger = Ledger::load(&ledger_path);
 	if !ledger.protection {
-		warn!("process protection is switched off (Settings, System & Accounts): failed services are not restarted");
+		warn!(
+			"process protection is switched off (Settings, System & Accounts): failed services are not restarted"
+		);
 		_ = engine.set_protection(false, 0);
 	}
 	let now_unix_ms = SystemTime::now()
@@ -326,7 +328,10 @@ impl Supervisor {
 			Msg::Retry(id) => self.engine.retry(&id, now),
 			Msg::SetProtection(on) => {
 				if on != self.engine.protection() {
-					warn!("process protection switched {} by the user", if on { "on" } else { "off" });
+					warn!(
+						"process protection switched {} by the user",
+						if on { "on" } else { "off" }
+					);
 				}
 				self.ledger.protection = on;
 				self.engine.set_protection(on, now)
