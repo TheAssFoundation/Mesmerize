@@ -118,7 +118,21 @@ async fn main() {
 	};
 	// zbus answers Peer.Ping only once its object server runs, as it does in
 	// the real components (they all serve objects).
-	if let Some(conn) = &_conn {
+	// cosmic-osd is the exception, and the stand-in copies it: nothing answers
+	// on the connection that holds CosmicOsd; its application connection
+	// (CosmicOnScreenDisplay) does.
+	let mut _app_conn = None;
+	if name == "cosmic-osd" {
+		if _conn.is_some() {
+			let app = zbus::connection::Builder::session()
+				.name("com.system76.CosmicOnScreenDisplay")
+				.build()
+				.await
+				.expect("bus name");
+			_ = app.object_server();
+			_app_conn = Some(app);
+		}
+	} else if let Some(conn) = &_conn {
 		_ = conn.object_server();
 	}
 	if let Some((code, after)) = exit {
