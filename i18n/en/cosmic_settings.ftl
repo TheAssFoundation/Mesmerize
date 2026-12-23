@@ -1150,6 +1150,18 @@ legacy-app-scaling = X11 window system application scaling
 
 system = System & accounts
 
+## System: Process protection
+
+process-protection = Process protection
+    .desc = Restart parts of the desktop that stop working.
+    .about = When the panel, the dock, notifications or another part of the desktop crashes or hangs, it is restarted by itself. Off: failures are still recorded and reported, but nothing is restarted.
+    .unavailable = Not available in this session
+
+process-protection-status = Since login
+    .working = Protected parts running
+    .waiting = Stopped after repeated failures
+    .failures = Failures recorded
+
 ## System: About
 
 about = About

@@ -83,6 +83,8 @@ impl SettingsApp {
             PageCommands::AccessibilityOsk => self.pages.page_id::<accessibility::osk::Page>(),
             #[cfg(feature = "page-about")]
             PageCommands::About => self.pages.page_id::<system::about::Page>(),
+            #[cfg(feature = "page-about")]
+            PageCommands::ProcessProtection => self.pages.page_id::<system::protection::Page>(),
             PageCommands::Appearance { command: _ } => {
                 self.pages.page_id::<desktop::appearance::Page>()
             }
@@ -420,6 +422,12 @@ impl cosmic::Application for SettingsApp {
                 #[cfg(feature = "page-accessibility")]
                 crate::pages::Message::Accessibility(message) => {
                     if let Some(page) = self.pages.page_mut::<accessibility::Page>() {
+                        return page.update(message).map(Into::into);
+                    }
+                }
+                #[cfg(feature = "page-about")]
+                crate::pages::Message::Protection(message) => {
+                    if let Some(page) = self.pages.page_mut::<system::protection::Page>() {
                         return page.update(message).map(Into::into);
                     }
                 }

@@ -37,6 +37,8 @@ pub enum Message {
     AccessibilityShortcuts(input::keyboard::shortcuts::ShortcutMessage),
     #[cfg(feature = "page-about")]
     About(system::about::Message),
+    #[cfg(feature = "page-about")]
+    Protection(system::protection::Message),
     Appearance(desktop::appearance::Message),
     AppearanceTheme(desktop::appearance::Message),
     AppearancePreview(Option<cosmic::theme::Theme>),

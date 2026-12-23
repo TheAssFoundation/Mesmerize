@@ -91,6 +91,9 @@ pub enum PageCommands {
     /// About settings page
     #[cfg(feature = "page-about")]
     About,
+    /// Process protection settings page
+    #[cfg(feature = "page-about")]
+    ProcessProtection,
     /// Appearance settings page
     Appearance {
         #[command(subcommand)]
