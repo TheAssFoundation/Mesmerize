@@ -30,9 +30,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-/// Display scale range in percent. One fractional control in 1% steps; no integer presets.
+/// Display scale range in percent, offered in a dropdown in steps of SCALE_STEP.
 const SCALE_MIN: u32 = 50;
-const SCALE_MAX: u32 = 300;
+const SCALE_MAX: u32 = 200;
+const SCALE_STEP: u32 = 10;
+
+/// The scale dropdown: every step from SCALE_MIN to SCALE_MAX, plus the current scale when it is not
+/// one of them (set elsewhere, for example 125%), so that what is applied is always shown as selected.
+fn scale_choices(current: u32) -> (Vec<String>, Vec<u32>, Option<usize>) {
+    let mut values: Vec<u32> = (SCALE_MIN..=SCALE_MAX).step_by(SCALE_STEP as usize).collect();
+    if current != 0 && !values.contains(&current) {
+        values.push(current);
+        values.sort_unstable();
+    }
+    let labels = values.iter().map(|v| format!("{v}%")).collect();
+    let selected = values.iter().position(|v| *v == current);
+    (labels, values, selected)
+}
 
 /// Display color depth options
 #[allow(dead_code)]
@@ -104,6 +118,8 @@ pub enum Message {
     Resolution(usize),
     /// Set the display scale in percent (SCALE_MIN to SCALE_MAX, 1% steps).
     Scale(u32),
+    /// A choice in the scale dropdown, by position.
+    ScaleChoice(usize),
     /// Turn HDR on or off for the active display.
     Hdr(bool),
     /// Set the SDR brightness of the active display, in nits.
@@ -260,6 +276,9 @@ struct Config {
 /// Cached view content for widgets.
 #[derive(Default)]
 struct ViewCache {
+    scale_labels: Vec<String>,
+    scale_values: Vec<u32>,
+    scale_selected: Option<usize>,
     modes: BTreeMap<(u32, u32), Vec<u32>>,
     orientations: [String; 4],
     vrr_modes: Vec<String>,
@@ -694,6 +713,11 @@ impl Page {
             Message::Resolution(option) => return self.set_resolution(option),
 
             Message::Scale(percent) => return self.set_scale(percent),
+            Message::ScaleChoice(index) => {
+                if let Some(percent) = self.cache.scale_values.get(index).copied() {
+                    return self.set_scale(percent);
+                }
+            }
 
             Message::Hdr(enabled) => {
                 if let Some(edit) = self.hdr_edit() {
@@ -1095,7 +1119,9 @@ impl Page {
         self.config.refresh_rate = None;
         self.config.resolution = None;
         self.config.vrr = output.adaptive_sync;
-        self.config.scale = (output.scale * 100.0) as u32;
+        self.config.scale = (output.scale * 100.0).round() as u32;
+        (self.cache.scale_labels, self.cache.scale_values, self.cache.scale_selected) =
+            scale_choices(self.config.scale);
 
         self.cache.modes.clear();
         self.cache.refresh_rates.clear();
@@ -1381,6 +1407,8 @@ impl Page {
         let scale = percent.clamp(SCALE_MIN, SCALE_MAX);
 
         self.config.scale = scale;
+        (self.cache.scale_labels, self.cache.scale_values, self.cache.scale_selected) =
+            scale_choices(scale);
         tasks.push(self.exec_randr(output, Randr::Scale(scale)));
         Task::batch(tasks)
     }
@@ -1833,14 +1861,15 @@ pub fn display_configuration() -> Section<crate::pages::Message> {
                 items.extend(vec![
                     widget::settings::item(
                         &descriptions[scale],
-                        widget::spin_button(
-                            format!("{}%", page.config.scale),
-                            "display scale",
-                            page.config.scale,
-                            1,
-                            SCALE_MIN,
-                            SCALE_MAX,
-                            Message::Scale,
+                        dropdown::popup_dropdown(
+                            &page.cache.scale_labels,
+                            page.cache.scale_selected,
+                            Message::ScaleChoice,
+                            cosmic::iced::window::Id::RESERVED,
+                            Message::Surface,
+                            |a| {
+                                crate::app::Message::PageMessage(crate::pages::Message::Displays(a))
+                            },
                         ),
                     ),
                     widget::settings::item(
@@ -2083,4 +2112,34 @@ fn test_cache_rates() {
     cache_rates(&mut cached, rates);
 
     assert_eq!(cached, vec!["10 Hz", "11 Hz", "100.04 Hz", "100.05 Hz"])
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    #[test]
+    fn ten_percent_steps_from_50_to_200() {
+        let (labels, values, selected) = scale_choices(150);
+        assert_eq!(values.len(), 16);
+        assert_eq!((values[0], values[15]), (50, 200));
+        assert!(values.windows(2).all(|w| w[1] - w[0] == 10));
+        assert_eq!(labels[selected.unwrap()], "150%");
+    }
+
+    #[test]
+    fn a_scale_between_steps_is_listed_and_selected() {
+        let (labels, values, selected) = scale_choices(125);
+        assert_eq!(values.len(), 17);
+        assert_eq!(labels[selected.unwrap()], "125%");
+        assert!(values.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn a_scale_outside_the_range_is_still_shown() {
+        let (labels, _, selected) = scale_choices(56);
+        assert_eq!(labels[selected.unwrap()], "56%");
+        let (labels, _, selected) = scale_choices(300);
+        assert_eq!(labels[selected.unwrap()], "300%");
+    }
 }
