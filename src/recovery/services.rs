@@ -3,7 +3,8 @@
 //! criteria each one declares.
 //!
 //! The bus names were read from a running COSMIC 1.12.0 session (each name
-//! owned by the component's own process, each answering Peer.Ping). Names
+//! owned by the component's own process, each answering Peer.Ping, except
+//! cosmic-osd: see `osd`). Names
 //! that other software may hold instead (FileManager1, ScreenSaver) are not
 //! used as criteria. Components without a name of their own can only declare
 //! "has stayed up": their health stays unverified, and is shown as such.
@@ -80,6 +81,17 @@ fn locker() -> ServiceDef {
 	def
 }
 
+/// cosmic-osd holds `com.system76.CosmicOsd` on a connection that serves no
+/// objects, so nothing answers a Ping sent there (seen on the first real
+/// login: a wrong "not responding" notice). The name still shows that it has
+/// come up. Its application connection, which holds
+/// `com.system76.CosmicOnScreenDisplay`, does answer.
+fn osd() -> ServiceDef {
+	let mut def = named("cosmic-osd", "com.system76.CosmicOsd");
+	def.spec.probe = HealthProbe::DbusPing("com.system76.CosmicOnScreenDisplay".to_string());
+	def
+}
+
 /// In start order (the order upstream cosmic-session uses).
 pub fn session_services() -> Vec<ServiceDef> {
 	let mut screen_reader = unnamed(SCREEN_READER);
@@ -105,7 +117,7 @@ pub fn session_services() -> Vec<ServiceDef> {
 		named("cosmic-app-library", "com.system76.CosmicAppLibrary"),
 		named("cosmic-launcher", "com.system76.CosmicLauncher"),
 		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
-		named("cosmic-osd", "com.system76.CosmicOsd"),
+		osd(),
 		named("cosmic-osk", "com.system76.CosmicOSK"),
 		unnamed("cosmic-bg"),
 		locker(),
