@@ -6,7 +6,7 @@
 #
 # cosmic-files is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
 pkgname=mesmerize-cosmic-files
-pkgver=1.12.0.mz1
+pkgver=1.12.0.mz2
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC file manager (Mesmerize: live wallpaper controls in the desktop menu)'
@@ -23,9 +23,11 @@ _tag=epoch-1.12.0
 _commit=f120c0cc6f994b577e88943f7cd98dd561561400
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-files.git#tag=${_tag}"
-        0001-live-wallpaper-menu.patch)
+        0001-live-wallpaper-menu.patch
+        0002-iced-tiny-skia-no-panic-on-resize.patch)
 b2sums=('SKIP'
-        'a0963b5b70652e80b64b99ad44be3eaf3edeca1be20f576658f1f3222c2d2014033cd606c9ccb7b3f4201fe856fd70074c0e423683ea6fcf269f439f2229b086')
+        'a0963b5b70652e80b64b99ad44be3eaf3edeca1be20f576658f1f3222c2d2014033cd606c9ccb7b3f4201fe856fd70074c0e423683ea6fcf269f439f2229b086'
+        '19b81bdf1a413ab559858dc2615453606dd9486cf605b82557638d234264e266941c8cf5d0904cbc5d872667beedf48090b32dae19ef87b69750e321c19cacc5')
 
 prepare() {
   cd cosmic-files
@@ -33,6 +35,13 @@ prepare() {
   git apply --check ../0001-live-wallpaper-menu.patch
   git apply ../0001-live-wallpaper-menu.patch
   cargo fetch --locked
+  # The desktop (cosmic-files-applet) crashed with "Create pixel map" when the display scale changed:
+  # libcosmic's software renderer panicked on a buffer of the old size. Patch the fetched libcosmic
+  # (its iced copy) in this build's own CARGO_HOME; a shared ~/.cargo is refused.
+  local _iced; _iced=$(echo "${CARGO_HOME:?build with a private CARGO_HOME}"/git/checkouts/libcosmic-*/be7937d/iced)
+  [[ -d $_iced && $CARGO_HOME != "$HOME/.cargo" ]] || { echo "libcosmic be7937d not found in a private CARGO_HOME" >&2; return 1; }
+  patch -d "$_iced" -p1 --dry-run < "$srcdir/0002-iced-tiny-skia-no-panic-on-resize.patch"
+  patch -d "$_iced" -p1 < "$srcdir/0002-iced-tiny-skia-no-panic-on-resize.patch"
 }
 
 build() {

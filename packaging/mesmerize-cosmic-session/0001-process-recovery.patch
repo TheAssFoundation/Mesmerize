@@ -673,10 +673,10 @@ index 3ac80f6..0000000
 -}
 diff --git a/src/recovery/engine.rs b/src/recovery/engine.rs
 new file mode 100644
-index 0000000..e056f06
+index 0000000..345632d
 --- /dev/null
 +++ b/src/recovery/engine.rs
-@@ -0,0 +1,965 @@
+@@ -0,0 +1,1010 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The recovery decisions, as a state machine with no I/O and no clock of its
 +//! own: every call is given the current time, and answers with the actions the
@@ -908,6 +908,8 @@ index 0000000..e056f06
 +	Degraded,
 +	/// Back in service after one of the above was reported.
 +	Recovered,
++	/// Failed while the user's switch was off: not restarted.
++	Unprotected,
 +}
 +
 +#[derive(Clone, Debug, PartialEq, Eq)]
@@ -1053,6 +1055,9 @@ index 0000000..e056f06
 +	/// Start order, as declared.
 +	order: Vec<String>,
 +	session_ending: bool,
++	/// The user's switch. Off: a failed service is recorded and reported, and
++	/// stays down until it is started by hand or the switch is on again.
++	protection: bool,
 +}
 +
 +impl Engine {
@@ -1067,7 +1072,35 @@ index 0000000..e056f06
 +			services,
 +			order,
 +			session_ending: false,
++			protection: true,
 +		}
++	}
++
++	pub fn protection(&self) -> bool {
++		self.protection
++	}
++
++	/// The user's switch for automatic recovery. Switching it on tries every
++	/// service again that failed while it was off.
++	pub fn set_protection(&mut self, on: bool, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let was = std::mem::replace(&mut self.protection, on);
++		if on && !was {
++			let held: Vec<String> = self
++				.order
++				.iter()
++				.filter(|id| {
++					self.services.get(*id).is_some_and(|s| {
++						s.phase == Phase::Quarantined && s.notified == Some(Notice::Unprotected)
++					})
++				})
++				.cloned()
++				.collect();
++			for id in held {
++				self.launch(&id, now, &mut out);
++			}
++		}
++		out
 +	}
 +
 +	pub fn service(&self, id: &str) -> Option<&Service> {
@@ -1439,6 +1472,7 @@ index 0000000..e056f06
 +
 +	/// The process ended, or could not be spawned.
 +	pub fn exited(&mut self, id: &str, exit: ExitInfo, now: Millis) -> Vec<Action> {
++		let protection = self.protection;
 +		let mut out = Vec::new();
 +		let mut missing = self.deps_not_ready(id);
 +		missing.extend(exit.external_down.iter().cloned());
@@ -1519,7 +1553,18 @@ index 0000000..e056f06
 +		});
 +
 +		let was_trial = s.quarantine_retries > 0 || s.notified == Some(Notice::Quarantined);
-+		if !counts {
++		if counts && !protection {
++			// The user switched automatic recovery off: record, tell, and wait
++			// for the user (no deadline, so no retry by itself).
++			s.set(Phase::Quarantined, now, None);
++			if s.notified != Some(Notice::Unprotected) {
++				s.notified = Some(Notice::Unprotected);
++				out.push(Action::Notify {
++					id: id.to_string(),
++					notice: Notice::Unprotected,
++				});
++			}
++		} else if !counts {
 +			// Resume by itself when the dependency is back.
 +			s.waiting_on = missing;
 +			s.set(Phase::WaitingDependency, now, None);
@@ -1644,10 +1689,10 @@ index 0000000..e056f06
 +}
 diff --git a/src/recovery/ledger.rs b/src/recovery/ledger.rs
 new file mode 100644
-index 0000000..87380fa
+index 0000000..fdf8d19
 --- /dev/null
 +++ b/src/recovery/ledger.rs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,234 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The recovery ledger: one file with the desired and observed state of every
 +//! managed service and a bounded history of failures. Written atomically; the
@@ -1667,6 +1712,10 @@ index 0000000..87380fa
 +/// Characters kept of each such line.
 +pub const STDERR_LINE_CHARS: usize = 240;
 +
++fn on() -> bool {
++	true
++}
++
 +#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 +pub struct Ledger {
 +	pub version: u32,
@@ -1674,6 +1723,9 @@ index 0000000..87380fa
 +	pub supervisor: String,
 +	pub updated_unix: u64,
 +	pub session_started_unix: u64,
++	/// The user's switch for automatic recovery (kept across sessions).
++	#[serde(default = "on")]
++	pub protection: bool,
 +	/// Dependencies outside the managed set, by name, and whether they are up.
 +	pub external: Vec<External>,
 +	pub services: Vec<ServiceEntry>,
@@ -1805,6 +1857,7 @@ index 0000000..87380fa
 +		let fresh = || Self {
 +			version: LEDGER_VERSION,
 +			next_seq: 1,
++			protection: true,
 +			..Self::default()
 +		};
 +		let Ok(text) = std::fs::read_to_string(path) else {
@@ -1894,10 +1947,10 @@ index 0000000..786694c
 +mod tests;
 diff --git a/src/recovery/runtime.rs b/src/recovery/runtime.rs
 new file mode 100644
-index 0000000..a541d8a
+index 0000000..dc72cff
 --- /dev/null
 +++ b/src/recovery/runtime.rs
-@@ -0,0 +1,1170 @@
+@@ -0,0 +1,1233 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Carries out what the engine decides: spawns and stops processes, checks
 +//! readiness and health, keeps the ledger and tells the user.
@@ -1946,6 +1999,7 @@ index 0000000..a541d8a
 +	UserStart(String),
 +	UserStop(String),
 +	Retry(String),
++	SetProtection(bool),
 +	Exited {
 +		id: String,
 +		generation: u64,
@@ -1959,6 +2013,11 @@ index 0000000..a541d8a
 +		id: String,
 +		generation: u64,
 +		ok: bool,
++	},
++	/// The service said that the socket to its peer is dead.
++	LinkLost {
++		id: String,
++		generation: u64,
 +	},
 +	Package {
 +		id: String,
@@ -2015,6 +2074,10 @@ index 0000000..a541d8a
 +		_ = self.tx.send(Msg::Retry(id.to_string()));
 +	}
 +
++	pub fn set_protection(&self, on: bool) {
++		_ = self.tx.send(Msg::SetProtection(on));
++	}
++
 +	/// The ledger as JSON, as it is right now.
 +	pub async fn ledger_json(&self) -> String {
 +		let (tx, rx) = oneshot::channel();
@@ -2031,6 +2094,8 @@ index 0000000..a541d8a
 +	ctl: mpsc::UnboundedSender<Ctl>,
 +	watch: Option<JoinHandle<()>>,
 +	stderr: Arc<Mutex<VecDeque<String>>>,
++	/// A restart for a dead peer socket has been asked for (once per process).
++	relinking: bool,
 +	binary: Option<Binary>,
 +}
 +
@@ -2101,9 +2166,15 @@ index 0000000..a541d8a
 +	let (tx, rx) = mpsc::unbounded_channel();
 +	let ids = Arc::new(defs.iter().map(|d| d.spec.id.clone()).collect::<Vec<_>>());
 +	let stop_timeout = Duration::from_millis(policy.stop_timeout_ms);
-+	let engine = Engine::new(policy, defs.iter().map(|d| d.spec.clone()).collect());
++	let mut engine = Engine::new(policy, defs.iter().map(|d| d.spec.clone()).collect());
 +	let ledger_path = Ledger::path();
 +	let mut ledger = Ledger::load(&ledger_path);
++	if !ledger.protection {
++		warn!(
++			"process protection is switched off (Settings, System & Accounts): failed services are not restarted"
++		);
++		_ = engine.set_protection(false, 0);
++	}
 +	let now_unix_ms = SystemTime::now()
 +		.duration_since(UNIX_EPOCH)
 +		.map(|d| d.as_millis() as u64)
@@ -2208,6 +2279,16 @@ index 0000000..a541d8a
 +			Msg::UserStart(id) => self.engine.user_start(&id, now),
 +			Msg::UserStop(id) => self.engine.user_stop(&id, now),
 +			Msg::Retry(id) => self.engine.retry(&id, now),
++			Msg::SetProtection(on) => {
++				if on != self.engine.protection() {
++					warn!(
++						"process protection switched {} by the user",
++						if on { "on" } else { "off" }
++					);
++				}
++				self.ledger.protection = on;
++				self.engine.set_protection(on, now)
++			}
 +			Msg::Exited {
 +				id,
 +				generation,
@@ -2252,6 +2333,24 @@ index 0000000..a541d8a
 +					.is_some_and(|p| p.generation == generation)
 +				{
 +					self.engine.probe(&id, ok, now)
++				} else {
++					Vec::new()
++				}
++			}
++			Msg::LinkLost { id, generation } => {
++				// Once per process: the restart gives both sides a new socket,
++				// and lines still in flight from the old process are ignored.
++				if self.procs.get_mut(&id).is_some_and(|p| {
++					p.generation == generation && !std::mem::replace(&mut p.relinking, true)
++				}) {
++					warn!(
++						"{id}: its socket to {} is dead; restarting both with a new one",
++						self.defs
++							.get(&id)
++							.and_then(|d| d.peer.as_ref())
++							.map_or("its peer", |p| p.id.as_str())
++					);
++					self.engine.peer_restart(&id, now)
 +				} else {
 +					Vec::new()
 +				}
@@ -2470,11 +2569,20 @@ index 0000000..a541d8a
 +		}
 +		if let Some(stderr) = child.stderr.take() {
 +			let tail = stderr_tail.clone();
++			let link_lost = def.peer.as_ref().and_then(|p| p.link_lost_line.clone());
++			let tx = self.tx.clone();
++			let link_id = id.to_string();
 +			tokio::spawn(
 +				async move {
 +					let mut lines = BufReader::new(stderr).lines();
 +					while let Ok(Some(line)) = lines.next_line().await {
 +						warn!("{}", line);
++						if link_lost.as_deref().is_some_and(|mark| line.contains(mark)) {
++							_ = tx.send(Msg::LinkLost {
++								id: link_id.clone(),
++								generation,
++							});
++						}
 +						let mut tail = tail.lock().unwrap();
 +						if tail.len() >= super::ledger::STDERR_LINES {
 +							tail.pop_front();
@@ -2515,6 +2623,7 @@ index 0000000..a541d8a
 +				watch: None,
 +				stderr: stderr_tail,
 +				binary,
++				relinking: false,
 +			},
 +		);
 +		actions.extend(self.engine.spawned(id, now));
@@ -2639,6 +2748,13 @@ index 0000000..a541d8a
 +			Notice::Degraded => (
 +				format!("{id} is not responding"),
 +				"It is running but does not answer its health check.".to_string(),
++			),
++			Notice::Unprotected => (
++				format!("{id} stopped working"),
++				format!(
++					"It failed (cause: {class}) and was not restarted, because Process protection \
++					 is switched off. Switch it on in Settings, System & Accounts, to bring it back."
++				),
 +			),
 +			Notice::Recovered => (
 +				format!("{id} is working again"),
@@ -3070,10 +3186,10 @@ index 0000000..a541d8a
 +}
 diff --git a/src/recovery/services.rs b/src/recovery/services.rs
 new file mode 100644
-index 0000000..d82e630
+index 0000000..f86dc12
 --- /dev/null
 +++ b/src/recovery/services.rs
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,146 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The services cosmic-session supervises, with the readiness and health
 +//! criteria each one declares.
@@ -3101,6 +3217,10 @@ index 0000000..d82e630
 +	pub id: String,
 +	/// Environment variable that tells the service its end of the socket.
 +	pub fd_env: String,
++	/// What the service prints on stderr when its end of the socket has no
++	/// one at the other end any more. The supervisor then restarts the pair
++	/// with a new socket. `None`: the service does not say.
++	pub link_lost_line: Option<String>,
 +}
 +
 +#[derive(Clone, Debug)]
@@ -3142,7 +3262,25 @@ index 0000000..d82e630
 +	def.peer = Some(Peer {
 +		id: peer.to_string(),
 +		fd_env: fd_env.to_string(),
++		link_lost_line: None,
 +	});
++	def
++}
++
++/// cosmic-panel hands its end of the notifications socket to the applet it
++/// starts. When the panel restarts its applets (any change to an applet
++/// list does that) the new applet has no socket, and every notification
++/// from then on only produces this line in cosmic-notifications
++/// (subscriptions/notifications.rs). Seen on a real session.
++fn notifications() -> ServiceDef {
++	let mut def = with_peer(
++		named("cosmic-notifications", "org.freedesktop.Notifications"),
++		"cosmic-panel",
++		DAEMON_NOTIFICATIONS_FD,
++	);
++	if let Some(peer) = &mut def.peer {
++		peer.link_lost_line = Some("Failed to notify applet".to_string());
++	}
 +	def
 +}
 +
@@ -3180,11 +3318,7 @@ index 0000000..d82e630
 +			"cosmic-settings-daemon",
 +			"com.system76.CosmicSettingsDaemon",
 +		),
-+		with_peer(
-+			named("cosmic-notifications", "org.freedesktop.Notifications"),
-+			"cosmic-panel",
-+			DAEMON_NOTIFICATIONS_FD,
-+		),
++		notifications(),
 +		with_peer(
 +			unnamed("cosmic-panel"),
 +			"cosmic-notifications",
@@ -3204,10 +3338,10 @@ index 0000000..d82e630
 +}
 diff --git a/src/recovery/tests.rs b/src/recovery/tests.rs
 new file mode 100644
-index 0000000..95a07ad
+index 0000000..e86ed4a
 --- /dev/null
 +++ b/src/recovery/tests.rs
-@@ -0,0 +1,903 @@
+@@ -0,0 +1,938 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Deterministic fault injection against the recovery engine. Time is a
 +//! number the test moves; the "processes" are a set the test kills from.
@@ -3500,6 +3634,41 @@ index 0000000..95a07ad
 +	);
 +	assert!((0..200).all(|n| policy.backoff(n) <= policy.backoff_cap_ms));
 +	assert!((0..200).all(|n| policy.quarantine_interval(n) <= policy.quarantine_retry_cap_ms));
++}
++
++#[test]
++fn protection_off_records_and_reports_but_does_not_restart_until_switched_on() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
++	sim.start();
++	let acts = sim.engine.set_protection(false, sim.now);
++	sim.apply(acts);
++	sim.die("a", signal(11));
++	sim.advance(10 * 60_000);
++	assert_eq!(
++		sim.spawn_count("a"),
++		1,
++		"not restarted while the switch is off"
++	);
++	assert_eq!(sim.phase("a"), Phase::Quarantined);
++	assert_eq!(sim.failures.len(), 1, "the failure is still recorded");
++	assert_eq!(sim.notices, vec![("a".to_string(), Notice::Unprotected)]);
++	assert_eq!(sim.engine.service("a").unwrap().desired, Desired::Running);
++	assert_eq!(
++		sim.phase("b"),
++		Phase::Ready,
++		"the other service is untouched"
++	);
++	// Switching it on brings the service back, and tells the user once.
++	let acts = sim.engine.set_protection(true, sim.now);
++	sim.apply(acts);
++	sim.advance(1_000);
++	assert_eq!(sim.spawn_count("a"), 2);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++	assert_eq!(sim.notices.last().unwrap().1, Notice::Recovered);
++	// And from here on failures are recovered again.
++	sim.die("a", signal(11));
++	sim.advance(5_000);
++	assert_eq!(sim.spawn_count("a"), 3);
 +}
 +
 +#[test]
@@ -4112,10 +4281,10 @@ index 0000000..95a07ad
 +	}
 +}
 diff --git a/src/service.rs b/src/service.rs
-index 43fc741..4d4901a 100644
+index 43fc741..4b40d6d 100644
 --- a/src/service.rs
 +++ b/src/service.rs
-@@ -23,3 +23,45 @@ impl SessionService {
+@@ -23,3 +23,52 @@ impl SessionService {
  		_ = self.session_tx.send(SessionRequest::Restart).await;
  	}
  }
@@ -4153,6 +4322,13 @@ index 43fc741..4d4901a 100644
 +		}
 +	}
 +
++	/// The user's switch for automatic recovery. Off: failed services are
++	/// recorded and reported but not restarted. Kept across sessions.
++	async fn set_protection(&self, on: bool) -> bool {
++		self.recovery.set_protection(on);
++		true
++	}
++
 +	/// Start a service that was stopped.
 +	async fn start(&self, service: &str) -> bool {
 +		self.recovery.knows(service) && {
@@ -4163,10 +4339,10 @@ index 43fc741..4d4901a 100644
 +}
 diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
 new file mode 100644
-index 0000000..dc01274
+index 0000000..3d7ef7d
 --- /dev/null
 +++ b/tests/recovery_session.rs
-@@ -0,0 +1,895 @@
+@@ -0,0 +1,983 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Fault injection against the real cosmic-session binary, in isolation: a
 +//! private session bus without service activation, a stand-in compositor and
@@ -4820,6 +4996,94 @@ index 0000000..dc01274
 +}
 +
 +#[test]
++fn dead_notification_socket_restarts_the_pair_once_and_is_no_failure() {
++	let s = Session::start("link");
++	let panel = s.pid("cosmic-panel");
++	let notifications = s.pid("cosmic-notifications");
++	let failures_before = s.history().len();
++	// Three complaints in a row, as three notifications would produce.
++	// The first one already has it restarted, so the later ones may find the
++	// process gone: that is the point, and not an error of the test.
++	for _ in 0..3 {
++		_ = std::process::Command::new("kill")
++			.args(["-USR1", &notifications.to_string()])
++			.stderr(std::process::Stdio::null())
++			.status();
++	}
++	let took = s.wait("both back with a new socket", 8_000, |s| {
++		s.pid("cosmic-panel") != panel
++			&& s.pid("cosmic-notifications") != notifications
++			&& s.is_ready("cosmic-panel")
++			&& s.is_ready("cosmic-notifications")
++	});
++	println!("MEASURED link: pair back in {} ms", took.as_millis());
++	assert!(s.starts("cosmic-panel").last().unwrap().contains(":open"));
++	assert!(
++		s.starts("cosmic-notifications")
++			.last()
++			.unwrap()
++			.contains(":open")
++	);
++	// One restart of each, not three; and nobody failed.
++	assert_eq!(s.starts("cosmic-notifications").len(), 2);
++	assert_eq!(s.starts("cosmic-panel").len(), 2);
++	assert_eq!(s.history().len(), failures_before);
++	assert_eq!(s.service("cosmic-notifications")["failures"], 0);
++	assert_eq!(s.service("cosmic-panel")["failures"], 0);
++}
++
++#[test]
++fn protection_switch_is_honoured_and_kept_across_sessions() {
++	let s = Session::start("switch");
++	let bus = |on: &str| {
++		let out = Command::new("busctl")
++			.arg(format!("--address={}", s.bus_address))
++			.args([
++				"call",
++				"net.mesmerize.Recovery1",
++				"/net/mesmerize/Recovery1",
++				"net.mesmerize.Recovery1",
++				"SetProtection",
++				"b",
++				on,
++			])
++			.output()
++			.expect("busctl");
++		assert!(
++			out.status.success(),
++			"{}",
++			String::from_utf8_lossy(&out.stderr)
++		);
++	};
++	bus("false");
++	s.wait("switch off in the ledger", 3_000, |s| {
++		s.ledger()["protection"] == false
++	});
++	let osd = s.pid("cosmic-osd");
++	let bystander = s.pid("cosmic-launcher");
++	segv(osd);
++	s.wait("failure recorded, not restarted", 4_000, |s| {
++		s.service("cosmic-osd")["phase"] == "quarantined"
++	});
++	std::thread::sleep(Duration::from_millis(2_500));
++	assert_eq!(
++		s.starts("cosmic-osd").len(),
++		1,
++		"no restart while switched off"
++	);
++	assert_eq!(s.pid("cosmic-launcher"), bystander);
++	assert!(
++		s.session_log().contains("cosmic-osd stopped working"),
++		"the user is told once"
++	);
++	bus("true");
++	s.wait("back after switching on", 5_000, |s| {
++		s.is_ready("cosmic-osd") && s.starts("cosmic-osd").len() == 2
++	});
++	assert_eq!(s.ledger()["protection"], true);
++}
++
++#[test]
 +fn concurrent_failures_recover_independently() {
 +	let s = Session::start("concurrent");
 +	let victims = ["cosmic-osd", "cosmic-bg", "cosmic-launcher", "cosmic-idle"];
@@ -5215,10 +5479,10 @@ index 0000000..1041d08
 +    main()
 diff --git a/tests/support/fake.rs b/tests/support/fake.rs
 new file mode 100644
-index 0000000..3029d48
+index 0000000..6bbdea4
 --- /dev/null
 +++ b/tests/support/fake.rs
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,158 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Stand-in for the compositor and for every session component, for the
 +//! recovery fault-injection tests. What it does is decided by the name it is
@@ -5305,6 +5569,21 @@ index 0000000..3029d48
 +			["stderr", ..] => eprintln!("{}", line.trim_start_matches("stderr").trim()),
 +			_ => {}
 +		}
++	}
++
++	// SIGUSR1: say what the real cosmic-notifications says when the applet at the
++	// other end of its socket is gone.
++	if name == "cosmic-notifications"
++		&& let Ok(mut usr1) =
++			tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())
++	{
++		tokio::spawn(async move {
++			while usr1.recv().await.is_some() {
++				eprintln!(
++					"Failed to notify applet of notification I/O error: Broken pipe (stand-in)"
++				);
++			}
++		});
 +	}
 +
 +	// Which socket end did the supervisor hand over, and is it a live fd?

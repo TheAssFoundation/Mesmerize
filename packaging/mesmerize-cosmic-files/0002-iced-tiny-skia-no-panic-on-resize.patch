@@ -1,0 +1,34 @@
+--- a/tiny_skia/src/window/compositor.rs	2026-12-23 08:24:00.378939862 -0500
++++ b/tiny_skia/src/window/compositor.rs	2026-12-23 08:24:00.387142804 -0500
+@@ -155,6 +155,11 @@
+ ) -> Result<(), compositor::SurfaceError> {
+     let physical_size = viewport.physical_size();
+ 
++    // Mesmerize: nothing can be drawn into an empty surface; skip the frame.
++    if physical_size.width == 0 || physical_size.height == 0 {
++        return Ok(());
++    }
++
+     let mut buffer = surface
+         .window
+         .buffer_mut()
+@@ -199,12 +204,16 @@
+             Rectangle::with_size(viewport.logical_size()),
+         );
+ 
+-        let mut pixels = tiny_skia::PixmapMut::from_bytes(
++        // Mesmerize: while the scale or size of an output changes, the buffer can still have the
++        // old size for a frame. That is not a reason to panic: report the surface as outdated, the
++        // caller configures it for the new size and draws again.
++        let Some(mut pixels) = tiny_skia::PixmapMut::from_bytes(
+             bytemuck::cast_slice_mut(&mut buffer),
+             physical_size.width,
+             physical_size.height,
+-        )
+-        .expect("Create pixel map");
++        ) else {
++            return Err(compositor::SurfaceError::Outdated);
++        };
+ 
+         renderer.draw(
+             &mut pixels,
