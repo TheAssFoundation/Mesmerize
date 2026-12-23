@@ -810,6 +810,36 @@ fn compositor_crash_restarts_the_session_once_and_restores_services() {
 }
 
 #[test]
+fn lock_screen_that_leaves_cleanly_is_not_started_again() {
+	// What cosmic-greeter does without logind: lock at once, exit 0 after
+	// the unlock. Restarting it would lock the screen again.
+	let mut s = Session::start_with("locker", |dir| {
+		std::fs::write(dir.join("behave/cosmic-greeter"), "exit 0 after 1500").unwrap();
+	});
+	s.wait("locker finished", 8_000, |s| {
+		s.service("cosmic-greeter")["phase"] == "finished"
+	});
+	std::thread::sleep(Duration::from_millis(2_000));
+	assert_eq!(
+		s.starts("cosmic-greeter").len(),
+		1,
+		"the lock screen came back"
+	);
+	assert_eq!(s.service("cosmic-greeter")["desired"], "running");
+	assert_eq!(s.service("cosmic-greeter")["pid"], Value::Null);
+	assert!(
+		s.history().is_empty(),
+		"a declared clean exit is not a failure"
+	);
+	// It is started again with the next session, like everything else.
+	assert!(s.end().success());
+	s.launch();
+	s.wait("locker started in the new session", 8_000, |s| {
+		s.starts("cosmic-greeter").len() == 2
+	});
+}
+
+#[test]
 fn compositor_crash_loop_is_backed_off() {
 	let s = Session::start("comploop");
 	let begin = Instant::now();

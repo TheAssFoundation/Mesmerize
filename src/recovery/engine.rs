@@ -203,6 +203,9 @@ pub enum Phase {
 	Stopping,
 	/// Not running, on request.
 	Stopped,
+	/// The service left with status 0 and declares that as "done for this
+	/// session". Not a failure; started again with the next session.
+	Finished,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +287,10 @@ pub struct Spec {
 	pub config_exit_codes: Vec<i32>,
 	/// Started with the session, or only on request.
 	pub autostart: bool,
+	/// The service declares that leaving with status 0 means it has done
+	/// its work for this session. Without this declaration a clean exit
+	/// nobody asked for is a failure like any other.
+	pub clean_exit_finishes: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -474,6 +481,7 @@ impl Engine {
 					s.phase,
 					Phase::Idle
 						| Phase::Stopped
+						| Phase::Finished
 						| Phase::WaitingDependency
 						| Phase::Quarantined
 						| Phase::Backoff
@@ -533,8 +541,12 @@ impl Engine {
 		};
 		s.desired = Desired::Running;
 		match s.phase {
-			Phase::Idle | Phase::Stopped | Phase::Quarantined | Phase::Backoff => {
-				if s.phase == Phase::Stopped || s.phase == Phase::Idle {
+			Phase::Idle
+			| Phase::Stopped
+			| Phase::Finished
+			| Phase::Quarantined
+			| Phase::Backoff => {
+				if matches!(s.phase, Phase::Stopped | Phase::Idle | Phase::Finished) {
 					s.failures = 0;
 					s.quarantine_retries = 0;
 				}
@@ -779,6 +791,13 @@ impl Engine {
 		}
 		if was_stopping && after_stop == AfterStop::Respawn {
 			self.launch(id, now, &mut out);
+			return out;
+		}
+		// A declared "done": the service says a clean exit ends its work.
+		if exit.code == Some(0) && !exit.spawn_failed && s.spec.clean_exit_finishes {
+			s.waiting_on.clear();
+			s.health = Health::Unverified;
+			s.set(Phase::Finished, now, None);
 			return out;
 		}
 

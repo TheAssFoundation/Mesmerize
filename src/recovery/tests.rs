@@ -14,6 +14,7 @@ fn spec(id: &str) -> Spec {
 		restart_on_hang: false,
 		config_exit_codes: vec![78],
 		autostart: true,
+		clean_exit_finishes: false,
 	}
 }
 
@@ -761,6 +762,41 @@ fn prolonged_outage_is_reported_once() {
 	assert_eq!(sim.notices.last().unwrap().1, Notice::Recovered);
 	assert_eq!(sim.recoveries.len(), 1);
 	assert!(sim.recoveries[0].1 >= 600_000);
+}
+
+#[test]
+fn declared_clean_exit_is_done_not_failed() {
+	let mut locker = unprobed("locker");
+	locker.clean_exit_finishes = true;
+	let mut sim = Sim::new(vec![locker, spec("a")]);
+	sim.start();
+	sim.advance(5_000);
+	sim.die("locker", code(0));
+	assert_eq!(sim.phase("locker"), Phase::Finished);
+	assert!(sim.failures.is_empty());
+	sim.advance(86_400_000);
+	assert_eq!(
+		sim.spawn_count("locker"),
+		1,
+		"started again after it finished"
+	);
+	assert_eq!(
+		sim.engine.service("locker").unwrap().desired,
+		Desired::Running
+	);
+	// The next session starts it again.
+	let actions = sim.engine.end_session(sim.now);
+	sim.apply(actions);
+	sim.die("a", signal(SIGTERM));
+	sim.start();
+	assert_eq!(sim.spawn_count("locker"), 2);
+	// Anything but status 0 is still a failure, also for this service.
+	sim.die("locker", code(1));
+	assert_eq!(sim.last_class(), FailureClass::Unknown);
+	sim.advance(250);
+	assert_eq!(sim.spawn_count("locker"), 3);
+	sim.die("locker", signal(11));
+	assert_eq!(sim.last_class(), FailureClass::Crash);
 }
 
 /// Random fault storms: whatever happens, the invariants hold.

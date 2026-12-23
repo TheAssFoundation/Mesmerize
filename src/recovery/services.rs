@@ -46,6 +46,7 @@ fn named(id: &str, bus_name: &str) -> ServiceDef {
 			restart_on_hang: false,
 			config_exit_codes: vec![78],
 			autostart: true,
+			clean_exit_finishes: false,
 		},
 		executable: id.to_string(),
 		args: Vec::new(),
@@ -65,6 +66,17 @@ fn with_peer(mut def: ServiceDef, peer: &str, fd_env: &str) -> ServiceDef {
 		id: peer.to_string(),
 		fd_env: fd_env.to_string(),
 	});
+	def
+}
+
+/// The in-session lock screen. With logind it stays resident and waits for
+/// lock signals. Without logind it locks at once and leaves with status 0
+/// after the unlock (cosmic-greeter src/locker.rs, "exit immediately after
+/// unlocking"): there a clean exit is the end of its work, and starting it
+/// again would lock the screen again.
+fn locker() -> ServiceDef {
+	let mut def = unnamed("cosmic-greeter");
+	def.spec.clean_exit_finishes = true;
 	def
 }
 
@@ -96,7 +108,7 @@ pub fn session_services() -> Vec<ServiceDef> {
 		named("cosmic-osd", "com.system76.CosmicOsd"),
 		named("cosmic-osk", "com.system76.CosmicOSK"),
 		unnamed("cosmic-bg"),
-		unnamed("cosmic-greeter"),
+		locker(),
 		unnamed("cosmic-files-applet"),
 		unnamed("cosmic-idle"),
 		screen_reader,
