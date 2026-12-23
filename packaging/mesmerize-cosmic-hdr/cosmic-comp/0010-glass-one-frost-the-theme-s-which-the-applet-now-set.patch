@@ -1,0 +1,111 @@
+From 4253a494e9ce141a77f4e7f4d3cf1e217c7b75cc Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 11:44:42 -0500
+Subject: [PATCH 10/10] glass: one frost (the theme's, which the applet now
+ sets); live switch for the HDR cursor plane (store key cursor_plane)
+
+---
+ src/backend/kms/surface/hdr_cursor.rs |  4 +++-
+ src/backend/render/glass.rs           | 33 +++++++++++++++------------
+ 2 files changed, 21 insertions(+), 16 deletions(-)
+
+diff --git a/src/backend/kms/surface/hdr_cursor.rs b/src/backend/kms/surface/hdr_cursor.rs
+index 4e4916fad..887c70f14 100644
+--- a/src/backend/kms/surface/hdr_cursor.rs
++++ b/src/backend/kms/surface/hdr_cursor.rs
+@@ -45,8 +45,10 @@ static DISABLED: LazyLock<bool> =
+     LazyLock::new(|| crate::utils::env::bool_var("COSMIC_HDR_SOFTWARE_CURSOR").unwrap_or(false));
+ 
+ /// Whether HDR outputs get their cursor as a separate, already encoded element.
++///
++/// Mesmerize: also switched off live by `cursor_plane = false` in the glass store.
+ pub fn enabled() -> bool {
+-    !*DISABLED
++    !*DISABLED && crate::backend::render::glass::current().cursor_plane
+ }
+ 
+ /// What the encoded pixels depend on besides the cursor image.
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index dc4928eeb..639d2cd34 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -20,8 +20,6 @@ const ABERRATION: f32 = 0.2;
+ const WIDGET_RADIUS: u8 = 24;
+ /// Layer-shell namespaces that get glass without asking for it: eww (GTK's default namespace).
+ const WIDGETS: &[&str] = &["gtk-layer-shell", "eww", "mesmer-glass"];
+-/// Blur steps the Frost slider spans (see `BLUR_PARAMS` in blur_effect.rs).
+-const FROST_STEPS: f32 = 13.0;
+ /// The store is looked at again this long after the last look, at most.
+ const REFRESH: Duration = Duration::from_millis(200);
+ 
+@@ -37,8 +35,9 @@ pub struct Glass {
+     pub aberration: f32,
+     /// Opacity of the glass layer: 0 shows the backdrop untouched.
+     pub reveal: f32,
+-    /// The Frost slider, 0 to 1. `None`: the user has not moved it, the theme's frost applies.
+-    pub frost: Option<f32>,
++    /// `false`: the pointer is drawn into the frame instead of going on the display's cursor plane
++    /// (store key `cursor_plane`; a live switch, for telling the two paths apart).
++    pub cursor_plane: bool,
+     pub widget_radius: u8,
+ }
+ 
+@@ -53,7 +52,7 @@ impl Default for Glass {
+             tilt_y: 0.0,
+             aberration: ABERRATION,
+             reveal: 1.0,
+-            frost: None,
++            cursor_plane: true,
+             widget_radius: WIDGET_RADIUS,
+         }
+     }
+@@ -62,12 +61,10 @@ impl Default for Glass {
+ impl Glass {
+     /// The two uniforms of the lens stage. `margin` is how far (logical px) outside the surface the
+     /// blurred copy reaches; no sample goes further. A margin of 0 switches the stage off.
+-    /// Blur strength for the blur element: the Frost slider when set, else the theme's.
++    /// Blur strength for the blur element: COSMIC's own frost. The applet's Frost slider sets that
++    /// same theme value, so there is one frost and nothing to keep in step.
+     pub fn strength(&self, theme: usize) -> usize {
+-        match self.frost {
+-            Some(frost) => 1 + (frost.clamp(0.0, 1.0) * FROST_STEPS).round() as usize,
+-            None => theme,
+-        }
++        theme
+     }
+ 
+     /// Whether a layer surface with this namespace gets glass behind it without asking.
+@@ -109,7 +106,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
+         aberration: number("aberration", 0.0, 1.0, d.aberration),
+         reveal: number("reveal", 0.0, 1.0, d.reveal),
+-        frost: read("frost").and_then(|text| parse_number(&text, 0.0, 1.0)),
++        cursor_plane: read("cursor_plane").is_none_or(|text| text.trim() != "false"),
+         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
+     }
+ }
+@@ -262,11 +259,17 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn frost_is_the_themes_until_the_slider_is_moved() {
++    fn frost_is_always_the_themes() {
+         assert_eq!(from(&[]).strength(2), 2);
+-        assert_eq!(from(&[("frost", "0")]).strength(2), 1);
+-        assert_eq!(from(&[("frost", "0.5")]).strength(2), 8);
+-        assert_eq!(from(&[("frost", "1")]).strength(2), 14);
++        // a value left behind by the applet of 23 Dec is ignored
++        assert_eq!(from(&[("frost", "1")]).strength(2), 2);
++    }
++
++    #[test]
++    fn the_cursor_plane_is_used_unless_switched_off() {
++        assert!(from(&[]).cursor_plane);
++        assert!(from(&[("cursor_plane", "true")]).cursor_plane);
++        assert!(!from(&[("cursor_plane", "false\n")]).cursor_plane);
+     }
+ 
+     #[test]
+-- 
+2.98.0
+

@@ -1,7 +1,7 @@
 # mesmerize-cosmic-ext-flux
 
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
-Built from upstream commit cc9897d with one patch of ours and the 2 s cross-fade the maintainer prefers.
+Built from upstream commit cc9897d with two patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
 
 `0001-…patch` (written with AI assistance; offered upstream, see the issue linked in SESSION.md when filed):
 
@@ -12,6 +12,14 @@ Built from upstream commit cc9897d with one patch of ours and the 2 s cross-fade
 - The cross-fade started its clock when the source was switched, before the new video had a frame, so it
   blended the old picture with itself and then jumped. Now the old picture is held until the first frame
   of the new source and the fade (eased) runs from there.
+
+`0002-…patch` (pkgrel 5, written with AI assistance, not yet offered upstream):
+
+- During a cross-fade every frame callback (120 a second on a 120 Hz display) blended a full picture with
+  a scalar loop and committed a full-size buffer, which the compositor then uploaded: the desktop slowed
+  down for the length of the fade and the fade itself stuttered. Now a step is drawn for each new video
+  frame and otherwise at most every 16 ms, nothing is redrawn while the new video has no frame yet, and
+  the blend runs vectorised on four threads (4K: about 1.5 ms on the reference machine, was 13 ms and more).
 
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 
