@@ -20,7 +20,7 @@
 
 pkgname=mesmerize-cosmic-hdr
 pkgver=1.12.0+hdr1.mz8
-pkgrel=1
+pkgrel=2
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')
 url='https://github.com/FisiFla/cosmic-hdr'
@@ -153,6 +153,10 @@ package() {
   DESTDIR="$pkgdir" \
     sh packaging/install-files.sh
   install -Dm0644 README.md "$pkgdir/usr/share/doc/cosmic-hdr/README.md"
+  # Mesmerize has one login entry ("Mesmerize", from mesmerize-cosmic-session >= 1.12.0.mz4), which starts
+  # this compositor through start-cosmic-hdr when the package is installed. No entry of its own.
+  rm -f "$pkgdir/usr/share/wayland-sessions/cosmic-hdr.desktop"
+  rmdir --ignore-fail-on-non-empty "$pkgdir/usr/share/wayland-sessions" 2>/dev/null || true
   # Mesmerize: "Match all applications to desktop theme" is on by default. libcosmic reads a packaged
   # default from $XDG_DATA_DIRS/cosmic/<id>/v<N>/<key>, so every COSMIC reader sees it on a fresh install.
   install -Dm0644 packaging/arch-mesmerize/cosmic-tk-defaults/com.system76.CosmicTk/v1/apply_theme_global \

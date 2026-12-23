@@ -133,14 +133,14 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 
 | Package | Version | What it adds |
 |---|---|---|
-| `mesmerize-cosmic-session` | 1:1.12.0.mz3 | Process recovery: the session supervises its components by policy (restart budgets, quarantine, health, a recovery ledger). [Policy](docs/architecture/process-recovery.md), [audit and test status](docs/architecture/process-ownership.md) |
-| `mesmerize-cosmic-hdr` | 1.12.0+hdr1.mz8 | HDR compositor (cosmic-hdr) with VRR pacing, Automatic VRR, a compositor crash fix and the Appearance settings. [Patches](packaging/mesmerize-cosmic-hdr) |
+| `mesmerize-cosmic-session` | 1:1.12.0.mz4 | One login entry, "Mesmerize", which uses the HDR-capable compositor when it is installed. Process recovery: the session supervises its components by policy (restart budgets, quarantine, health, a recovery ledger). [Policy](docs/architecture/process-recovery.md), [audit and test status](docs/architecture/process-ownership.md) |
+| `mesmerize-cosmic-hdr` | 1.12.0+hdr1.mz8-2 | HDR compositor (cosmic-hdr) with VRR pacing, Automatic VRR, a compositor crash fix and the Appearance settings. [Patches](packaging/mesmerize-cosmic-hdr) |
 | `mesmerize-cosmic-settings-daemon` | 1:1.12.0.mz4 | GTK, KDE and Qt apps follow the COSMIC theme (mz4 sources: [not yet reproducible from this repository](packaging/mesmerize-cosmic-settings-daemon/mz4-local)) |
 | `mesmerize-cosmic-files` | 1:1.12.0.mz1 | Live wallpaper menu on the desktop |
 | `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz2, 8.3.6.mz1 | Desktop clipboard keys in the terminal |
 
 After every installed build the session is checked with [`scripts/boot-check.sh`](scripts/boot-check.sh) ([method](docs/DEBUGGING.md)).
-Not built yet: the recovery page in Settings, safe mode, a single login entry with HDR as a guarded switch, the Mesmerize login screen theme.
+Not built yet: the recovery page in Settings, safe mode, a revert timer on the HDR switch, the Mesmerize login screen theme.
 
 There is no artificial release deadline. Features will be integrated and published as they become sufficiently coherent, stable and reproducible.
 

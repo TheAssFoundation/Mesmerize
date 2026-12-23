@@ -7,7 +7,7 @@
 # cosmic-session is by System76 (GPL-3.0-only). The install steps mirror the upstream Justfile.
 # Back to stock: pacman -U the distribution's cosmic-session package (it replaces this one).
 pkgname=mesmerize-cosmic-session
-pkgver=1.12.0.mz3
+pkgver=1.12.0.mz4
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC session manager (Mesmerize: process recovery policy, recovery ledger)'
@@ -22,16 +22,19 @@ depends=(bash cosmic-applets cosmic-app-library cosmic-bg cosmic-comp cosmic-fil
          xdg-desktop-portal-cosmic xorg-xwayland)
 makedepends=(cargo git)
 checkdepends=(dbus)
-optdepends=('orca: screen reader')
+optdepends=('orca: screen reader'
+            'mesmerize-cosmic-hdr: HDR-capable compositor, used by the Mesmerize login entry when installed')
 provides=("cosmic-session=1:1.12.0")
 conflicts=(cosmic-session)
 _tag=epoch-1.12.0
 _commit=3eaaa04844de1f5d8b1327471fd6fa8dd6cc3444
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-session.git#tag=${_tag}"
-        0001-process-recovery.patch)
+        0001-process-recovery.patch
+        start-mesmerize)
 b2sums=('SKIP'
-        'b80a3da160a310cd33ce4a468c0bc07124401d47ea232c45c0bfb0adf08a59a85c39a9afd1215ff92eb2bd4f479ac4d0d5784a153f6ec32882a91b1126c81f56')
+        'b80a3da160a310cd33ce4a468c0bc07124401d47ea232c45c0bfb0adf08a59a85c39a9afd1215ff92eb2bd4f479ac4d0d5784a153f6ec32882a91b1126c81f56'
+        '3f8a9168cd98ac9ad5286fc49a16f3d22c7cd00c3832cad3018a40773171be90e3edadc30d0886387c3b4ee805c6da11a55cef0b78f17996d975dc418ec721e2')
 
 prepare() {
   cd cosmic-session
@@ -61,6 +64,12 @@ package() {
   sed -i 's|DCONF_PROFILE=cosmic|DCONF_PROFILE=/usr/share/dconf/profile/cosmic|' "$pkgdir/usr/bin/start-cosmic"
   install -Dm0644 data/cosmic-session.target "$pkgdir/usr/lib/systemd/user/cosmic-session.target"
   install -Dm0644 data/cosmic.desktop "$pkgdir/usr/share/wayland-sessions/cosmic.desktop"
+  # One login entry, "Mesmerize": it picks the HDR-capable compositor when that is installed.
+  install -Dm0755 "$srcdir/start-mesmerize" "$pkgdir/usr/bin/start-mesmerize"
+  sed -i -e 's|^Name=.*|Name=Mesmerize|' -e 's|^Exec=.*|Exec=/usr/bin/start-mesmerize|' \
+         -e 's|^Comment=.*|Comment=Mesmerize desktop|' -e '/^Comment\[/d' \
+         "$pkgdir/usr/share/wayland-sessions/cosmic.desktop"
+  grep -qx 'Exec=/usr/bin/start-mesmerize' "$pkgdir/usr/share/wayland-sessions/cosmic.desktop"
   install -Dm0644 data/cosmic-mimeapps.list "$pkgdir/usr/share/applications/cosmic-mimeapps.list"
   install -Dm0644 data/dconf/profile/cosmic "$pkgdir/usr/share/dconf/profile/cosmic"
   # The stand-ins of the tests are never installed.

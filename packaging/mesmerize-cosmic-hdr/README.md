@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz8
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz8-2
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -15,6 +15,20 @@ are kept here as patch series, one folder per cosmic-hdr branch, so that upstrea
 `PKGBUILD` is the one the installed package was built from (in a cosmic-hdr checkout that has these commits).
 Tested on one machine (RX 9070 XT, RADV, 4K 120 Hz HDMI TV with VRR). The SHM fix has not been exercised by
 a real bad client since it was installed; the other changes are in daily use.
+
+**One login entry.** Since mz8-2 this package ships no login entry of its own. The entry "Mesmerize" of
+`mesmerize-cosmic-session` (1.12.0.mz4 and later) runs `start-mesmerize`, which starts this compositor when
+the package is installed and the stock one otherwise. HDR itself is off until it is switched on in Settings,
+and the switch is only offered for a display and port that can do HDR. mz8-2 on the reference machine is the
+mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` here produces the same layout.
+
+## Licences and credits
+
+- cosmic-hdr: © FisiFla and contributors, GPL-3.0-only; its smithay part MIT. <https://github.com/FisiFla/cosmic-hdr>
+- cosmic-comp, cosmic-settings: © System76, GPL-3.0-only. <https://github.com/pop-os>
+- smithay: © the Smithay contributors, MIT. <https://github.com/Smithay/smithay>
+- The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in
+  [FisiFla/cosmic-hdr#1](https://github.com/FisiFla/cosmic-hdr/issues/1).
 
 Like cosmic-hdr itself, these commits were written with AI assistance. COSMIC's pull request rules do not
 accept such content, so none of this is offered to pop-os.

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Mesmerize: the one login entry. Starts the session with the HDR-capable compositor when
+# mesmerize-cosmic-hdr is installed (HDR itself stays off until it is switched on in Settings,
+# and the switch is only offered for a display and port that can do it), otherwise with the
+# stock compositor. start-cosmic-hdr checks its compositor before use and falls back to the
+# stock start by itself when it cannot run.
+if [ -x /usr/bin/start-cosmic-hdr ]; then
+    exec /usr/bin/start-cosmic-hdr "$@"
+fi
+exec /usr/bin/start-cosmic "$@"
