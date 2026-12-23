@@ -1,0 +1,5241 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 5d2f089..5e88346 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -19,7 +19,7 @@ shell-words = { version = "1.1.1", optional = true }
+ dirs = { version = "7", optional = true }
+ launch-pad = { git = "https://github.com/pop-os/launch-pad" }
+ log-panics = { version = "2", features = ["with-backtrace"] }
+-rustix = "1.1"
++rustix = { version = "1.1", features = ["process"] }
+ scopeguard = "1"
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+@@ -50,3 +50,16 @@ systemd = ["dep:zbus_systemd", "dep:tracing-journald"]
+ logind = ["dep:cosmic-login1-zbus"]
+ default = ["logind", "systemd"]
+ autostart = ["dep:shell-words", "dep:dirs", "dep:freedesktop-desktop-entry"]
++# Builds the stand-in compositor and components the recovery tests inject
++# faults into. Never part of an installed build.
++fault-injection = []
++
++[[bin]]
++name = "cosmic-session"
++path = "src/main.rs"
++
++[[bin]]
++name = "recovery-fake"
++path = "tests/support/fake.rs"
++required-features = ["fault-injection"]
++test = false
+diff --git a/src/a11y.rs b/src/a11y.rs
+index 5de1fb6..c09493b 100644
+--- a/src/a11y.rs
++++ b/src/a11y.rs
+@@ -1,78 +1,34 @@
++use crate::recovery::runtime::Handle;
++use crate::recovery::services::SCREEN_READER;
+ use futures_util::StreamExt;
+-use launch_pad::ProcessManager;
+-use tokio::sync::mpsc;
+-use tracing::Instrument;
+ 
+-const ORCA: Option<&'static str> = option_env!("ORCA");
+-
+-pub async fn start_a11y(
+-	env_vars: Vec<(String, String)>,
+-	pman: ProcessManager,
+-) -> color_eyre::Result<()> {
+-	let (tx, mut rx) = mpsc::unbounded_channel();
+-	let mut process_key = None;
++/// Follow the accessibility setting: the screen reader's desired state is
++/// "running" exactly while the setting is on. The recovery supervisor does
++/// the starting, stopping and recovering.
++pub async fn start_a11y(recovery: Handle) -> color_eyre::Result<()> {
+ 	let conn = zbus::Connection::session().await?;
+ 	let proxy = a11y_zbus::StatusProxy::new(&conn).await?;
+ 
+-	tokio::spawn(async move {
+-		let mut watch_changes = proxy.receive_screen_reader_enabled_changed().await;
+-		let mut enabled = false;
+-		if let Ok(status) = proxy.screen_reader_enabled().await {
+-			_ = tx.send(status);
+-
+-			enabled = status;
+-		}
+-		while let Some(change) = watch_changes.next().await {
+-			let Ok(new_enabled) = change.get().await else {
+-				tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
+-				continue;
+-			};
+-			if enabled != new_enabled {
+-				_ = tx.send(new_enabled);
+-				enabled = new_enabled;
+-			}
++	let mut watch_changes = proxy.receive_screen_reader_enabled_changed().await;
++	let mut enabled = false;
++	if let Ok(status) = proxy.screen_reader_enabled().await {
++		enabled = status;
++		if enabled {
++			recovery.user_start(SCREEN_READER);
+ 		}
+-	});
+-
+-	while let Some(enabled) = rx.recv().await {
+-		let stdout_span = info_span!(parent: None, "screen-reader");
+-		let stderr_span = stdout_span.clone();
+-		if enabled && process_key.is_none() {
+-			// spawn orca
+-			match pman
+-				.start(
+-					launch_pad::process::Process::new()
+-						.with_executable(ORCA.unwrap_or("/usr/bin/orca"))
+-						.with_env(env_vars.clone())
+-						.with_on_stdout(move |_, _, line| {
+-							let stdout_span = stdout_span.clone();
+-							async move {
+-								info!("{}", line);
+-							}
+-							.instrument(stdout_span)
+-						})
+-						.with_on_stderr(move |_, _, line| {
+-							let stderr_span = stderr_span.clone();
+-							async move {
+-								warn!("{}", line);
+-							}
+-							.instrument(stderr_span)
+-						}),
+-				)
+-				.await
+-			{
+-				Ok(key) => {
+-					process_key = Some(key);
+-				}
+-				Err(err) => {
+-					tracing::error!("Failed to start screen reader {err:?}");
+-				}
+-			}
+-		} else if !enabled && process_key.is_some() {
+-			// kill orca
+-			info!("Stopping screen reader");
+-			if let Err(err) = pman.stop_process(process_key.take().unwrap()).await {
+-				tracing::error!("Failed to stop screen reader. {err:?}")
++	}
++	while let Some(change) = watch_changes.next().await {
++		let Ok(new_enabled) = change.get().await else {
++			tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
++			continue;
++		};
++		if enabled != new_enabled {
++			enabled = new_enabled;
++			if enabled {
++				recovery.user_start(SCREEN_READER);
++			} else {
++				info!("Stopping screen reader");
++				recovery.user_stop(SCREEN_READER);
+ 			}
+ 		}
+ 	}
+diff --git a/src/comp.rs b/src/comp.rs
+index f1a1046..41d91b4 100644
+--- a/src/comp.rs
++++ b/src/comp.rs
+@@ -56,6 +56,7 @@ async fn receive_ipc(
+ 	Ok(())
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ pub fn run_compositor(
+ 	process_manager: &ProcessManager,
+ 	exec: String,
+@@ -64,6 +65,7 @@ pub fn run_compositor(
+ 	_token: CancellationToken,
+ 	env_tx: oneshot::Sender<HashMap<String, String>>,
+ 	session_dbus_tx: mpsc::Sender<SessionRequest>,
++	recovery: crate::recovery::runtime::Handle,
+ ) -> Result<JoinHandle<Result<()>>> {
+ 	let process_manager = process_manager.clone();
+ 	// Create a pair of unix sockets for the ipc channel to the compositor
+@@ -88,6 +90,9 @@ pub fn run_compositor(
+ 					.with_env(env.into_iter().chain(comp_env))
+ 					.with_on_exit(move |pman, _, err_code, _will_restart| {
+ 						let session_dbus_tx = session_dbus_tx.clone();
++						// Services that die with the compositor are waiting
++						// for a dependency, not failing.
++						recovery.compositor_lost();
+ 						async move {
+ 							pman.stop();
+ 							if err_code == Some(0) {
+diff --git a/src/main.rs b/src/main.rs
+index 412c4a4..e8563cd 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -4,7 +4,7 @@ extern crate tracing;
+ 
+ mod a11y;
+ mod comp;
+-mod notifications;
++mod recovery;
+ mod service;
+ #[cfg(feature = "systemd")]
+ mod systemd;
+@@ -12,22 +12,16 @@ mod systemd;
+ use color_eyre::Result;
+ use color_eyre::eyre::WrapErr;
+ use launch_pad::ProcessManager;
+-use launch_pad::process::Process;
+ use service::SessionRequest;
+-use std::borrow::Cow;
+ use std::env;
+-use std::os::fd::AsRawFd;
+-use std::sync::Arc;
+ #[cfg(any(feature = "autostart", feature = "systemd"))]
+ use std::{path::Path, sync::OnceLock};
+ #[cfg(feature = "systemd")]
+-use systemd::{get_systemd_env, spawn_scope};
++use systemd::get_systemd_env;
+ use tokio::signal::unix::{SignalKind, signal};
+ use tokio::sync::mpsc::{Receiver, Sender};
+-use tokio::sync::{Mutex, oneshot};
+-use tokio::time::Duration;
++use tokio::sync::oneshot;
+ use tokio_util::sync::CancellationToken;
+-use tracing::Instrument;
+ use tracing::metadata::LevelFilter;
+ use tracing_subscriber::prelude::*;
+ use tracing_subscriber::{EnvFilter, fmt};
+@@ -38,9 +32,6 @@ use {
+ 	std::process::{Command, Stdio},
+ };
+ 
+-use crate::notifications::{
+-	DAEMON_NOTIFICATIONS_FD, PANEL_NOTIFICATIONS_FD, notifications_process,
+-};
+ #[cfg(feature = "autostart")]
+ const AUTOSTART_DIR: &str = "autostart";
+ #[cfg(feature = "autostart")]
+@@ -89,7 +80,7 @@ async fn main() -> Result<()> {
+ 
+ 	let (session_tx, mut session_rx) = tokio::sync::mpsc::channel(10);
+ 	let session_tx_clone = session_tx.clone();
+-	let _conn = zbus::connection::Builder::session()
++	let conn = zbus::connection::Builder::session()
+ 		.name("com.system76.CosmicSession")
+ 		.serve_at(
+ 			"/com/system76/CosmicSession",
+@@ -98,8 +89,40 @@ async fn main() -> Result<()> {
+ 		.build()
+ 		.await?;
+ 
++	#[cfg(feature = "systemd")]
++	let use_scopes = *is_systemd_used();
++	#[cfg(not(feature = "systemd"))]
++	let use_scopes = false;
++	let recovery = recovery::runtime::spawn(
++		recovery::runtime::load_policy(),
++		recovery::services::session_services(),
++		Some(conn.clone()),
++		use_scopes,
++	);
++	conn.object_server()
++		.at(
++			service::RECOVERY_PATH,
++			service::RecoveryService {
++				recovery: recovery.clone(),
++			},
++		)
++		.await?;
++	if let Err(err) = conn.request_name(service::RECOVERY_NAME).await {
++		warn!(
++			"could not take the bus name {}: {err}",
++			service::RECOVERY_NAME
++		);
++	}
++
++	// The compositor is recovered by restarting the session. That, too, is
++	// bounded: the first restart is immediate, repeated ones back off (capped),
++	// and a session that lasted a minute clears the count. There is no
++	// quarantine here: without a compositor there is no desktop to report to.
++	let backoff = recovery::runtime::load_policy();
++	let mut quick_restarts: u32 = 0;
+ 	loop {
+-		match start(session_tx_clone.clone(), &mut session_rx).await {
++		let began = std::time::Instant::now();
++		match start(session_tx_clone.clone(), &mut session_rx, &recovery).await {
+ 			Ok(Status::Exited) => {
+ 				info!("Exited cleanly");
+ 				break;
+@@ -111,6 +134,18 @@ async fn main() -> Result<()> {
+ 				error!("Restarting after error: {:?}", error);
+ 			}
+ 		};
++		if began.elapsed() >= std::time::Duration::from_millis(backoff.healthy_reset_ms) {
++			quick_restarts = 0;
++		}
++		if quick_restarts > 0 {
++			let delay = backoff.backoff(quick_restarts + 1);
++			warn!(
++				"session restart {} in a row: waiting {delay} ms before starting the compositor again",
++				quick_restarts + 1
++			);
++			tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
++		}
++		quick_restarts = quick_restarts.saturating_add(1);
+ 		// Drain the session channel.
+ 		while session_rx.try_recv().is_ok() {}
+ 	}
+@@ -126,6 +161,7 @@ pub enum Status {
+ async fn start(
+ 	session_tx: Sender<SessionRequest>,
+ 	session_rx: &mut Receiver<SessionRequest>,
++	recovery: &recovery::runtime::Handle,
+ ) -> Result<Status> {
+ 	info!("Starting cosmic-session");
+ 
+@@ -135,13 +171,11 @@ async fn start(
+ 		args.collect::<Vec<_>>(),
+ 	);
+ 
++	// launch-pad now runs the compositor only. It must not restart it: a
++	// compositor exit restarts the whole session below, and a second
++	// compositor started by launch-pad would race with that one.
+ 	let process_manager = ProcessManager::new().await;
+-	_ = process_manager.set_max_restarts(usize::MAX).await;
+-	_ = process_manager
+-		.set_restart_mode(launch_pad::RestartMode::ExponentialBackoff(
+-			Duration::from_millis(10),
+-		))
+-		.await;
++	_ = process_manager.set_max_restarts(0).await;
+ 	let token = CancellationToken::new();
+ 	let (env_tx, env_rx) = oneshot::channel();
+ 
+@@ -161,6 +195,7 @@ async fn start(
+ 		token.child_token(),
+ 		env_tx,
+ 		session_tx,
++		recovery.clone(),
+ 	)
+ 	.wrap_err("failed to start compositor")?;
+ 
+@@ -221,38 +256,9 @@ async fn start(
+ 		}
+ 	};
+ 
+-	let stdout_span = info_span!(parent: None, "cosmic-settings-daemon");
+-	let stderr_span = stdout_span.clone();
+-	let (settings_exit_tx, settings_exit_rx) = oneshot::channel();
+-	let settings_exit_tx = Arc::new(std::sync::Mutex::new(Some(settings_exit_tx)));
+-	let settings_daemon = process_manager
+-		.start(
+-			Process::new()
+-				.with_executable("cosmic-settings-daemon")
+-				.with_env(env_vars.iter().cloned())
+-				.with_on_stdout(move |_, _, line| {
+-					let stdout_span = stdout_span.clone();
+-					async move {
+-						info!("{}", line);
+-					}
+-					.instrument(stdout_span)
+-				})
+-				.with_on_stderr(move |_, _, line| {
+-					let stderr_span = stderr_span.clone();
+-					async move {
+-						warn!("{}", line);
+-					}
+-					.instrument(stderr_span)
+-				})
+-				.with_on_exit(move |_, _, _, will_restart| {
+-					if !will_restart && let Some(tx) = settings_exit_tx.lock().unwrap().take() {
+-						_ = tx.send(());
+-					}
+-					async {}
+-				}),
+-		)
+-		.await
+-		.expect("failed to start settings daemon");
++	// Everything else in the session is started, watched and recovered by
++	// the recovery supervisor (see src/recovery).
++	recovery.start_session(env_vars.clone());
+ 
+ 	// notifying the user service manager that we've reached the
+ 	// graphical-session.target, which should only happen after:
+@@ -268,92 +274,7 @@ async fn start(
+ 	}
+ 
+ 	// start a11y if configured
+-	tokio::spawn(a11y::start_a11y(env_vars.clone(), process_manager.clone()));
+-
+-	let (panel_notifications_fd, daemon_notifications_fd) =
+-		notifications::create_socket().expect("Failed to create notification socket");
+-
+-	let mut daemon_env_vars = env_vars.clone();
+-	daemon_env_vars.push((
+-		DAEMON_NOTIFICATIONS_FD.to_string(),
+-		daemon_notifications_fd.as_raw_fd().to_string(),
+-	));
+-	let mut panel_env_vars = env_vars.clone();
+-	panel_env_vars.push((
+-		PANEL_NOTIFICATIONS_FD.to_string(),
+-		panel_notifications_fd.as_raw_fd().to_string(),
+-	));
+-
+-	let panel_key = Arc::new(Mutex::new(None));
+-	let notif_key = Arc::new(Mutex::new(None));
+-
+-	let notifications_span = info_span!(parent: None, "cosmic-notifications");
+-	let panel_span = info_span!(parent: None, "cosmic-panel");
+-
+-	let mut guard = notif_key.lock().await;
+-	*guard = Some(
+-		process_manager
+-			.start(notifications_process(
+-				notifications_span.clone(),
+-				"cosmic-notifications",
+-				notif_key.clone(),
+-				daemon_env_vars.clone(),
+-				daemon_notifications_fd,
+-				panel_span.clone(),
+-				"cosmic-panel",
+-				panel_key.clone(),
+-				panel_env_vars.clone(),
+-			))
+-			.await
+-			.expect("failed to start notifications daemon"),
+-	);
+-	drop(guard);
+-
+-	let mut guard = panel_key.lock().await;
+-	*guard = Some(
+-		process_manager
+-			.start(notifications_process(
+-				panel_span,
+-				"cosmic-panel",
+-				panel_key.clone(),
+-				panel_env_vars,
+-				panel_notifications_fd,
+-				notifications_span,
+-				"cosmic-notifications",
+-				notif_key,
+-				daemon_env_vars,
+-			))
+-			.await
+-			.expect("failed to start panel"),
+-	);
+-	drop(guard);
+-
+-	let span = info_span!(parent: None, "cosmic-app-library");
+-	start_component("cosmic-app-library", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-launcher");
+-	start_component("cosmic-launcher", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-workspaces");
+-	start_component("cosmic-workspaces", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-osd");
+-	start_component("cosmic-osd", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-osk");
+-	start_component("cosmic-osk", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-bg");
+-	start_component("cosmic-bg", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-greeter");
+-	start_component("cosmic-greeter", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-files-applet");
+-	start_component("cosmic-files-applet", span, &process_manager, &env_vars).await;
+-
+-	let span = info_span!(parent: None, "cosmic-idle");
+-	start_component("cosmic-idle", span, &process_manager, &env_vars).await;
++	tokio::spawn(a11y::start_a11y(recovery.clone()));
+ 
+ 	#[cfg(feature = "autostart")]
+ 	if !*is_systemd_used() {
+@@ -493,78 +414,16 @@ async fn start(
+ 
+ 	compositor_handle.abort();
+ 	token.cancel();
+-	if let Err(err) = process_manager.stop_process(settings_daemon).await {
+-		tracing::error!(?err, "Failed to gracefully stop settings daemon.");
+-	} else {
+-		match tokio::time::timeout(Duration::from_secs(1), settings_exit_rx).await {
+-			Ok(Ok(_)) => {}
+-			_ => {
+-				tracing::error!("Settings daemon process did not respond to the request to stop.");
+-			}
+-		};
+-	};
++	// Logout, shutdown or session restart: stop every managed service. This
++	// overrides any recovery that is pending.
++	recovery.end_session().await;
+ 
+-	tokio::time::sleep(std::time::Duration::from_secs(2)).await;
++	// Upstream slept two seconds here to let the children die. The line
++	// above has already waited for each of them (bounded by the stop
++	// timeout), so the session can end or restart at once.
+ 	Ok(status)
+ }
+ 
+-async fn start_component(
+-	cmd: impl Into<Cow<'static, str>>,
+-	span: tracing::Span,
+-	process_manager: &ProcessManager,
+-	env_vars: &[(String, String)],
+-) {
+-	let stdout_span = span.clone();
+-	let stderr_span = span.clone();
+-	let stderr_span_clone = stderr_span.clone();
+-	let cmd = cmd.into();
+-	let cmd_clone = cmd.clone();
+-
+-	if let Err(err) = process_manager
+-		.start(
+-			Process::new()
+-				.with_executable(cmd.clone())
+-				.with_env(env_vars.iter().cloned())
+-				.with_on_stdout(move |_, _, line| {
+-					let stdout_span = stdout_span.clone();
+-					async move {
+-						info!("{}", line);
+-					}
+-					.instrument(stdout_span)
+-				})
+-				.with_on_stderr(move |_, _, line| {
+-					let stderr_span = stderr_span.clone();
+-					async move {
+-						warn!("{}", line);
+-					}
+-					.instrument(stderr_span)
+-				})
+-				.with_on_start(move |pman, pkey, _will_restart| async move {
+-					#[cfg(feature = "systemd")]
+-					if *is_systemd_used()
+-						&& let Ok((innr_cmd, Some(pid))) = pman.get_exe_and_pid(pkey).await
+-						&& let Err(err) = spawn_scope(innr_cmd.clone(), vec![pid]).await
+-					{
+-						warn!(
+-							"Failed to spawn scope for {}. Creating transient unit failed with {}",
+-							innr_cmd, err
+-						);
+-					};
+-				})
+-				.with_on_exit(move |mut _pman, _key, err_code, _will_restart| {
+-					if let Some(err) = err_code {
+-						error!("{cmd_clone} exited with error {}", err.to_string());
+-					}
+-					async {}
+-				}),
+-		)
+-		.await
+-	{
+-		let _enter = stderr_span_clone.enter();
+-		error!("failed to start {}: {}", cmd, err);
+-	}
+-}
+-
+ /// Determine if systemd is used as the init system. This should work on all
+ /// linux distributions.
+ #[cfg(any(feature = "autostart", feature = "systemd"))]
+diff --git a/src/notifications.rs b/src/notifications.rs
+deleted file mode 100644
+index 3ac80f6..0000000
+--- a/src/notifications.rs
++++ /dev/null
+@@ -1,126 +0,0 @@
+-use color_eyre::Result;
+-use color_eyre::eyre::Context;
+-use launch_pad::ProcessKey;
+-use launch_pad::process::Process;
+-use rustix::fd::AsRawFd;
+-use std::os::fd::OwnedFd;
+-use std::os::unix::net::UnixStream;
+-use std::sync::Arc;
+-use tokio::sync::Mutex;
+-use tracing::Instrument;
+-
+-pub const PANEL_NOTIFICATIONS_FD: &str = "PANEL_NOTIFICATIONS_FD";
+-pub const DAEMON_NOTIFICATIONS_FD: &str = "DAEMON_NOTIFICATIONS_FD";
+-
+-pub fn create_socket() -> Result<(OwnedFd, OwnedFd)> {
+-	// Create a new pair of unnamed Unix sockets
+-	let (sock_1, sock_2) = UnixStream::pair().wrap_err("failed to create socket pair")?;
+-
+-	// Turn the sockets into non-blocking fd, which we can pass to the child
+-	// process
+-	sock_1
+-		.set_nonblocking(true)
+-		.wrap_err("failed to mark client socket as non-blocking")?;
+-
+-	sock_2
+-		.set_nonblocking(true)
+-		.wrap_err("failed to mark client socket as non-blocking")?;
+-
+-	Ok((OwnedFd::from(sock_1), OwnedFd::from(sock_2)))
+-}
+-
+-#[allow(clippy::too_many_arguments)]
+-pub fn notifications_process(
+-	span: tracing::Span,
+-	cmd: &'static str,
+-	key: Arc<Mutex<Option<ProcessKey>>>,
+-	mut env_vars: Vec<(String, String)>,
+-	fd: OwnedFd,
+-	restart_span: tracing::Span,
+-	restart_cmd: &'static str,
+-	restart_key: Arc<Mutex<Option<ProcessKey>>>,
+-	restart_env_vars: Vec<(String, String)>,
+-) -> Process {
+-	env_vars.retain(|v| &v.0 != "WAYLAND_SOCKET");
+-
+-	let stdout_span = span.clone();
+-	let stderr_span = span.clone();
+-	let env_clone = env_vars.clone();
+-	Process::new()
+-		.with_executable(cmd)
+-		.with_fds(move || vec![fd])
+-		.with_on_stdout(move |_, _, line| {
+-			let stdout_span = stdout_span.clone();
+-			async move {
+-				info!("{}", line);
+-			}
+-			.instrument(stdout_span)
+-		})
+-		.with_on_stderr(move |_, _, line| {
+-			let stderr_span = stderr_span.clone();
+-			async move {
+-				warn!("{}", line);
+-			}
+-			.instrument(stderr_span)
+-		})
+-		.with_on_exit(move |pman, my_key, _, will_restart| {
+-			// force restart of notifications / panel when the other exits
+-			// also update the environment variables to use the new socket
+-			let (my_fd, their_fd) = create_socket().expect("Failed to create notification socket");
+-			let mut my_env_vars = env_clone.clone();
+-			if let Some((_k, v)) = my_env_vars
+-				.iter_mut()
+-				.find(|(k, _v)| k == PANEL_NOTIFICATIONS_FD || k == DAEMON_NOTIFICATIONS_FD)
+-			{
+-				*v = my_fd.as_raw_fd().to_string();
+-			}
+-
+-			let mut their_env_vars = restart_env_vars.clone();
+-			if let Some((_k, v)) = their_env_vars
+-				.iter_mut()
+-				.find(|(k, _v)| k == PANEL_NOTIFICATIONS_FD || k == DAEMON_NOTIFICATIONS_FD)
+-			{
+-				*v = their_fd.as_raw_fd().to_string();
+-			}
+-
+-			let new_process = notifications_process(
+-				restart_span.clone(),
+-				restart_cmd,
+-				restart_key.clone(),
+-				their_env_vars.clone(),
+-				their_fd,
+-				span.clone(),
+-				cmd,
+-				key.clone(),
+-				my_env_vars.clone(),
+-			);
+-			let restart_key = restart_key.clone();
+-
+-			let mut pman_clone = pman.clone();
+-			async move {
+-				if will_restart {
+-					if let Err(why) = pman_clone.update_process_env(&my_key, my_env_vars).await {
+-						error!(?why, "Failed to update environment variables");
+-					}
+-					if let Err(why) = pman_clone
+-						.update_process_fds(&my_key, move || vec![my_fd])
+-						.await
+-					{
+-						error!(?why, "Failed to update fds");
+-					}
+-
+-					let Some(old) = *restart_key.lock().await else {
+-						error!("Couldn't stop previous invocation of {}", cmd);
+-						return;
+-					};
+-					_ = pman.stop_process(old).await;
+-
+-					if let Ok(new) = pman.start(new_process).await {
+-						let mut guard = restart_key.lock().await;
+-						*guard = Some(new);
+-					}
+-				}
+-			}
+-		})
+-		.with_env(env_vars)
+-}
+diff --git a/src/recovery/engine.rs b/src/recovery/engine.rs
+new file mode 100644
+index 0000000..987a7e8
+--- /dev/null
++++ b/src/recovery/engine.rs
+@@ -0,0 +1,946 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! The recovery decisions, as a state machine with no I/O and no clock of its
++//! own: every call is given the current time, and answers with the actions the
++//! runtime must carry out. This is what makes the fault-injection tests
++//! deterministic.
++//!
++//! Policy: docs/architecture/process-recovery.md in the Mesmerize repository.
++
++use serde::{Deserialize, Serialize};
++use std::collections::BTreeMap;
++
++/// Milliseconds on the supervisor's monotonic clock.
++pub type Millis = u64;
++
++pub const SIGKILL: i32 = 9;
++pub const SIGTERM: i32 = 15;
++const SIGHUP: i32 = 1;
++const SIGINT: i32 = 2;
++const SIGQUIT: i32 = 3;
++const SIGILL: i32 = 4;
++const SIGTRAP: i32 = 5;
++const SIGABRT: i32 = 6;
++const SIGBUS: i32 = 7;
++const SIGFPE: i32 = 8;
++const SIGSEGV: i32 = 11;
++const SIGSYS: i32 = 31;
++
++/// Timing and budgets. One set for the whole supervisor.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct Policy {
++	/// Failures allowed inside one episode before the service is quarantined.
++	pub restart_budget: u32,
++	/// Delay before the first restart; doubles with each further failure.
++	pub backoff_base_ms: Millis,
++	/// Upper bound of that delay.
++	pub backoff_cap_ms: Millis,
++	/// Uninterrupted verified-healthy time after which the budget is reset.
++	pub healthy_reset_ms: Millis,
++	/// The same for services whose health cannot be verified (ready only).
++	pub unverified_reset_ms: Millis,
++	/// First automatic retry out of quarantine; doubles with each failed retry.
++	pub quarantine_retry_ms: Millis,
++	/// Upper bound of that interval.
++	pub quarantine_retry_cap_ms: Millis,
++	/// A started service that is not ready after this long is degraded.
++	pub ready_timeout_ms: Millis,
++	/// SIGTERM is followed by SIGKILL after this long.
++	pub stop_timeout_ms: Millis,
++	/// Time between health probes of one service.
++	pub probe_interval_ms: Millis,
++	/// One probe may take this long.
++	pub probe_timeout_ms: Millis,
++	/// Consecutive failed probes before the service counts as degraded.
++	pub probe_failures: u32,
++	/// A recovery that takes longer than this is reported to the user.
++	pub prolonged_recovery_ms: Millis,
++	/// How often the executables of quarantined services are checked for
++	/// change (a package update ends quarantine).
++	pub binary_poll_ms: Millis,
++}
++
++impl Default for Policy {
++	fn default() -> Self {
++		Self {
++			restart_budget: 5,
++			backoff_base_ms: 100,
++			backoff_cap_ms: 30_000,
++			healthy_reset_ms: 60_000,
++			unverified_reset_ms: 300_000,
++			quarantine_retry_ms: 300_000,
++			quarantine_retry_cap_ms: 3_600_000,
++			ready_timeout_ms: 15_000,
++			stop_timeout_ms: 3_000,
++			probe_interval_ms: 15_000,
++			probe_timeout_ms: 2_000,
++			probe_failures: 3,
++			prolonged_recovery_ms: 20_000,
++			binary_poll_ms: 30_000,
++		}
++	}
++}
++
++impl Policy {
++	/// Delay before restart number `failures` (1 = first failure).
++	pub fn backoff(&self, failures: u32) -> Millis {
++		let shift = failures.saturating_sub(1).min(32);
++		self.backoff_base_ms
++			.saturating_mul(1u64 << shift)
++			.min(self.backoff_cap_ms)
++	}
++
++	/// Interval before automatic retry number `retries` (0 = first) out of
++	/// quarantine.
++	pub fn quarantine_interval(&self, retries: u32) -> Millis {
++		self.quarantine_retry_ms
++			.saturating_mul(1u64 << retries.min(32))
++			.min(self.quarantine_retry_cap_ms)
++	}
++}
++
++/// How a service shows that it is ready.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Readiness {
++	/// The process itself owns this well-known session bus name.
++	DbusName(String),
++	/// Nothing better is known: the process has stayed up this long. Weak.
++	AliveFor(Millis),
++}
++
++/// How a service's health is checked while it runs.
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum HealthProbe {
++	/// A bounded `org.freedesktop.DBus.Peer.Ping` round trip to this name,
++	/// still owned by the process. Shows that its bus dispatch is alive; it
++	/// is not proof that everything the service does works.
++	DbusPing(String),
++	/// No probe: health stays unverified.
++	None,
++}
++
++/// What the user wants.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Desired {
++	Running,
++	Stopped,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Health {
++	/// No probe declared, or none has finished yet.
++	Unverified,
++	Healthy,
++	/// Readiness or the probe is failing while the process runs.
++	Degraded,
++}
++
++/// Why a failure happened, as far as the evidence goes.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum FailureClass {
++	/// A declared dependency was not ready when the service failed.
++	DependencyUnavailable,
++	/// The kernel's OOM killer is recorded against the service's own cgroup.
++	MemoryPressure,
++	/// The service exited with a status it declares as "bad configuration".
++	ConfigurationFailure,
++	/// The program could not be executed at all (missing, not executable,
++	/// missing library).
++	BinaryFailure,
++	/// The health probe stopped answering and the supervisor restarted it.
++	Hang,
++	/// Ended by a fault signal (SIGSEGV, SIGABRT, ...). The cause of the
++	/// fault is not known.
++	Crash,
++	/// Ended by a termination signal the supervisor did not send.
++	ExternalTermination,
++	/// Exit status 0 without any lifecycle request.
++	UnexpectedCleanExit,
++	/// A non-zero exit status and nothing else to go on.
++	Unknown,
++}
++
++/// What the runtime saw when a process ended or could not be started.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct ExitInfo {
++	pub code: Option<i32>,
++	pub signal: Option<i32>,
++	/// The executable could not be spawned (the error's text is in
++	/// `evidence`).
++	pub spawn_failed: bool,
++	/// The OOM killer is recorded against this service's own cgroup.
++	pub oom_killed: bool,
++	/// Dependencies outside the managed set (the compositor) that were down
++	/// when the process ended.
++	pub external_down: Vec<String>,
++	/// Extra facts for the ledger, each one something that was observed.
++	pub evidence: Vec<String>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Phase {
++	/// Not started in this session yet.
++	Idle,
++	/// Waiting for declared dependencies to be ready.
++	WaitingDependency,
++	/// The runtime has been asked to spawn it.
++	Spawning,
++	/// The process exists; readiness not shown yet.
++	Started,
++	/// The readiness criterion is met.
++	Ready,
++	/// Waiting out the delay before the next restart.
++	Backoff,
++	/// Too many failures: still enabled, restarts paused.
++	Quarantined,
++	/// The supervisor asked it to stop and waits for the exit.
++	Stopping,
++	/// Not running, on request.
++	Stopped,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum AfterStop {
++	/// Stay stopped (user request or session end).
++	Stay,
++	/// Start again at once; not a failure (peer socket renewal).
++	Respawn,
++	/// Start again through failure accounting, as a hang.
++	Hang,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Notice {
++	/// Quarantined: the user may need to act.
++	Quarantined,
++	/// Recovery is taking long.
++	Prolonged,
++	/// The service runs but its probe fails.
++	Degraded,
++	/// Back in service after one of the above was reported.
++	Recovered,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Action {
++	Spawn {
++		id: String,
++	},
++	/// SIGTERM now; the engine asks for `Kill` if it does not exit in time.
++	Terminate {
++		id: String,
++	},
++	Kill {
++		id: String,
++	},
++	/// Start readiness checks and, once ready, health probes.
++	Watch {
++		id: String,
++	},
++	Notify {
++		id: String,
++		notice: Notice,
++	},
++	/// A failure to append to the ledger's history.
++	Failure {
++		id: String,
++		failure: Failure,
++	},
++	/// The service is back: fill in the last failure's recovery fields.
++	RecoveredIn {
++		id: String,
++		duration_ms: Millis,
++		verified: bool,
++	},
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Failure {
++	pub class: FailureClass,
++	pub exit: ExitInfo,
++	/// Failures inside the current episode, this one included.
++	pub attempt: u32,
++	pub uptime_ms: Millis,
++	pub waiting_on: Vec<String>,
++}
++
++#[derive(Clone, Debug)]
++pub struct Spec {
++	pub id: String,
++	pub readiness: Readiness,
++	pub probe: HealthProbe,
++	/// Other managed services that must be ready first.
++	pub requires: Vec<String>,
++	/// Restart when the probe keeps failing. Off: mark degraded and report.
++	pub restart_on_hang: bool,
++	/// Exit statuses the service documents as "bad configuration".
++	pub config_exit_codes: Vec<i32>,
++	/// Started with the session, or only on request.
++	pub autostart: bool,
++}
++
++#[derive(Clone, Debug)]
++pub struct Service {
++	pub spec: Spec,
++	pub desired: Desired,
++	pub phase: Phase,
++	pub health: Health,
++	/// Failures in the current episode.
++	pub failures: u32,
++	/// Failures since the session started.
++	pub total_failures: u32,
++	pub quarantine_retries: u32,
++	pub phase_since: Millis,
++	/// When the phase ends by itself (backoff, quarantine retry, stop
++	/// timeout, readiness timeout).
++	pub deadline: Option<Millis>,
++	pub started_at: Option<Millis>,
++	pub ready_at: Option<Millis>,
++	pub healthy_since: Option<Millis>,
++	pub failed_at: Option<Millis>,
++	pub waiting_on: Vec<String>,
++	pub last_class: Option<FailureClass>,
++	pub last_recovery_ms: Option<Millis>,
++	pub probe_failures: u32,
++	after_stop: AfterStop,
++	kill_sent: bool,
++	notified: Option<Notice>,
++	prolonged_checked: bool,
++	recovery_reported: bool,
++}
++
++impl Service {
++	fn new(spec: Spec) -> Self {
++		let desired = if spec.autostart {
++			Desired::Running
++		} else {
++			Desired::Stopped
++		};
++		Self {
++			spec,
++			desired,
++			phase: Phase::Idle,
++			health: Health::Unverified,
++			failures: 0,
++			total_failures: 0,
++			quarantine_retries: 0,
++			phase_since: 0,
++			deadline: None,
++			started_at: None,
++			ready_at: None,
++			healthy_since: None,
++			failed_at: None,
++			waiting_on: Vec::new(),
++			last_class: None,
++			last_recovery_ms: None,
++			probe_failures: 0,
++			after_stop: AfterStop::Stay,
++			kill_sent: false,
++			notified: None,
++			prolonged_checked: false,
++			recovery_reported: true,
++		}
++	}
++
++	#[cfg(test)]
++	pub fn has_process(&self) -> bool {
++		matches!(self.phase, Phase::Started | Phase::Ready | Phase::Stopping)
++	}
++
++	fn set(&mut self, phase: Phase, now: Millis, deadline: Option<Millis>) {
++		self.phase = phase;
++		self.phase_since = now;
++		self.deadline = deadline;
++	}
++}
++
++pub struct Engine {
++	pub policy: Policy,
++	services: BTreeMap<String, Service>,
++	/// Start order, as declared.
++	order: Vec<String>,
++	session_ending: bool,
++}
++
++impl Engine {
++	pub fn new(policy: Policy, specs: Vec<Spec>) -> Self {
++		let order = specs.iter().map(|s| s.id.clone()).collect();
++		let services = specs
++			.into_iter()
++			.map(|s| (s.id.clone(), Service::new(s)))
++			.collect();
++		Self {
++			policy,
++			services,
++			order,
++			session_ending: false,
++		}
++	}
++
++	pub fn service(&self, id: &str) -> Option<&Service> {
++		self.services.get(id)
++	}
++
++	pub fn services(&self) -> impl Iterator<Item = &Service> {
++		self.order.iter().filter_map(|id| self.services.get(id))
++	}
++
++	pub fn session_ending(&self) -> bool {
++		self.session_ending
++	}
++
++	/// The earliest time `tick` has something to do.
++	pub fn next_deadline(&self) -> Option<Millis> {
++		self.services
++			.values()
++			.flat_map(|s| {
++				let reset = match (&s.phase, s.failures > 0 || !s.recovery_reported) {
++					(Phase::Ready, true) => self.reset_due(s),
++					_ => None,
++				};
++				let prolonged = (!s.prolonged_checked && !s.recovery_reported)
++					.then(|| s.failed_at.map(|t| t + self.policy.prolonged_recovery_ms))
++					.flatten();
++				[s.deadline, reset, prolonged]
++			})
++			.flatten()
++			.min()
++	}
++
++	fn reset_due(&self, s: &Service) -> Option<Millis> {
++		match (&s.spec.probe, s.healthy_since, s.ready_at) {
++			(HealthProbe::None, _, Some(ready)) => Some(ready + self.policy.unverified_reset_ms),
++			(_, Some(healthy), _) => Some(healthy + self.policy.healthy_reset_ms),
++			_ => None,
++		}
++	}
++
++	fn deps_not_ready(&self, id: &str) -> Vec<String> {
++		let Some(s) = self.services.get(id) else {
++			return Vec::new();
++		};
++		s.spec
++			.requires
++			.iter()
++			.filter(|dep| {
++				self.services
++					.get(*dep)
++					.is_none_or(|d| d.phase != Phase::Ready)
++			})
++			.cloned()
++			.collect()
++	}
++
++	/// Start `id` now, or park it until its dependencies are ready.
++	fn launch(&mut self, id: &str, now: Millis, out: &mut Vec<Action>) {
++		let missing = self.deps_not_ready(id);
++		let Some(s) = self.services.get_mut(id) else {
++			return;
++		};
++		if self.session_ending || s.desired != Desired::Running {
++			return;
++		}
++		s.probe_failures = 0;
++		s.health = Health::Unverified;
++		s.healthy_since = None;
++		s.ready_at = None;
++		s.kill_sent = false;
++		s.after_stop = AfterStop::Stay;
++		if missing.is_empty() {
++			s.waiting_on.clear();
++			s.set(Phase::Spawning, now, None);
++			out.push(Action::Spawn { id: id.to_string() });
++		} else {
++			s.waiting_on = missing;
++			s.set(Phase::WaitingDependency, now, None);
++		}
++	}
++
++	/// The session is up: start everything that is wanted.
++	pub fn start_session(&mut self, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		self.session_ending = false;
++		for id in self.order.clone() {
++			let s = &self.services[&id];
++			if s.desired == Desired::Running
++				&& matches!(
++					s.phase,
++					Phase::Idle
++						| Phase::Stopped
++						| Phase::WaitingDependency
++						| Phase::Quarantined
++						| Phase::Backoff
++				) {
++				self.launch(&id, now, &mut out);
++			}
++		}
++		out
++	}
++
++	/// A dependency outside the managed set is available again.
++	pub fn external_ready(&mut self, name: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let waiting: Vec<String> = self
++			.services
++			.values()
++			.filter(|d| {
++				d.phase == Phase::WaitingDependency && d.waiting_on.iter().any(|w| w == name)
++			})
++			.map(|d| d.spec.id.clone())
++			.collect();
++		for id in waiting {
++			self.launch(&id, now, &mut out);
++		}
++		out
++	}
++
++	/// Logout, shutdown, session restart: overrides every pending recovery.
++	pub fn end_session(&mut self, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		self.session_ending = true;
++		let stop_timeout = self.policy.stop_timeout_ms;
++		for s in self.services.values_mut() {
++			match s.phase {
++				Phase::Started | Phase::Ready => {
++					s.after_stop = AfterStop::Stay;
++					s.kill_sent = false;
++					s.set(Phase::Stopping, now, Some(now + stop_timeout));
++					out.push(Action::Terminate {
++						id: s.spec.id.clone(),
++					});
++				}
++				Phase::Stopping => s.after_stop = AfterStop::Stay,
++				// A spawn in flight is dealt with in `spawned`.
++				Phase::Spawning => {}
++				_ => s.set(Phase::Stopped, now, None),
++			}
++		}
++		out
++	}
++
++	/// The user (or a setting) wants the service running.
++	pub fn user_start(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		s.desired = Desired::Running;
++		match s.phase {
++			Phase::Idle | Phase::Stopped | Phase::Quarantined | Phase::Backoff => {
++				if s.phase == Phase::Stopped || s.phase == Phase::Idle {
++					s.failures = 0;
++					s.quarantine_retries = 0;
++				}
++				self.launch(id, now, &mut out);
++			}
++			// It is on its way down from a user stop: come back up afterwards.
++			Phase::Stopping => s.after_stop = AfterStop::Respawn,
++			_ => {}
++		}
++		out
++	}
++
++	/// The user (or a setting) wants the service stopped. Overrides recovery.
++	pub fn user_stop(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let stop_timeout = self.policy.stop_timeout_ms;
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		s.desired = Desired::Stopped;
++		match s.phase {
++			Phase::Started | Phase::Ready => {
++				s.after_stop = AfterStop::Stay;
++				s.kill_sent = false;
++				s.set(Phase::Stopping, now, Some(now + stop_timeout));
++				out.push(Action::Terminate { id: id.to_string() });
++			}
++			Phase::Stopping => s.after_stop = AfterStop::Stay,
++			Phase::Spawning => {}
++			_ => {
++				s.waiting_on.clear();
++				s.set(Phase::Stopped, now, None);
++			}
++		}
++		out
++	}
++
++	/// Explicit Retry: leave backoff or quarantine now.
++	pub fn retry(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		if let Some(s) = self.services.get(id)
++			&& matches!(s.phase, Phase::Quarantined | Phase::Backoff)
++		{
++			self.launch(id, now, &mut out);
++		}
++		out
++	}
++
++	/// The service's executable changed on disk (a package update, say).
++	pub fn binary_changed(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		if let Some(s) = self.services.get(id)
++			&& s.phase == Phase::Quarantined
++		{
++			self.launch(id, now, &mut out);
++		}
++		out
++	}
++
++	/// The peer that shares a socket with `id` is being started with a new
++	/// socket: `id` must be restarted to take the other end. Not a failure.
++	pub fn peer_restart(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let stop_timeout = self.policy.stop_timeout_ms;
++		if let Some(s) = self.services.get_mut(id)
++			&& matches!(s.phase, Phase::Started | Phase::Ready)
++		{
++			s.after_stop = AfterStop::Respawn;
++			s.kill_sent = false;
++			s.set(Phase::Stopping, now, Some(now + stop_timeout));
++			out.push(Action::Terminate { id: id.to_string() });
++		}
++		out
++	}
++
++	/// The runtime spawned the process.
++	pub fn spawned(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let stop_timeout = self.policy.stop_timeout_ms;
++		let ready_timeout = self.policy.ready_timeout_ms;
++		let ending = self.session_ending;
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		if s.phase != Phase::Spawning {
++			return out;
++		}
++		s.started_at = Some(now);
++		if ending || s.desired == Desired::Stopped {
++			// A stop arrived while the spawn was in flight: the stop wins.
++			s.after_stop = AfterStop::Stay;
++			s.set(Phase::Stopping, now, Some(now + stop_timeout));
++			out.push(Action::Terminate { id: id.to_string() });
++			return out;
++		}
++		s.set(Phase::Started, now, Some(now + ready_timeout));
++		out.push(Action::Watch { id: id.to_string() });
++		out
++	}
++
++	/// The readiness criterion is met.
++	pub fn ready(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		if s.phase != Phase::Started {
++			return out;
++		}
++		s.ready_at = Some(now);
++		if s.health == Health::Degraded {
++			s.health = Health::Unverified;
++		}
++		s.set(Phase::Ready, now, None);
++		if s.spec.probe == HealthProbe::None {
++			Self::report_recovery(s, now, false, &mut out);
++		}
++		// Dependants that were waiting for this one.
++		let waiting: Vec<String> = self
++			.services
++			.values()
++			.filter(|d| d.phase == Phase::WaitingDependency && d.waiting_on.iter().any(|w| w == id))
++			.map(|d| d.spec.id.clone())
++			.collect();
++		for dep in waiting {
++			self.launch(&dep, now, &mut out);
++		}
++		// A dependency is back: quarantined dependants get another go.
++		let quarantined: Vec<String> = self
++			.services
++			.values()
++			.filter(|d| d.phase == Phase::Quarantined && d.spec.requires.iter().any(|r| r == id))
++			.map(|d| d.spec.id.clone())
++			.collect();
++		for dep in quarantined {
++			self.launch(&dep, now, &mut out);
++		}
++		out
++	}
++
++	fn report_recovery(s: &mut Service, now: Millis, verified: bool, out: &mut Vec<Action>) {
++		if s.recovery_reported {
++			return;
++		}
++		s.recovery_reported = true;
++		let duration_ms = now.saturating_sub(s.failed_at.unwrap_or(now));
++		s.last_recovery_ms = Some(duration_ms);
++		out.push(Action::RecoveredIn {
++			id: s.spec.id.clone(),
++			duration_ms,
++			verified,
++		});
++		// Only say "recovered" to the user when it is verified, or when
++		// nothing better than readiness can be had for this service.
++		if s.notified.is_some() && s.notified != Some(Notice::Quarantined) {
++			s.notified = None;
++			out.push(Action::Notify {
++				id: s.spec.id.clone(),
++				notice: Notice::Recovered,
++			});
++		}
++	}
++
++	/// One health probe finished.
++	pub fn probe(&mut self, id: &str, ok: bool, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let limit = self.policy.probe_failures;
++		let stop_timeout = self.policy.stop_timeout_ms;
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		if s.phase != Phase::Ready {
++			return out;
++		}
++		if ok {
++			s.probe_failures = 0;
++			if s.health != Health::Healthy {
++				s.health = Health::Healthy;
++				s.healthy_since = Some(now);
++			}
++			Self::report_recovery(s, now, true, &mut out);
++			if s.notified == Some(Notice::Degraded) {
++				s.notified = None;
++				out.push(Action::Notify {
++					id: id.to_string(),
++					notice: Notice::Recovered,
++				});
++			}
++			return out;
++		}
++		s.probe_failures += 1;
++		if s.probe_failures < limit {
++			return out;
++		}
++		s.health = Health::Degraded;
++		s.healthy_since = None;
++		if s.spec.restart_on_hang {
++			s.after_stop = AfterStop::Hang;
++			s.kill_sent = false;
++			s.set(Phase::Stopping, now, Some(now + stop_timeout));
++			out.push(Action::Terminate { id: id.to_string() });
++		} else if s.probe_failures == limit && s.notified.is_none() {
++			s.notified = Some(Notice::Degraded);
++			out.push(Action::Notify {
++				id: id.to_string(),
++				notice: Notice::Degraded,
++			});
++		}
++		out
++	}
++
++	/// The process ended, or could not be spawned.
++	pub fn exited(&mut self, id: &str, exit: ExitInfo, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let mut missing = self.deps_not_ready(id);
++		missing.extend(exit.external_down.iter().cloned());
++		let ending = self.session_ending;
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		if !matches!(
++			s.phase,
++			Phase::Spawning | Phase::Started | Phase::Ready | Phase::Stopping
++		) {
++			return out;
++		}
++		let uptime_ms = now.saturating_sub(s.started_at.unwrap_or(now));
++		let was_stopping = s.phase == Phase::Stopping;
++		let after_stop = s.after_stop;
++		s.after_stop = AfterStop::Stay;
++		s.started_at = None;
++
++		// An exit the supervisor asked for is not a failure, whatever the
++		// status. An exit nobody asked for is one, even with status 0.
++		if ending
++			|| s.desired == Desired::Stopped
++			|| (was_stopping && after_stop == AfterStop::Stay)
++		{
++			s.waiting_on.clear();
++			s.set(Phase::Stopped, now, None);
++			return out;
++		}
++		if was_stopping && after_stop == AfterStop::Respawn {
++			self.launch(id, now, &mut out);
++			return out;
++		}
++
++		// The budget is reset by a long enough healthy run before this exit.
++		let reset_after = match s.spec.probe {
++			HealthProbe::None => s.ready_at.map(|t| t + self.policy.unverified_reset_ms),
++			_ => s.healthy_since.map(|t| t + self.policy.healthy_reset_ms),
++		};
++		if reset_after.is_some_and(|t| now >= t) {
++			s.failures = 0;
++			s.quarantine_retries = 0;
++		}
++
++		let class = if was_stopping && after_stop == AfterStop::Hang {
++			FailureClass::Hang
++		} else {
++			classify(&s.spec, &exit, &missing)
++		};
++		let counts = class != FailureClass::DependencyUnavailable;
++		if counts {
++			s.failures += 1;
++		}
++		s.total_failures += 1;
++		s.last_class = Some(class);
++		if s.recovery_reported {
++			// First failure of this outage: recovery time is measured from here.
++			s.failed_at = Some(now);
++			s.recovery_reported = false;
++			s.prolonged_checked = false;
++		}
++		out.push(Action::Failure {
++			id: id.to_string(),
++			failure: Failure {
++				class,
++				exit,
++				attempt: s.failures,
++				uptime_ms,
++				waiting_on: missing.clone(),
++			},
++		});
++
++		let was_trial = s.quarantine_retries > 0 || s.notified == Some(Notice::Quarantined);
++		if !counts {
++			// Resume by itself when the dependency is back.
++			s.waiting_on = missing;
++			s.set(Phase::WaitingDependency, now, None);
++		} else if s.failures > self.policy.restart_budget {
++			if was_trial {
++				s.quarantine_retries += 1;
++			}
++			let interval = self.policy.quarantine_interval(s.quarantine_retries);
++			s.set(Phase::Quarantined, now, Some(now + interval));
++			if s.notified != Some(Notice::Quarantined) {
++				s.notified = Some(Notice::Quarantined);
++				out.push(Action::Notify {
++					id: id.to_string(),
++					notice: Notice::Quarantined,
++				});
++			}
++		} else {
++			let delay = self.policy.backoff(s.failures);
++			s.set(Phase::Backoff, now, Some(now + delay));
++		}
++		out
++	}
++
++	/// Timers.
++	pub fn tick(&mut self, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let ids: Vec<String> = self.order.clone();
++		for id in ids {
++			let reset_due = self.reset_due(&self.services[&id]);
++			let prolonged_after = self.policy.prolonged_recovery_ms;
++			let s = self.services.get_mut(&id).unwrap();
++
++			// Budget reset after a long enough good run.
++			if s.phase == Phase::Ready
++				&& s.failures > 0
++				&& reset_due.is_some_and(|t| now >= t)
++				&& (s.health == Health::Healthy || s.spec.probe == HealthProbe::None)
++			{
++				s.failures = 0;
++				s.quarantine_retries = 0;
++				if s.notified == Some(Notice::Quarantined) {
++					s.notified = None;
++					out.push(Action::Notify {
++						id: id.clone(),
++						notice: Notice::Recovered,
++					});
++				}
++			}
++
++			// Tell the user once when an outage drags on.
++			if !s.recovery_reported
++				&& !s.prolonged_checked
++				&& s.failed_at.is_some_and(|t| now >= t + prolonged_after)
++			{
++				s.prolonged_checked = true;
++				if s.notified.is_none() && s.phase != Phase::Stopped {
++					s.notified = Some(Notice::Prolonged);
++					out.push(Action::Notify {
++						id: id.clone(),
++						notice: Notice::Prolonged,
++					});
++				}
++			}
++
++			let Some(deadline) = s.deadline else {
++				continue;
++			};
++			if now < deadline {
++				continue;
++			}
++			match s.phase {
++				Phase::Backoff | Phase::Quarantined => self.launch(&id, now, &mut out),
++				Phase::Stopping => {
++					if s.kill_sent {
++						s.deadline = None;
++					} else {
++						s.kill_sent = true;
++						s.deadline = None;
++						out.push(Action::Kill { id: id.clone() });
++					}
++				}
++				Phase::Started => {
++					// Not ready in time. The process is left alone: a slow
++					// start must not be turned into a restart loop.
++					s.deadline = None;
++					s.health = Health::Degraded;
++				}
++				_ => s.deadline = None,
++			}
++		}
++		out
++	}
++}
++
++/// Name the cause only as far as the evidence goes.
++pub fn classify(spec: &Spec, exit: &ExitInfo, deps_not_ready: &[String]) -> FailureClass {
++	if exit.oom_killed {
++		return FailureClass::MemoryPressure;
++	}
++	if exit.spawn_failed || matches!(exit.code, Some(126 | 127)) {
++		return FailureClass::BinaryFailure;
++	}
++	if !deps_not_ready.is_empty() {
++		return FailureClass::DependencyUnavailable;
++	}
++	if let Some(code) = exit.code {
++		if code == 0 {
++			return FailureClass::UnexpectedCleanExit;
++		}
++		if spec.config_exit_codes.contains(&code) {
++			return FailureClass::ConfigurationFailure;
++		}
++		return FailureClass::Unknown;
++	}
++	match exit.signal {
++		Some(SIGSEGV | SIGABRT | SIGBUS | SIGILL | SIGFPE | SIGSYS | SIGTRAP) => {
++			FailureClass::Crash
++		}
++		Some(SIGKILL | SIGTERM | SIGINT | SIGHUP | SIGQUIT) => FailureClass::ExternalTermination,
++		_ => FailureClass::Unknown,
++	}
++}
+diff --git a/src/recovery/ledger.rs b/src/recovery/ledger.rs
+new file mode 100644
+index 0000000..87380fa
+--- /dev/null
++++ b/src/recovery/ledger.rs
+@@ -0,0 +1,226 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! The recovery ledger: one file with the desired and observed state of every
++//! managed service and a bounded history of failures. Written atomically; the
++//! history survives session restarts and logins.
++
++use super::engine::{Desired, FailureClass, Health, HealthProbe, Phase, Readiness};
++use serde::{Deserialize, Serialize};
++use std::collections::VecDeque;
++use std::io::Write;
++use std::path::{Path, PathBuf};
++
++pub const LEDGER_VERSION: u32 = 1;
++/// Failure records kept.
++pub const HISTORY_MAX: usize = 100;
++/// Lines of a service's stderr kept with a failure.
++pub const STDERR_LINES: usize = 20;
++/// Characters kept of each such line.
++pub const STDERR_LINE_CHARS: usize = 240;
++
++#[derive(Clone, Debug, Default, Serialize, Deserialize)]
++pub struct Ledger {
++	pub version: u32,
++	/// The one supervisor of the services listed here.
++	pub supervisor: String,
++	pub updated_unix: u64,
++	pub session_started_unix: u64,
++	/// Dependencies outside the managed set, by name, and whether they are up.
++	pub external: Vec<External>,
++	pub services: Vec<ServiceEntry>,
++	pub history: VecDeque<FailureRecord>,
++	pub next_seq: u64,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct External {
++	pub name: String,
++	pub available: bool,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct ServiceEntry {
++	pub id: String,
++	pub executable: String,
++	/// The file that was (or would be) run, with its size and change time:
++	/// what identifies the build when no package owns it.
++	pub binary: Option<Binary>,
++	/// "name version" of the owning package, when the package manager knows.
++	pub package: Option<String>,
++	pub desired: Desired,
++	pub phase: Phase,
++	pub health: Health,
++	pub readiness: Readiness,
++	pub probe: HealthProbe,
++	pub requires: Vec<String>,
++	pub waiting_on: Vec<String>,
++	pub pid: Option<u32>,
++	pub started_unix: Option<u64>,
++	pub ready_unix: Option<u64>,
++	/// Failures in the current episode, against `restart_budget`.
++	pub failures: u32,
++	pub restart_budget: u32,
++	pub failures_this_session: u32,
++	/// End of the current backoff or quarantine interval.
++	pub next_attempt_unix: Option<u64>,
++	pub quarantine_retries: u32,
++	pub last_failure_class: Option<FailureClass>,
++	pub last_recovery_ms: Option<u64>,
++	pub consecutive_probe_failures: u32,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Binary {
++	pub path: PathBuf,
++	pub size: u64,
++	pub modified_unix: u64,
++}
++
++impl Binary {
++	/// Look the executable up the way the spawn will.
++	pub fn find(executable: &str) -> Option<Self> {
++		let path = if executable.contains('/') {
++			PathBuf::from(executable)
++		} else {
++			std::env::var_os("PATH").and_then(|paths| {
++				std::env::split_paths(&paths)
++					.map(|dir| dir.join(executable))
++					.find(|p| p.is_file())
++			})?
++		};
++		let meta = std::fs::metadata(&path).ok()?;
++		let modified_unix = meta
++			.modified()
++			.ok()?
++			.duration_since(std::time::UNIX_EPOCH)
++			.ok()?
++			.as_secs();
++		Some(Self {
++			path: std::fs::canonicalize(&path).unwrap_or(path),
++			size: meta.len(),
++			modified_unix,
++		})
++	}
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct FailureRecord {
++	pub seq: u64,
++	pub unix_time: u64,
++	pub service: String,
++	pub class: FailureClass,
++	/// What was observed. Nothing here is inferred.
++	pub evidence: Vec<String>,
++	pub exit_code: Option<i32>,
++	pub signal: Option<i32>,
++	/// Failures in the episode, this one included.
++	pub attempt: u32,
++	pub uptime_ms: u64,
++	pub pid: Option<u32>,
++	pub dependencies_not_ready: Vec<String>,
++	pub binary: Option<Binary>,
++	pub package: Option<String>,
++	/// The executable on disk was not the one that had been running: it was
++	/// replaced (a package update, say) while the service ran.
++	pub binary_replaced_while_running: bool,
++	pub stderr_tail: Vec<String>,
++	/// A core dump found for this process, if any.
++	pub core_dump: Option<String>,
++	pub recovered: Option<Recovered>,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct Recovered {
++	pub unix_time: u64,
++	/// From the first failure of the outage to ready (or healthy).
++	pub duration_ms: u64,
++	/// True: the health probe passed. False: ready only, health unverified.
++	pub verified: bool,
++}
++
++impl Ledger {
++	pub fn path() -> PathBuf {
++		let state = std::env::var_os("XDG_STATE_HOME")
++			.map(PathBuf::from)
++			.filter(|p| p.is_absolute())
++			.or_else(|| {
++				std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state"))
++			})
++			.unwrap_or_else(|| PathBuf::from("/tmp"));
++		state.join("mesmerize").join("recovery").join("ledger.json")
++	}
++
++	/// The saved history, or an empty ledger. A file that cannot be read is
++	/// kept aside, never overwritten in place.
++	pub fn load(path: &Path) -> Self {
++		let fresh = || Self {
++			version: LEDGER_VERSION,
++			next_seq: 1,
++			..Self::default()
++		};
++		let Ok(text) = std::fs::read_to_string(path) else {
++			return fresh();
++		};
++		match serde_json::from_str::<Self>(&text) {
++			Ok(mut ledger) if ledger.version == LEDGER_VERSION => {
++				ledger.services.clear();
++				ledger.external.clear();
++				ledger
++			}
++			_ => {
++				let aside = path.with_extension("json.unreadable");
++				if let Err(err) = std::fs::rename(path, &aside) {
++					warn!("could not set the unreadable recovery ledger aside: {err}");
++				} else {
++					warn!(
++						"recovery ledger was unreadable; kept as {}",
++						aside.display()
++					);
++				}
++				fresh()
++			}
++		}
++	}
++
++	pub fn push(&mut self, mut record: FailureRecord) -> u64 {
++		record.seq = self.next_seq;
++		self.next_seq += 1;
++		record.stderr_tail = record
++			.stderr_tail
++			.into_iter()
++			.rev()
++			.take(STDERR_LINES)
++			.rev()
++			.map(|line| line.chars().take(STDERR_LINE_CHARS).collect())
++			.collect();
++		let seq = record.seq;
++		self.history.push_back(record);
++		while self.history.len() > HISTORY_MAX {
++			self.history.pop_front();
++		}
++		seq
++	}
++
++	pub fn record_mut(&mut self, seq: u64) -> Option<&mut FailureRecord> {
++		self.history.iter_mut().rev().find(|r| r.seq == seq)
++	}
++
++	/// Write to a temporary file in the same folder, sync, then rename over
++	/// the old one: a reader never sees half a ledger.
++	pub fn save(&self, path: &Path) -> std::io::Result<()> {
++		let dir = path.parent().unwrap_or(Path::new("."));
++		std::fs::create_dir_all(dir)?;
++		let tmp = path.with_extension("json.tmp");
++		let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
++		{
++			let mut file = std::fs::File::create(&tmp)?;
++			file.write_all(text.as_bytes())?;
++			file.write_all(b"\n")?;
++			file.sync_all()?;
++		}
++		std::fs::rename(&tmp, path)?;
++		if let Ok(dir) = std::fs::File::open(dir) {
++			_ = dir.sync_all();
++		}
++		Ok(())
++	}
++}
+diff --git a/src/recovery/mod.rs b/src/recovery/mod.rs
+new file mode 100644
+index 0000000..786694c
+--- /dev/null
++++ b/src/recovery/mod.rs
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Mesmerize process recovery: cosmic-session as the one supervisor of the
++//! session's services. Policy: docs/architecture/process-recovery.md in the
++//! Mesmerize repository.
++
++pub mod engine;
++pub mod ledger;
++pub mod runtime;
++pub mod services;
++
++#[cfg(test)]
++mod tests;
+diff --git a/src/recovery/runtime.rs b/src/recovery/runtime.rs
+new file mode 100644
+index 0000000..a541d8a
+--- /dev/null
++++ b/src/recovery/runtime.rs
+@@ -0,0 +1,1170 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Carries out what the engine decides: spawns and stops processes, checks
++//! readiness and health, keeps the ledger and tells the user.
++//!
++//! cosmic-session is the one supervisor of the services declared in
++//! `services.rs`. They are spawned here rather than through launch-pad because
++//! launch-pad does not restart a process that exits with status 0, does not
++//! report the signal that ended a process, and has no per-service budget.
++
++use super::engine::{
++	Action, Engine, ExitInfo, Failure, FailureClass, HealthProbe, Millis, Notice, Phase, Policy,
++	Readiness, SIGKILL,
++};
++use super::ledger::{Binary, FailureRecord, Ledger, Recovered, ServiceEntry};
++use super::services::ServiceDef;
++use std::collections::{BTreeMap, VecDeque};
++use std::os::fd::{AsRawFd, OwnedFd};
++use std::os::unix::process::ExitStatusExt;
++use std::path::PathBuf;
++use std::process::Stdio;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++use tokio::io::{AsyncBufReadExt, BufReader};
++use tokio::process::{Child, Command};
++use tokio::sync::{mpsc, oneshot};
++use tokio::task::JoinHandle;
++use tracing::Instrument;
++
++/// The dependency every session service has and this supervisor does not own.
++pub const COMPOSITOR: &str = "compositor";
++
++/// An exit is held back this long before it is judged, so that the loss of
++/// the compositor or the end of the session, which make services exit a
++/// moment before the supervisor hears of it, is not booked as their failure.
++const EXIT_SETTLE: Duration = Duration::from_millis(100);
++
++enum Ctl {
++	Terminate,
++	Kill,
++}
++
++enum Msg {
++	StartSession(Vec<(String, String)>),
++	EndSession(oneshot::Sender<()>),
++	CompositorLost,
++	UserStart(String),
++	UserStop(String),
++	Retry(String),
++	Exited {
++		id: String,
++		generation: u64,
++		exit: ExitInfo,
++	},
++	Ready {
++		id: String,
++		generation: u64,
++	},
++	Probe {
++		id: String,
++		generation: u64,
++		ok: bool,
++	},
++	Package {
++		id: String,
++		binary: Binary,
++		package: String,
++	},
++	CoreDump {
++		seq: u64,
++		path: String,
++	},
++	Snapshot(oneshot::Sender<String>),
++}
++
++/// The way the rest of cosmic-session talks to the supervisor.
++#[derive(Clone)]
++pub struct Handle {
++	tx: mpsc::UnboundedSender<Msg>,
++	ids: Arc<Vec<String>>,
++	stop_timeout: Duration,
++}
++
++impl Handle {
++	/// The compositor is up and has said which environment clients need.
++	pub fn start_session(&self, env: Vec<(String, String)>) {
++		_ = self.tx.send(Msg::StartSession(env));
++	}
++
++	/// Logout, shutdown or session restart. Returns when every managed
++	/// process is gone (or the stop timeout has passed twice).
++	pub async fn end_session(&self) {
++		let (tx, rx) = oneshot::channel();
++		if self.tx.send(Msg::EndSession(tx)).is_ok() {
++			_ = tokio::time::timeout(self.stop_timeout * 2 + Duration::from_secs(1), rx).await;
++		}
++	}
++
++	pub fn compositor_lost(&self) {
++		_ = self.tx.send(Msg::CompositorLost);
++	}
++
++	pub fn knows(&self, id: &str) -> bool {
++		self.ids.iter().any(|known| known == id)
++	}
++
++	pub fn user_start(&self, id: &str) {
++		_ = self.tx.send(Msg::UserStart(id.to_string()));
++	}
++
++	pub fn user_stop(&self, id: &str) {
++		_ = self.tx.send(Msg::UserStop(id.to_string()));
++	}
++
++	pub fn retry(&self, id: &str) {
++		_ = self.tx.send(Msg::Retry(id.to_string()));
++	}
++
++	/// The ledger as JSON, as it is right now.
++	pub async fn ledger_json(&self) -> String {
++		let (tx, rx) = oneshot::channel();
++		if self.tx.send(Msg::Snapshot(tx)).is_err() {
++			return String::from("{}");
++		}
++		rx.await.unwrap_or_else(|_| String::from("{}"))
++	}
++}
++
++struct Proc {
++	generation: u64,
++	pid: u32,
++	ctl: mpsc::UnboundedSender<Ctl>,
++	watch: Option<JoinHandle<()>>,
++	stderr: Arc<Mutex<VecDeque<String>>>,
++	binary: Option<Binary>,
++}
++
++#[derive(Default)]
++struct Info {
++	binary: Option<Binary>,
++	package: Option<(Binary, String)>,
++	/// The last failure record of the current outage.
++	last_seq: Option<u64>,
++	/// The executable as it was at the last failure (quarantine watches it).
++	failed_binary: Option<Binary>,
++	/// Facts about the process that just ended, for its failure record.
++	ended: Option<(Option<u32>, Vec<String>, Option<Binary>)>,
++}
++
++struct Supervisor {
++	engine: Engine,
++	defs: BTreeMap<String, ServiceDef>,
++	procs: BTreeMap<String, Proc>,
++	info: BTreeMap<String, Info>,
++	pending_fds: BTreeMap<String, OwnedFd>,
++	generation: u64,
++	env: Vec<(String, String)>,
++	compositor_up: bool,
++	ledger: Ledger,
++	ledger_path: PathBuf,
++	last_saved: String,
++	started: Instant,
++	epoch_base_ms: u64,
++	tx: mpsc::UnboundedSender<Msg>,
++	conn: Option<zbus::Connection>,
++	end_waiters: Vec<oneshot::Sender<()>>,
++	use_scopes: bool,
++}
++
++/// The policy, or the one in the file `MESMERIZE_RECOVERY_POLICY` names (for
++/// tests and diagnosis).
++pub fn load_policy() -> Policy {
++	let Some(path) = std::env::var_os("MESMERIZE_RECOVERY_POLICY") else {
++		return Policy::default();
++	};
++	match std::fs::read_to_string(&path)
++		.map_err(|e| e.to_string())
++		.and_then(|text| serde_json::from_str::<Policy>(&text).map_err(|e| e.to_string()))
++	{
++		Ok(policy) => {
++			warn!(
++				"recovery policy read from {}",
++				PathBuf::from(&path).display()
++			);
++			policy
++		}
++		Err(err) => {
++			error!("recovery policy file ignored, defaults used: {err}");
++			Policy::default()
++		}
++	}
++}
++
++/// Start the supervisor task. It lives as long as cosmic-session, across
++/// session restarts.
++pub fn spawn(
++	policy: Policy,
++	defs: Vec<ServiceDef>,
++	conn: Option<zbus::Connection>,
++	use_scopes: bool,
++) -> Handle {
++	let (tx, rx) = mpsc::unbounded_channel();
++	let ids = Arc::new(defs.iter().map(|d| d.spec.id.clone()).collect::<Vec<_>>());
++	let stop_timeout = Duration::from_millis(policy.stop_timeout_ms);
++	let engine = Engine::new(policy, defs.iter().map(|d| d.spec.clone()).collect());
++	let ledger_path = Ledger::path();
++	let mut ledger = Ledger::load(&ledger_path);
++	let now_unix_ms = SystemTime::now()
++		.duration_since(UNIX_EPOCH)
++		.map(|d| d.as_millis() as u64)
++		.unwrap_or(0);
++	ledger.supervisor = format!("cosmic-session {}", env!("CARGO_PKG_VERSION"));
++	ledger.session_started_unix = now_unix_ms / 1000;
++	let supervisor = Supervisor {
++		engine,
++		info: defs
++			.iter()
++			.map(|d| (d.spec.id.clone(), Info::default()))
++			.collect(),
++		defs: defs.into_iter().map(|d| (d.spec.id.clone(), d)).collect(),
++		procs: BTreeMap::new(),
++		pending_fds: BTreeMap::new(),
++		generation: 0,
++		env: Vec::new(),
++		compositor_up: false,
++		ledger,
++		ledger_path,
++		last_saved: String::new(),
++		started: Instant::now(),
++		epoch_base_ms: now_unix_ms,
++		tx: tx.clone(),
++		conn,
++		end_waiters: Vec::new(),
++		use_scopes,
++	};
++	tokio::spawn(supervisor.run(rx));
++	Handle {
++		tx,
++		ids,
++		stop_timeout,
++	}
++}
++
++impl Supervisor {
++	fn now(&self) -> Millis {
++		self.started.elapsed().as_millis() as Millis
++	}
++
++	fn unix(&self, at: Millis) -> u64 {
++		(self.epoch_base_ms + at) / 1000
++	}
++
++	async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
++		let mut binary_poll = tokio::time::interval(Duration::from_millis(
++			self.engine.policy.binary_poll_ms.max(100),
++		));
++		binary_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++		loop {
++			let deadline = self
++				.engine
++				.next_deadline()
++				.map(|at| self.started + Duration::from_millis(at));
++			let quarantined = self
++				.engine
++				.services()
++				.any(|s| s.phase == Phase::Quarantined);
++			let actions = tokio::select! {
++				msg = rx.recv() => match msg {
++					Some(msg) => self.message(msg),
++					None => break,
++				},
++				_ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now).into()),
++					if deadline.is_some() =>
++				{
++					let now = self.now();
++					self.engine.tick(now)
++				}
++				_ = binary_poll.tick(), if quarantined => self.poll_binaries(),
++			};
++			self.apply(actions);
++			self.save();
++			if self.engine.session_ending() && self.procs.is_empty() {
++				for waiter in self.end_waiters.drain(..) {
++					_ = waiter.send(());
++				}
++			}
++		}
++	}
++
++	fn message(&mut self, msg: Msg) -> Vec<Action> {
++		let now = self.now();
++		match msg {
++			Msg::StartSession(env) => {
++				self.env = env;
++				self.compositor_up = true;
++				let mut actions = self.engine.start_session(now);
++				actions.extend(self.engine.external_ready(COMPOSITOR, now));
++				actions
++			}
++			Msg::EndSession(done) => {
++				self.end_waiters.push(done);
++				self.pending_fds.clear();
++				self.engine.end_session(now)
++			}
++			Msg::CompositorLost => {
++				self.compositor_up = false;
++				Vec::new()
++			}
++			Msg::UserStart(id) => self.engine.user_start(&id, now),
++			Msg::UserStop(id) => self.engine.user_stop(&id, now),
++			Msg::Retry(id) => self.engine.retry(&id, now),
++			Msg::Exited {
++				id,
++				generation,
++				mut exit,
++			} => {
++				let Some(proc) = self.procs.get(&id) else {
++					return Vec::new();
++				};
++				if proc.generation != generation {
++					return Vec::new();
++				}
++				let proc = self.procs.remove(&id).unwrap();
++				if let Some(watch) = proc.watch {
++					watch.abort();
++				}
++				let tail = proc.stderr.lock().unwrap().iter().cloned().collect();
++				if let Some(info) = self.info.get_mut(&id) {
++					info.ended = Some((Some(proc.pid), tail, proc.binary));
++				}
++				if !self.compositor_up {
++					exit.external_down.push(COMPOSITOR.to_string());
++					exit.evidence
++						.push("the compositor was not running when it ended".to_string());
++				}
++				self.engine.exited(&id, exit, now)
++			}
++			Msg::Ready { id, generation } => {
++				if self
++					.procs
++					.get(&id)
++					.is_some_and(|p| p.generation == generation)
++				{
++					self.engine.ready(&id, now)
++				} else {
++					Vec::new()
++				}
++			}
++			Msg::Probe { id, generation, ok } => {
++				if self
++					.procs
++					.get(&id)
++					.is_some_and(|p| p.generation == generation)
++				{
++					self.engine.probe(&id, ok, now)
++				} else {
++					Vec::new()
++				}
++			}
++			Msg::Package {
++				id,
++				binary,
++				package,
++			} => {
++				for record in self.ledger.history.iter_mut() {
++					if record.service == id
++						&& record.package.is_none()
++						&& record.binary.as_ref() == Some(&binary)
++					{
++						record.package = Some(package.clone());
++					}
++				}
++				if let Some(info) = self.info.get_mut(&id) {
++					info.package = Some((binary, package));
++				}
++				Vec::new()
++			}
++			Msg::CoreDump { seq, path } => {
++				if let Some(record) = self.ledger.record_mut(seq) {
++					record.core_dump = Some(path);
++				}
++				Vec::new()
++			}
++			Msg::Snapshot(reply) => {
++				self.refresh_ledger();
++				_ = reply.send(serde_json::to_string(&self.ledger).unwrap_or_default());
++				Vec::new()
++			}
++		}
++	}
++
++	/// A quarantined service whose executable changed on disk gets a new try.
++	fn poll_binaries(&mut self) -> Vec<Action> {
++		let now = self.now();
++		let changed: Vec<String> = self
++			.engine
++			.services()
++			.filter(|s| s.phase == Phase::Quarantined)
++			.filter(|s| {
++				let current = self
++					.defs
++					.get(&s.spec.id)
++					.and_then(|d| Binary::find(&d.executable));
++				let failed = self
++					.info
++					.get(&s.spec.id)
++					.and_then(|i| i.failed_binary.clone());
++				current.is_some() && current != failed
++			})
++			.map(|s| s.spec.id.clone())
++			.collect();
++		let mut actions = Vec::new();
++		for id in changed {
++			info!("{id}: executable changed while quarantined, trying again");
++			actions.extend(self.engine.binary_changed(&id, now));
++		}
++		actions
++	}
++
++	fn apply(&mut self, actions: Vec<Action>) {
++		let mut queue: VecDeque<Action> = actions.into();
++		while let Some(action) = queue.pop_front() {
++			match action {
++				Action::Spawn { id } => queue.extend(self.spawn(&id)),
++				Action::Terminate { id } => {
++					if let Some(proc) = self.procs.get(&id) {
++						_ = proc.ctl.send(Ctl::Terminate);
++					}
++				}
++				Action::Kill { id } => {
++					if let Some(proc) = self.procs.get(&id) {
++						warn!("{id}: did not stop in time, killing it");
++						_ = proc.ctl.send(Ctl::Kill);
++					}
++				}
++				Action::Watch { id } => self.watch(&id),
++				Action::Notify { id, notice } => self.notify(&id, notice),
++				Action::Failure { id, failure } => self.record_failure(&id, failure),
++				Action::RecoveredIn {
++					id,
++					duration_ms,
++					verified,
++				} => {
++					let unix_time = self.unix(self.now());
++					info!(
++						"{id}: back in service after {duration_ms} ms ({})",
++						if verified {
++							"health probe passed"
++						} else {
++							"ready; health unverified"
++						}
++					);
++					if let Some(seq) = self.info.get_mut(&id).and_then(|i| i.last_seq.take())
++						&& let Some(record) = self.ledger.record_mut(seq)
++					{
++						record.recovered = Some(Recovered {
++							unix_time,
++							duration_ms,
++							verified,
++						});
++					}
++				}
++			}
++		}
++	}
++
++	/// Spawn the service's process, or report why that was not possible.
++	fn spawn(&mut self, id: &str) -> Vec<Action> {
++		let now = self.now();
++		let mut actions = Vec::new();
++		let Some(def) = self.defs.get(id) else {
++			return actions;
++		};
++		if !self.compositor_up {
++			let exit = ExitInfo {
++				external_down: vec![COMPOSITOR.to_string()],
++				evidence: vec!["not started: the compositor is not running".to_string()],
++				..ExitInfo::default()
++			};
++			return self.engine.exited(id, exit, now);
++		}
++
++		let mut env = self.env.clone();
++		let mut passed_fd = None;
++		if let Some(peer) = &def.peer {
++			// The service and its peer talk over a socket pair made by the
++			// supervisor. Whoever starts without an end waiting for it gets
++			// a new pair, and the peer is restarted to take the other end.
++			let fd = match self.pending_fds.remove(id) {
++				Some(fd) => fd,
++				None => match socket_pair() {
++					Ok((mine, theirs)) => {
++						self.pending_fds.insert(peer.id.clone(), theirs);
++						actions.extend(self.engine.peer_restart(&peer.id, now));
++						mine
++					}
++					Err(err) => {
++						let exit = ExitInfo {
++							spawn_failed: true,
++							evidence: vec![format!("could not create the peer socket: {err}")],
++							..ExitInfo::default()
++						};
++						actions.extend(self.engine.exited(id, exit, now));
++						return actions;
++					}
++				},
++			};
++			env.retain(|(key, _)| key != &peer.fd_env && key != "WAYLAND_SOCKET");
++			env.push((peer.fd_env.clone(), fd.as_raw_fd().to_string()));
++			passed_fd = Some(fd);
++		}
++
++		let binary = Binary::find(&def.executable);
++		if let Some(info) = self.info.get_mut(id) {
++			info.binary = binary.clone();
++		}
++		let mut command = Command::new(&def.executable);
++		command
++			.args(&def.args)
++			.envs(env)
++			.stdin(Stdio::piped())
++			.stdout(Stdio::piped())
++			.stderr(Stdio::piped())
++			.kill_on_drop(true);
++		if let Some(fd) = &passed_fd {
++			let raw = fd.as_raw_fd();
++			unsafe {
++				command.pre_exec(move || {
++					let fd = std::os::fd::BorrowedFd::borrow_raw(raw);
++					let flags = rustix::io::fcntl_getfd(fd)?;
++					rustix::io::fcntl_setfd(fd, flags.difference(rustix::io::FdFlags::CLOEXEC))?;
++					Ok(())
++				});
++			}
++		}
++		let mut child = match command.spawn() {
++			Ok(child) => child,
++			Err(err) => {
++				error!("{id}: could not start {}: {err}", def.executable);
++				if let Some(info) = self.info.get_mut(id) {
++					info.ended = Some((None, Vec::new(), binary));
++				}
++				let exit = ExitInfo {
++					spawn_failed: true,
++					evidence: vec![format!("could not start {}: {err}", def.executable)],
++					..ExitInfo::default()
++				};
++				actions.extend(self.engine.exited(id, exit, now));
++				return actions;
++			}
++		};
++		drop(passed_fd);
++		let pid = child.id().unwrap_or(0);
++		self.generation += 1;
++		let generation = self.generation;
++		info!("{id}: started {} (pid {pid})", def.executable);
++
++		let span = info_span!(parent: None, "service", name = %id);
++		let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
++		if let Some(stdout) = child.stdout.take() {
++			let span = span.clone();
++			tokio::spawn(
++				async move {
++					let mut lines = BufReader::new(stdout).lines();
++					while let Ok(Some(line)) = lines.next_line().await {
++						info!("{}", line);
++					}
++				}
++				.instrument(span),
++			);
++		}
++		if let Some(stderr) = child.stderr.take() {
++			let tail = stderr_tail.clone();
++			tokio::spawn(
++				async move {
++					let mut lines = BufReader::new(stderr).lines();
++					while let Ok(Some(line)) = lines.next_line().await {
++						warn!("{}", line);
++						let mut tail = tail.lock().unwrap();
++						if tail.len() >= super::ledger::STDERR_LINES {
++							tail.pop_front();
++						}
++						tail.push_back(line);
++					}
++				}
++				.instrument(span),
++			);
++		}
++
++		let scope = self.use_scopes.then(|| scope_name(&def.executable));
++		#[cfg(feature = "systemd")]
++		if self.use_scopes {
++			let executable = def.executable.clone();
++			tokio::spawn(async move {
++				if let Err(err) = crate::systemd::spawn_scope(executable.clone(), vec![pid]).await {
++					warn!("Failed to spawn scope for {executable}: {err}");
++				}
++			});
++		}
++
++		let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
++		tokio::spawn(child_task(
++			child,
++			ctl_rx,
++			self.tx.clone(),
++			id.to_string(),
++			generation,
++			scope,
++		));
++		self.procs.insert(
++			id.to_string(),
++			Proc {
++				generation,
++				pid,
++				ctl: ctl_tx,
++				watch: None,
++				stderr: stderr_tail,
++				binary,
++			},
++		);
++		actions.extend(self.engine.spawned(id, now));
++		actions
++	}
++
++	fn watch(&mut self, id: &str) {
++		let (Some(def), Some(proc)) = (self.defs.get(id), self.procs.get_mut(id)) else {
++			return;
++		};
++		let task = watch_task(
++			self.conn.clone(),
++			def.spec.readiness.clone(),
++			def.spec.probe.clone(),
++			proc.pid,
++			self.engine.policy.clone(),
++			self.tx.clone(),
++			id.to_string(),
++			proc.generation,
++		);
++		if let Some(old) = proc.watch.replace(tokio::spawn(task)) {
++			old.abort();
++		}
++	}
++
++	fn record_failure(&mut self, id: &str, failure: Failure) {
++		let now = self.now();
++		let unix_time = self.unix(now);
++		let executable = self
++			.defs
++			.get(id)
++			.map(|d| d.executable.clone())
++			.unwrap_or_default();
++		let on_disk = Binary::find(&executable);
++		let Some(info) = self.info.get_mut(id) else {
++			return;
++		};
++		let (pid, stderr_tail, ran) = info.ended.take().unwrap_or((None, Vec::new(), None));
++		let binary_replaced_while_running = ran.is_some() && on_disk.is_some() && ran != on_disk;
++		info.failed_binary = on_disk.clone();
++		let package = info
++			.package
++			.as_ref()
++			.filter(|(binary, _)| Some(binary) == ran.as_ref())
++			.map(|(_, package)| package.clone());
++		let mut evidence = failure.exit.evidence.clone();
++		if failure.exit.oom_killed {
++			evidence.push("systemd reports the service's scope as OOM-killed".to_string());
++		}
++		if binary_replaced_while_running {
++			evidence.push("the executable on disk was replaced while the service ran".to_string());
++		}
++		error!(
++			"{id}: failed ({:?}; exit code {:?}, signal {:?}; failure {} of this episode, up {} ms)",
++			failure.class,
++			failure.exit.code,
++			failure.exit.signal,
++			failure.attempt,
++			failure.uptime_ms
++		);
++		let seq = self.ledger.push(FailureRecord {
++			seq: 0,
++			unix_time,
++			service: id.to_string(),
++			class: failure.class,
++			evidence,
++			exit_code: failure.exit.code,
++			signal: failure.exit.signal,
++			attempt: failure.attempt,
++			uptime_ms: failure.uptime_ms,
++			pid,
++			dependencies_not_ready: failure.waiting_on,
++			binary: ran.clone(),
++			package: package.clone(),
++			binary_replaced_while_running,
++			stderr_tail,
++			core_dump: None,
++			recovered: None,
++		});
++		info.last_seq = Some(seq);
++
++		if package.is_none()
++			&& let Some(binary) = ran
++		{
++			tokio::spawn(package_task(self.tx.clone(), id.to_string(), binary));
++		}
++		if failure.class == FailureClass::Crash
++			&& let Some(pid) = pid
++		{
++			tokio::spawn(core_dump_task(self.tx.clone(), seq, pid));
++		}
++	}
++
++	fn notify(&self, id: &str, notice: Notice) {
++		let Some(service) = self.engine.service(id) else {
++			return;
++		};
++		let class = service
++			.last_class
++			.map(|c| format!("{c:?}"))
++			.unwrap_or_else(|| "unknown".to_string());
++		let (summary, body) = match notice {
++			Notice::Quarantined => {
++				let minutes = service
++					.deadline
++					.map(|at| at.saturating_sub(self.now()).div_ceil(60_000))
++					.unwrap_or(0);
++				(
++					format!("{id} keeps failing"),
++					format!(
++						"It failed {} times in a row (last cause: {class}). It stays enabled; \
++						 automatic restarts are paused and it will be tried again in about \
++						 {minutes} min.",
++						service.failures
++					),
++				)
++			}
++			Notice::Prolonged => (
++				format!("{id} is still recovering"),
++				format!("It failed (cause: {class}) and is not back yet."),
++			),
++			Notice::Degraded => (
++				format!("{id} is not responding"),
++				"It is running but does not answer its health check.".to_string(),
++			),
++			Notice::Recovered => (
++				format!("{id} is working again"),
++				match service.spec.probe {
++					HealthProbe::None => {
++						"It is running and ready. Its health cannot be checked further.".to_string()
++					}
++					_ => "It is running and its health check passes.".to_string(),
++				},
++			),
++		};
++		warn!("notice: {summary}: {body}");
++		let Some(conn) = self.conn.clone() else {
++			return;
++		};
++		tokio::spawn(async move {
++			if let Err(err) = tokio::time::timeout(
++				Duration::from_secs(3),
++				send_notification(&conn, &summary, &body),
++			)
++			.await
++			.map_err(|_| "timed out".to_string())
++			.and_then(|r| r.map_err(|e| e.to_string()))
++			{
++				warn!("could not show the notification: {err}");
++			}
++		});
++	}
++
++	fn refresh_ledger(&mut self) {
++		let now = self.now();
++		self.ledger.updated_unix = self.unix(now);
++		self.ledger.external = vec![super::ledger::External {
++			name: COMPOSITOR.to_string(),
++			available: self.compositor_up,
++		}];
++		self.ledger.services = self
++			.engine
++			.services()
++			.map(|s| {
++				let id = &s.spec.id;
++				let info = self.info.get(id);
++				let binary = info.and_then(|i| i.binary.clone());
++				ServiceEntry {
++					id: id.clone(),
++					executable: self
++						.defs
++						.get(id)
++						.map(|d| d.executable.clone())
++						.unwrap_or_default(),
++					package: info
++						.and_then(|i| i.package.as_ref())
++						.filter(|(b, _)| Some(b) == binary.as_ref())
++						.map(|(_, p)| p.clone()),
++					binary,
++					desired: s.desired,
++					phase: s.phase.clone(),
++					health: s.health.clone(),
++					readiness: s.spec.readiness.clone(),
++					probe: s.spec.probe.clone(),
++					requires: s.spec.requires.clone(),
++					waiting_on: s.waiting_on.clone(),
++					pid: self.procs.get(id).map(|p| p.pid),
++					started_unix: s.started_at.map(|t| self.unix(t)),
++					ready_unix: s
++						.ready_at
++						.filter(|_| s.phase == Phase::Ready)
++						.map(|t| self.unix(t)),
++					failures: s.failures,
++					restart_budget: self.engine.policy.restart_budget,
++					failures_this_session: s.total_failures,
++					next_attempt_unix: s
++						.deadline
++						.filter(|_| matches!(s.phase, Phase::Backoff | Phase::Quarantined))
++						.map(|t| self.unix(t)),
++					quarantine_retries: s.quarantine_retries,
++					last_failure_class: s.last_class,
++					last_recovery_ms: s.last_recovery_ms,
++					consecutive_probe_failures: s.probe_failures,
++				}
++			})
++			.collect();
++	}
++
++	fn save(&mut self) {
++		self.refresh_ledger();
++		// The time stamp alone is no reason to write.
++		let mut comparable = self.ledger.clone();
++		comparable.updated_unix = 0;
++		let text = serde_json::to_string(&comparable).unwrap_or_default();
++		if text == self.last_saved {
++			return;
++		}
++		match self.ledger.save(&self.ledger_path) {
++			Ok(()) => self.last_saved = text,
++			Err(err) => warn!(
++				"could not write the recovery ledger {}: {err}",
++				self.ledger_path.display()
++			),
++		}
++	}
++}
++
++fn socket_pair() -> std::io::Result<(OwnedFd, OwnedFd)> {
++	let (a, b) = std::os::unix::net::UnixStream::pair()?;
++	a.set_nonblocking(true)?;
++	b.set_nonblocking(true)?;
++	Ok((OwnedFd::from(a), OwnedFd::from(b)))
++}
++
++fn scope_name(executable: &str) -> String {
++	format!(
++		"{}.scope",
++		executable.rsplit('/').next().unwrap_or(executable)
++	)
++}
++
++/// Owns the child: waits for it, and signals it only while it is unreaped, so
++/// a signal can never reach a process that reused the pid.
++async fn child_task(
++	mut child: Child,
++	mut ctl: mpsc::UnboundedReceiver<Ctl>,
++	tx: mpsc::UnboundedSender<Msg>,
++	id: String,
++	generation: u64,
++	scope: Option<String>,
++) {
++	let pid = child.id();
++	let status = loop {
++		tokio::select! {
++			status = child.wait() => break status,
++			Some(request) = ctl.recv() => match request {
++				Ctl::Terminate => {
++					if let Some(pid) = pid.and_then(|p| rustix::process::Pid::from_raw(p as i32))
++						&& let Err(err) =
++							rustix::process::kill_process(pid, rustix::process::Signal::TERM)
++					{
++						warn!("{id}: could not send SIGTERM: {err}");
++					}
++				}
++				Ctl::Kill => {
++					if let Err(err) = child.start_kill() {
++						warn!("{id}: could not send SIGKILL: {err}");
++					}
++				}
++			},
++		}
++	};
++	let mut exit = ExitInfo::default();
++	match status {
++		Ok(status) => {
++			exit.code = status.code();
++			exit.signal = status.signal();
++		}
++		Err(err) => exit
++			.evidence
++			.push(format!("waiting for the process failed: {err}")),
++	}
++	if exit.signal == Some(SIGKILL)
++		&& let Some(scope) = scope
++	{
++		exit.oom_killed = scope_oom_killed(&scope).await;
++	}
++	tokio::time::sleep(EXIT_SETTLE).await;
++	_ = tx.send(Msg::Exited {
++		id,
++		generation,
++		exit,
++	});
++}
++
++/// Whether systemd recorded an OOM kill against the service's scope. The
++/// failed scope is then cleared so that the next start can use the name.
++async fn scope_oom_killed(scope: &str) -> bool {
++	let show = Command::new("systemctl")
++		.args(["--user", "show", scope, "-p", "Result", "--value"])
++		.stdin(Stdio::null())
++		.stderr(Stdio::null())
++		.output();
++	let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), show).await else {
++		return false;
++	};
++	if String::from_utf8_lossy(&output.stdout).trim() != "oom-kill" {
++		return false;
++	}
++	let reset = Command::new("systemctl")
++		.args(["--user", "reset-failed", scope])
++		.stdin(Stdio::null())
++		.stderr(Stdio::null())
++		.status();
++	_ = tokio::time::timeout(Duration::from_secs(2), reset).await;
++	true
++}
++
++async fn owner_pid(conn: &zbus::Connection, name: &str) -> Option<u32> {
++	let proxy = zbus::fdo::DBusProxy::new(conn).await.ok()?;
++	let name = zbus::names::BusName::try_from(name).ok()?;
++	proxy.get_connection_unix_process_id(name).await.ok()
++}
++
++/// A bounded round trip to the service. Any answer from the service itself
++/// counts, an error reply included: it shows that its bus dispatch is alive.
++async fn ping(conn: &zbus::Connection, name: &str, pid: u32) -> bool {
++	if owner_pid(conn, name).await != Some(pid) {
++		return false;
++	}
++	match conn
++		.call_method(
++			Some(name),
++			"/",
++			Some("org.freedesktop.DBus.Peer"),
++			"Ping",
++			&(),
++		)
++		.await
++	{
++		Ok(_) => true,
++		Err(zbus::Error::MethodError(error, _, _)) => !matches!(
++			error.as_str(),
++			"org.freedesktop.DBus.Error.ServiceUnknown"
++				| "org.freedesktop.DBus.Error.NameHasNoOwner"
++				| "org.freedesktop.DBus.Error.NoReply"
++				| "org.freedesktop.DBus.Error.Timeout"
++				| "org.freedesktop.DBus.Error.TimedOut"
++				| "org.freedesktop.DBus.Error.Disconnected"
++		),
++		Err(_) => false,
++	}
++}
++
++#[allow(clippy::too_many_arguments)]
++async fn watch_task(
++	conn: Option<zbus::Connection>,
++	readiness: Readiness,
++	probe: HealthProbe,
++	pid: u32,
++	policy: Policy,
++	tx: mpsc::UnboundedSender<Msg>,
++	id: String,
++	generation: u64,
++) {
++	match readiness {
++		Readiness::AliveFor(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
++		Readiness::DbusName(name) => {
++			let Some(conn) = &conn else {
++				warn!("{id}: no session bus, readiness cannot be shown");
++				return;
++			};
++			let mut wait = Duration::from_millis(100);
++			while owner_pid(conn, &name).await != Some(pid) {
++				tokio::time::sleep(wait).await;
++				wait = (wait * 2).min(Duration::from_secs(2));
++			}
++		}
++	}
++	if tx
++		.send(Msg::Ready {
++			id: id.clone(),
++			generation,
++		})
++		.is_err()
++	{
++		return;
++	}
++	let HealthProbe::DbusPing(name) = probe else {
++		return;
++	};
++	let Some(conn) = conn else {
++		return;
++	};
++	loop {
++		let ok = tokio::time::timeout(
++			Duration::from_millis(policy.probe_timeout_ms),
++			ping(&conn, &name, pid),
++		)
++		.await
++		.unwrap_or(false);
++		if tx
++			.send(Msg::Probe {
++				id: id.clone(),
++				generation,
++				ok,
++			})
++			.is_err()
++		{
++			return;
++		}
++		tokio::time::sleep(Duration::from_millis(policy.probe_interval_ms)).await;
++	}
++}
++
++/// Ask pacman which package owns the executable. Off the recovery path; a
++/// system without pacman simply has no package information.
++async fn package_task(tx: mpsc::UnboundedSender<Msg>, id: String, binary: Binary) {
++	let query = Command::new("pacman")
++		.arg("-Qo")
++		.arg(&binary.path)
++		.env("LC_ALL", "C")
++		.stdin(Stdio::null())
++		.stderr(Stdio::null())
++		.output();
++	let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), query).await else {
++		return;
++	};
++	if !output.status.success() {
++		return;
++	}
++	let text = String::from_utf8_lossy(&output.stdout);
++	if let Some((_, owner)) = text.trim().rsplit_once(" is owned by ") {
++		_ = tx.send(Msg::Package {
++			id,
++			binary,
++			package: owner.to_string(),
++		});
++	}
++}
++
++/// Look for the core dump systemd-coredump keeps for this pid.
++async fn core_dump_task(tx: mpsc::UnboundedSender<Msg>, seq: u64, pid: u32) {
++	tokio::time::sleep(Duration::from_secs(3)).await;
++	let needle = format!(".{pid}.");
++	let Ok(entries) = std::fs::read_dir("/var/lib/systemd/coredump") else {
++		return;
++	};
++	for entry in entries.flatten() {
++		let name = entry.file_name().to_string_lossy().into_owned();
++		if name.starts_with("core.") && name.contains(&needle) {
++			_ = tx.send(Msg::CoreDump {
++				seq,
++				path: entry.path().display().to_string(),
++			});
++			return;
++		}
++	}
++}
++
++async fn send_notification(conn: &zbus::Connection, summary: &str, body: &str) -> zbus::Result<()> {
++	// Never let this call start some other notification daemon.
++	let proxy = zbus::fdo::DBusProxy::new(conn).await?;
++	let name = zbus::names::BusName::try_from("org.freedesktop.Notifications")?;
++	if !proxy.name_has_owner(name).await? {
++		return Err(zbus::Error::Failure(
++			"no notification service is running".to_string(),
++		));
++	}
++	let hints: std::collections::HashMap<&str, zbus::Variant<'_>> =
++		std::collections::HashMap::new();
++	conn.call_method(
++		Some("org.freedesktop.Notifications"),
++		"/org/freedesktop/Notifications",
++		Some("org.freedesktop.Notifications"),
++		"Notify",
++		&(
++			"Mesmerize",
++			0u32,
++			"dialog-warning-symbolic",
++			summary,
++			body,
++			Vec::<&str>::new(),
++			hints,
++			-1i32,
++		),
++	)
++	.await?;
++	Ok(())
++}
++
++#[cfg(test)]
++mod live_tests {
++	use super::*;
++
++	/// Needs the real systemd user manager, so it is not part of the
++	/// isolated suite: `cargo test --no-default-features -- --ignored oom`.
++	/// It starts one scope with a 48 MiB limit and a few seconds of life.
++	#[tokio::test]
++	#[ignore]
++	async fn oom_kill_is_read_from_the_scope_and_the_scope_is_cleared() {
++		let unit = format!("mz-recovery-oomtest-{}", std::process::id());
++		let scope = format!("{unit}.scope");
++		let status = Command::new("systemd-run")
++			.args([
++				"--user",
++				"--scope",
++				"-q",
++				"-p",
++				"MemoryMax=48M",
++				"-p",
++				"MemorySwapMax=0",
++			])
++			.arg(format!("--unit={unit}"))
++			.args([
++				"python3",
++				"-c",
++				"b=[]\nwhile True: b.append(bytearray(8<<20))",
++			])
++			.stderr(Stdio::null())
++			.status()
++			.await
++			.unwrap();
++		assert_eq!(
++			status.signal(),
++			Some(SIGKILL),
++			"the hog was not killed: {status:?}"
++		);
++		assert!(
++			scope_oom_killed(&scope).await,
++			"OOM kill not read from {scope}"
++		);
++		// Cleared: a second look finds nothing, and the name is free again.
++		assert!(!scope_oom_killed(&scope).await);
++
++		// Control: SIGKILL without memory pressure is not called an OOM kill.
++		let unit = format!("mz-recovery-killtest-{}", std::process::id());
++		let status = Command::new("systemd-run")
++			.args(["--user", "--scope", "-q"])
++			.arg(format!("--unit={unit}"))
++			.args([
++				"python3",
++				"-c",
++				"import os,signal; os.kill(os.getpid(), signal.SIGKILL)",
++			])
++			.stderr(Stdio::null())
++			.status()
++			.await
++			.unwrap();
++		assert_eq!(status.signal(), Some(SIGKILL));
++		assert!(!scope_oom_killed(&format!("{unit}.scope")).await);
++	}
++}
+diff --git a/src/recovery/services.rs b/src/recovery/services.rs
+new file mode 100644
+index 0000000..3b482cd
+--- /dev/null
++++ b/src/recovery/services.rs
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! The services cosmic-session supervises, with the readiness and health
++//! criteria each one declares.
++//!
++//! The bus names were read from a running COSMIC 1.12.0 session (each name
++//! owned by the component's own process, each answering Peer.Ping). Names
++//! that other software may hold instead (FileManager1, ScreenSaver) are not
++//! used as criteria. Components without a name of their own can only declare
++//! "has stayed up": their health stays unverified, and is shown as such.
++
++use super::engine::{HealthProbe, Readiness, Spec};
++
++pub const PANEL_NOTIFICATIONS_FD: &str = "PANEL_NOTIFICATIONS_FD";
++pub const DAEMON_NOTIFICATIONS_FD: &str = "DAEMON_NOTIFICATIONS_FD";
++pub const SCREEN_READER: &str = "screen-reader";
++
++const ORCA: Option<&'static str> = option_env!("ORCA");
++/// "Has stayed up this long" for components with nothing better to show.
++const ALIVE_MS: u64 = 3_000;
++
++/// A service and the socket-pair partner it must be restarted together with.
++#[derive(Clone, Debug)]
++pub struct Peer {
++	pub id: String,
++	/// Environment variable that tells the service its end of the socket.
++	pub fd_env: String,
++}
++
++#[derive(Clone, Debug)]
++pub struct ServiceDef {
++	pub spec: Spec,
++	pub executable: String,
++	pub args: Vec<String>,
++	pub peer: Option<Peer>,
++}
++
++fn named(id: &str, bus_name: &str) -> ServiceDef {
++	ServiceDef {
++		spec: Spec {
++			id: id.to_string(),
++			readiness: Readiness::DbusName(bus_name.to_string()),
++			probe: HealthProbe::DbusPing(bus_name.to_string()),
++			requires: Vec::new(),
++			// Not restarted on a failing probe until that has been
++			// qualified on a real session: reported as degraded instead.
++			restart_on_hang: false,
++			config_exit_codes: vec![78],
++			autostart: true,
++		},
++		executable: id.to_string(),
++		args: Vec::new(),
++		peer: None,
++	}
++}
++
++fn unnamed(id: &str) -> ServiceDef {
++	let mut def = named(id, "");
++	def.spec.readiness = Readiness::AliveFor(ALIVE_MS);
++	def.spec.probe = HealthProbe::None;
++	def
++}
++
++fn with_peer(mut def: ServiceDef, peer: &str, fd_env: &str) -> ServiceDef {
++	def.peer = Some(Peer {
++		id: peer.to_string(),
++		fd_env: fd_env.to_string(),
++	});
++	def
++}
++
++/// In start order (the order upstream cosmic-session uses).
++pub fn session_services() -> Vec<ServiceDef> {
++	let mut screen_reader = unnamed(SCREEN_READER);
++	screen_reader.executable = ORCA.unwrap_or("/usr/bin/orca").to_string();
++	// Runs only while the accessibility setting asks for it.
++	screen_reader.spec.autostart = false;
++
++	vec![
++		named(
++			"cosmic-settings-daemon",
++			"com.system76.CosmicSettingsDaemon",
++		),
++		with_peer(
++			named("cosmic-notifications", "org.freedesktop.Notifications"),
++			"cosmic-panel",
++			DAEMON_NOTIFICATIONS_FD,
++		),
++		with_peer(
++			unnamed("cosmic-panel"),
++			"cosmic-notifications",
++			PANEL_NOTIFICATIONS_FD,
++		),
++		named("cosmic-app-library", "com.system76.CosmicAppLibrary"),
++		named("cosmic-launcher", "com.system76.CosmicLauncher"),
++		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
++		named("cosmic-osd", "com.system76.CosmicOsd"),
++		named("cosmic-osk", "com.system76.CosmicOSK"),
++		unnamed("cosmic-bg"),
++		unnamed("cosmic-greeter"),
++		unnamed("cosmic-files-applet"),
++		unnamed("cosmic-idle"),
++		screen_reader,
++	]
++}
+diff --git a/src/recovery/tests.rs b/src/recovery/tests.rs
+new file mode 100644
+index 0000000..655f8bc
+--- /dev/null
++++ b/src/recovery/tests.rs
+@@ -0,0 +1,867 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Deterministic fault injection against the recovery engine. Time is a
++//! number the test moves; the "processes" are a set the test kills from.
++
++use super::engine::*;
++use std::collections::BTreeSet;
++
++fn spec(id: &str) -> Spec {
++	Spec {
++		id: id.to_string(),
++		readiness: Readiness::DbusName(format!("test.{id}")),
++		probe: HealthProbe::DbusPing(format!("test.{id}")),
++		requires: Vec::new(),
++		restart_on_hang: false,
++		config_exit_codes: vec![78],
++		autostart: true,
++	}
++}
++
++fn unprobed(id: &str) -> Spec {
++	Spec {
++		readiness: Readiness::AliveFor(100),
++		probe: HealthProbe::None,
++		..spec(id)
++	}
++}
++
++/// Fixed numbers for the tests, whatever the shipped defaults become.
++fn test_policy() -> Policy {
++	Policy {
++		backoff_base_ms: 250,
++		stop_timeout_ms: 5_000,
++		..Policy::default()
++	}
++}
++
++fn code(code: i32) -> ExitInfo {
++	ExitInfo {
++		code: Some(code),
++		..ExitInfo::default()
++	}
++}
++
++fn signal(signal: i32) -> ExitInfo {
++	ExitInfo {
++		signal: Some(signal),
++		..ExitInfo::default()
++	}
++}
++
++/// The engine plus a pretend runtime that does what the actions say.
++struct Sim {
++	engine: Engine,
++	now: Millis,
++	alive: BTreeSet<String>,
++	spawns: Vec<(Millis, String)>,
++	terminated: Vec<String>,
++	killed: Vec<String>,
++	notices: Vec<(String, Notice)>,
++	failures: Vec<(String, Failure)>,
++	recoveries: Vec<(String, Millis, bool)>,
++	/// Services that come up ready and healthy by themselves when spawned.
++	auto_healthy: bool,
++	/// Executables that cannot be spawned.
++	unspawnable: BTreeSet<String>,
++}
++
++impl Sim {
++	fn new(specs: Vec<Spec>) -> Self {
++		Self {
++			engine: Engine::new(test_policy(), specs),
++			now: 0,
++			alive: BTreeSet::new(),
++			spawns: Vec::new(),
++			terminated: Vec::new(),
++			killed: Vec::new(),
++			notices: Vec::new(),
++			failures: Vec::new(),
++			recoveries: Vec::new(),
++			auto_healthy: true,
++			unspawnable: BTreeSet::new(),
++		}
++	}
++
++	fn apply(&mut self, actions: Vec<Action>) {
++		let mut queue: std::collections::VecDeque<Action> = actions.into();
++		while let Some(action) = queue.pop_front() {
++			match action {
++				Action::Spawn { id } => {
++					self.spawns.push((self.now, id.clone()));
++					if self.unspawnable.contains(&id) {
++						let exit = ExitInfo {
++							spawn_failed: true,
++							..ExitInfo::default()
++						};
++						queue.extend(self.engine.exited(&id, exit, self.now));
++						continue;
++					}
++					assert!(self.alive.insert(id.clone()), "{id} spawned twice");
++					queue.extend(self.engine.spawned(&id, self.now));
++				}
++				Action::Watch { id } => {
++					if self.auto_healthy {
++						queue.extend(self.engine.ready(&id, self.now));
++						if self.engine.service(&id).unwrap().spec.probe != HealthProbe::None {
++							queue.extend(self.engine.probe(&id, true, self.now));
++						}
++					}
++				}
++				Action::Terminate { id } => self.terminated.push(id),
++				Action::Kill { id } => self.killed.push(id),
++				Action::Notify { id, notice } => self.notices.push((id, notice)),
++				Action::Failure { id, failure } => self.failures.push((id, failure)),
++				Action::RecoveredIn {
++					id,
++					duration_ms,
++					verified,
++				} => self.recoveries.push((id, duration_ms, verified)),
++			}
++		}
++	}
++
++	fn start(&mut self) {
++		let actions = self.engine.start_session(self.now);
++		self.apply(actions);
++	}
++
++	/// The process of `id` ends this way, now.
++	fn die(&mut self, id: &str, exit: ExitInfo) {
++		assert!(self.alive.remove(id), "{id} is not running");
++		let actions = self.engine.exited(id, exit, self.now);
++		self.apply(actions);
++	}
++
++	/// Move time forward, firing every timer on the way.
++	fn advance(&mut self, ms: Millis) {
++		let end = self.now + ms;
++		while let Some(deadline) = self.engine.next_deadline().filter(|d| *d <= end) {
++			self.now = self.now.max(deadline);
++			let actions = self.engine.tick(self.now);
++			self.apply(actions);
++		}
++		self.now = end;
++		let actions = self.engine.tick(self.now);
++		self.apply(actions);
++	}
++
++	fn phase(&self, id: &str) -> Phase {
++		self.engine.service(id).unwrap().phase.clone()
++	}
++
++	fn spawn_count(&self, id: &str) -> usize {
++		self.spawns.iter().filter(|(_, s)| s == id).count()
++	}
++
++	fn last_class(&self) -> FailureClass {
++		self.failures.last().unwrap().1.class
++	}
++
++	/// Crash `id` every time it comes up until it is quarantined.
++	fn crash_until_quarantined(&mut self, id: &str) {
++		for _ in 0..50 {
++			if self.phase(id) == Phase::Quarantined {
++				return;
++			}
++			if self.alive.contains(id) {
++				self.die(id, signal(11));
++			} else {
++				let wait = self.engine.next_deadline().unwrap() - self.now;
++				self.advance(wait);
++			}
++		}
++		panic!("{id} was never quarantined");
++	}
++}
++
++#[test]
++fn single_crash_is_recovered_and_stays_local() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b"), spec("c")]);
++	sim.start();
++	assert_eq!(sim.spawns.len(), 3);
++	sim.advance(5_000);
++	sim.die("b", signal(11));
++	assert_eq!(sim.last_class(), FailureClass::Crash);
++	assert_eq!(sim.phase("b"), Phase::Backoff);
++	sim.advance(249);
++	assert_eq!(
++		sim.spawn_count("b"),
++		1,
++		"restarted before the backoff ended"
++	);
++	sim.advance(1);
++	assert_eq!(sim.spawn_count("b"), 2);
++	assert_eq!(sim.phase("b"), Phase::Ready);
++	assert_eq!(sim.recoveries, vec![("b".to_string(), 250, true)]);
++	// The others never noticed.
++	assert_eq!(sim.spawn_count("a"), 1);
++	assert_eq!(sim.spawn_count("c"), 1);
++	assert!(sim.terminated.is_empty() && sim.killed.is_empty());
++	// One quick, recovered crash is not worth a notification.
++	assert!(sim.notices.is_empty());
++}
++
++#[test]
++fn clean_exit_nobody_asked_for_is_a_failure() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.advance(1_000);
++	sim.die("a", code(0));
++	assert_eq!(sim.last_class(), FailureClass::UnexpectedCleanExit);
++	assert_eq!(sim.engine.service("a").unwrap().desired, Desired::Running);
++	sim.advance(250);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++#[test]
++fn sigterm_from_outside_is_not_taken_for_intent() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.advance(1_000);
++	sim.die("a", signal(SIGTERM));
++	assert_eq!(sim.last_class(), FailureClass::ExternalTermination);
++	sim.advance(250);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++	sim.die("a", signal(SIGKILL));
++	assert_eq!(sim.last_class(), FailureClass::ExternalTermination);
++	assert_eq!(sim.phase("a"), Phase::Backoff);
++}
++
++#[test]
++fn causes_are_named_only_from_evidence() {
++	let s = spec("a");
++	let none: &[String] = &[];
++	assert_eq!(classify(&s, &code(1), none), FailureClass::Unknown);
++	assert_eq!(
++		classify(&s, &code(78), none),
++		FailureClass::ConfigurationFailure
++	);
++	assert_eq!(classify(&s, &code(127), none), FailureClass::BinaryFailure);
++	assert_eq!(classify(&s, &signal(6), none), FailureClass::Crash);
++	assert_eq!(classify(&s, &signal(64), none), FailureClass::Unknown);
++	// SIGKILL alone is not memory pressure: that needs the OOM record.
++	assert_eq!(
++		classify(&s, &signal(SIGKILL), none),
++		FailureClass::ExternalTermination
++	);
++	let oom = ExitInfo {
++		oom_killed: true,
++		..signal(SIGKILL)
++	};
++	assert_eq!(classify(&s, &oom, none), FailureClass::MemoryPressure);
++	let spawn = ExitInfo {
++		spawn_failed: true,
++		..ExitInfo::default()
++	};
++	assert_eq!(classify(&s, &spawn, none), FailureClass::BinaryFailure);
++	assert_eq!(
++		classify(&s, &code(1), &["dep".to_string()]),
++		FailureClass::DependencyUnavailable
++	);
++}
++
++#[test]
++fn memory_pressure_is_recovered_like_any_failure() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.advance(1_000);
++	sim.die(
++		"a",
++		ExitInfo {
++			oom_killed: true,
++			..signal(SIGKILL)
++		},
++	);
++	assert_eq!(sim.last_class(), FailureClass::MemoryPressure);
++	sim.advance(250);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++#[test]
++fn backoff_doubles_and_is_capped() {
++	let policy = test_policy();
++	let delays: Vec<Millis> = (1..=10).map(|n| policy.backoff(n)).collect();
++	assert_eq!(
++		delays,
++		vec![
++			250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000
++		]
++	);
++	assert!((0..200).all(|n| policy.backoff(n) <= policy.backoff_cap_ms));
++	assert!((0..200).all(|n| policy.quarantine_interval(n) <= policy.quarantine_retry_cap_ms));
++}
++
++#[test]
++fn crash_loop_ends_in_quarantine_not_in_a_storm() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
++	sim.start();
++	sim.crash_until_quarantined("a");
++	let budget = sim.engine.policy.restart_budget as usize;
++	// budget restarts after the first start, then no more.
++	assert_eq!(sim.spawn_count("a"), 1 + budget);
++	assert_eq!(sim.failures.len(), budget + 1);
++	assert_eq!(
++		sim.notices,
++		vec![("a".to_string(), Notice::Quarantined)],
++		"exactly one notification"
++	);
++	// Quarantine is not "disabled".
++	assert_eq!(sim.engine.service("a").unwrap().desired, Desired::Running);
++	// Nothing happens for the whole retry interval, and "b" is untouched.
++	let spawns = sim.spawns.len();
++	sim.advance(sim.engine.policy.quarantine_retry_ms - 1);
++	assert_eq!(sim.spawns.len(), spawns);
++	assert_eq!(sim.phase("b"), Phase::Ready);
++	assert_eq!(sim.spawn_count("b"), 1);
++}
++
++#[test]
++fn quarantine_retries_are_bounded_and_quiet() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.crash_until_quarantined("a");
++	let first = sim.engine.policy.quarantine_retry_ms;
++	let mut expected_gap = first;
++	for round in 0..6 {
++		let before = sim.spawn_count("a");
++		sim.advance(expected_gap - 1);
++		assert_eq!(sim.spawn_count("a"), before, "round {round}: retried early");
++		sim.advance(1);
++		assert_eq!(sim.spawn_count("a"), before + 1, "round {round}: one trial");
++		sim.die("a", signal(11));
++		// A failed trial goes straight back, with a longer interval.
++		assert_eq!(sim.phase("a"), Phase::Quarantined);
++		expected_gap = (expected_gap * 2).min(sim.engine.policy.quarantine_retry_cap_ms);
++	}
++	assert_eq!(expected_gap, sim.engine.policy.quarantine_retry_cap_ms);
++	assert_eq!(sim.notices.len(), 1, "retries must not notify again");
++}
++
++#[test]
++fn explicit_retry_leaves_quarantine_and_recovery_is_reported_after_proof() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.crash_until_quarantined("a");
++	sim.advance(10_000);
++	let actions = sim.engine.retry("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++	// Running again, but "working again" is only said after the healthy period.
++	assert_eq!(sim.notices.len(), 1);
++	sim.advance(sim.engine.policy.healthy_reset_ms - 1);
++	assert_eq!(sim.notices.len(), 1);
++	sim.advance(1);
++	assert_eq!(sim.notices.last().unwrap().1, Notice::Recovered);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 0);
++}
++
++#[test]
++fn package_change_leaves_quarantine() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.crash_until_quarantined("a");
++	let before = sim.spawn_count("a");
++	let actions = sim.engine.binary_changed("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("a"), before + 1);
++	// Outside quarantine a changed executable restarts nothing.
++	let actions = sim.engine.binary_changed("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("a"), before + 1);
++}
++
++#[test]
++fn budget_resets_only_after_verified_healthy_time() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	for _ in 0..3 {
++		sim.die("a", signal(11));
++		sim.advance(30_000);
++	}
++	assert_eq!(sim.engine.service("a").unwrap().failures, 3);
++	sim.advance(sim.engine.policy.healthy_reset_ms);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 0);
++
++	// Ready but never healthy: no reset, however long it runs.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.auto_healthy = false;
++	sim.start();
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	sim.die("a", signal(11));
++	sim.advance(250);
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	sim.advance(10 * sim.engine.policy.healthy_reset_ms);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 1);
++	assert!(
++		sim.recoveries.is_empty(),
++		"recovery claimed without a passing probe"
++	);
++}
++
++#[test]
++fn unprobed_service_recovers_as_unverified() {
++	let mut sim = Sim::new(vec![unprobed("a")]);
++	sim.start();
++	sim.die("a", code(1));
++	sim.advance(250);
++	assert_eq!(sim.recoveries, vec![("a".to_string(), 250, false)]);
++	assert_eq!(sim.engine.service("a").unwrap().health, Health::Unverified);
++	// It needs the longer period before its budget is reset.
++	sim.advance(sim.engine.policy.healthy_reset_ms);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 1);
++	sim.advance(sim.engine.policy.unverified_reset_ms);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 0);
++}
++
++#[test]
++fn hang_is_reported_and_only_restarted_where_declared() {
++	// Declared "report only": degraded, one notification, no kill.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	for _ in 0..2 {
++		let actions = sim.engine.probe("a", false, sim.now);
++		sim.apply(actions);
++	}
++	assert_eq!(sim.engine.service("a").unwrap().health, Health::Healthy);
++	for _ in 0..4 {
++		let actions = sim.engine.probe("a", false, sim.now);
++		sim.apply(actions);
++	}
++	assert_eq!(sim.engine.service("a").unwrap().health, Health::Degraded);
++	assert_eq!(sim.notices, vec![("a".to_string(), Notice::Degraded)]);
++	assert!(sim.terminated.is_empty());
++	// It answers again: healthy, and the user is told.
++	let actions = sim.engine.probe("a", true, sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.engine.service("a").unwrap().health, Health::Healthy);
++	assert_eq!(sim.notices.last().unwrap().1, Notice::Recovered);
++	assert_eq!(sim.notices.len(), 2);
++
++	// Declared "restart on hang": SIGTERM, then SIGKILL, then a counted restart.
++	let mut hang = spec("a");
++	hang.restart_on_hang = true;
++	let mut sim = Sim::new(vec![hang]);
++	sim.start();
++	for _ in 0..3 {
++		let actions = sim.engine.probe("a", false, sim.now);
++		sim.apply(actions);
++	}
++	assert_eq!(sim.terminated, vec!["a".to_string()]);
++	assert_eq!(sim.phase("a"), Phase::Stopping);
++	sim.advance(sim.engine.policy.stop_timeout_ms);
++	assert_eq!(sim.killed, vec!["a".to_string()]);
++	sim.die("a", signal(SIGKILL));
++	assert_eq!(sim.last_class(), FailureClass::Hang);
++	sim.advance(250);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++#[test]
++fn transient_probe_failures_do_not_degrade() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	for _ in 0..20 {
++		for ok in [false, false, true] {
++			let actions = sim.engine.probe("a", ok, sim.now);
++			sim.apply(actions);
++			sim.advance(15_000);
++		}
++	}
++	assert_eq!(sim.engine.service("a").unwrap().health, Health::Healthy);
++	assert!(sim.notices.is_empty());
++}
++
++#[test]
++fn slow_start_is_degraded_not_killed() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.auto_healthy = false;
++	sim.start();
++	sim.advance(sim.engine.policy.ready_timeout_ms);
++	assert_eq!(sim.phase("a"), Phase::Started);
++	assert_eq!(sim.engine.service("a").unwrap().health, Health::Degraded);
++	assert!(sim.terminated.is_empty() && sim.killed.is_empty());
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++#[test]
++fn dependency_loss_waits_and_resumes_without_spending_budget() {
++	let mut dependant = spec("b");
++	dependant.requires = vec!["a".to_string()];
++	let mut sim = Sim::new(vec![spec("a"), dependant, spec("c")]);
++	sim.auto_healthy = false;
++	sim.start();
++	// "b" is not started before "a" is ready.
++	assert_eq!(sim.phase("b"), Phase::WaitingDependency);
++	assert_eq!(sim.spawn_count("b"), 0);
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("b"), 1);
++	let actions = sim.engine.ready("b", sim.now);
++	sim.apply(actions);
++
++	// "a" goes down; "b" keeps running (failures stay local) ...
++	sim.die("a", signal(11));
++	assert_eq!(sim.phase("b"), Phase::Ready);
++	// ... and when "b" then fails, that is put down to the dependency.
++	sim.die("b", code(1));
++	assert_eq!(sim.last_class(), FailureClass::DependencyUnavailable);
++	assert_eq!(sim.engine.service("b").unwrap().failures, 0);
++	assert_eq!(sim.phase("b"), Phase::WaitingDependency);
++	sim.advance(60_000);
++	assert_eq!(sim.spawn_count("b"), 1, "started without its dependency");
++	// "a" is back (it was respawned by its backoff): "b" resumes by itself.
++	assert_eq!(sim.spawn_count("a"), 2);
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("b"), 2);
++	assert_eq!(sim.spawn_count("c"), 1);
++}
++
++#[test]
++fn compositor_loss_parks_services_until_it_is_back() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
++	sim.start();
++	let lost = |exit: ExitInfo| ExitInfo {
++		external_down: vec!["compositor".to_string()],
++		..exit
++	};
++	sim.die("a", lost(code(1)));
++	sim.die("b", lost(signal(SIGTERM)));
++	assert!(
++		sim.failures
++			.iter()
++			.all(|(_, f)| f.class == FailureClass::DependencyUnavailable)
++	);
++	sim.advance(600_000);
++	assert_eq!(sim.spawns.len(), 2, "restarted into a dead compositor");
++	assert!(sim.notices.iter().all(|(_, n)| *n == Notice::Prolonged));
++	let actions = sim.engine.external_ready("compositor", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawns.len(), 4);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 0);
++}
++
++#[test]
++fn concurrent_failures_recover_independently() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b"), spec("c"), spec("d")]);
++	sim.start();
++	sim.advance(1_000);
++	sim.die("a", signal(11));
++	sim.die("b", code(1));
++	sim.die("c", code(0));
++	sim.advance(250);
++	for id in ["a", "b", "c", "d"] {
++		assert_eq!(sim.phase(id), Phase::Ready, "{id}");
++	}
++	assert_eq!(sim.spawn_count("d"), 1);
++	assert_eq!(sim.recoveries.len(), 3);
++	// One of them looping does not hold the others back.
++	sim.crash_until_quarantined("a");
++	sim.die("b", code(1));
++	sim.advance(500);
++	assert_eq!(sim.phase("b"), Phase::Ready);
++	assert_eq!(sim.phase("a"), Phase::Quarantined);
++}
++
++#[test]
++fn unspawnable_binary_is_a_binary_failure_and_gets_quarantined() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
++	sim.unspawnable.insert("a".to_string());
++	sim.start();
++	assert_eq!(sim.last_class(), FailureClass::BinaryFailure);
++	sim.advance(120_000);
++	assert_eq!(sim.phase("a"), Phase::Quarantined);
++	assert_eq!(sim.phase("b"), Phase::Ready);
++	// The package is fixed: the next trial works.
++	sim.unspawnable.clear();
++	let actions = sim.engine.binary_changed("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++#[test]
++fn session_end_overrides_every_pending_recovery() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b"), spec("c")]);
++	sim.start();
++	sim.crash_until_quarantined("b"); // in quarantine
++	sim.die("a", signal(11)); // in backoff
++	let spawns = sim.spawns.len();
++	let failures = sim.failures.len();
++	let actions = sim.engine.end_session(sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.terminated, vec!["c".to_string()]);
++	// Whatever status the stopped process reports, it is not a failure.
++	sim.die("c", signal(SIGTERM));
++	sim.advance(7_200_000);
++	assert_eq!(
++		sim.spawns.len(),
++		spawns,
++		"restarted after the session ended"
++	);
++	assert_eq!(sim.failures.len(), failures);
++	for id in ["a", "b", "c"] {
++		assert_eq!(sim.phase(id), Phase::Stopped, "{id}");
++		assert_eq!(sim.engine.service(id).unwrap().desired, Desired::Running);
++	}
++	// The next session starts them all again.
++	sim.start();
++	assert_eq!(sim.spawns.len(), spawns + 3);
++}
++
++#[test]
++fn process_that_ignores_sigterm_is_killed_at_session_end() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	let actions = sim.engine.end_session(sim.now);
++	sim.apply(actions);
++	sim.advance(sim.engine.policy.stop_timeout_ms - 1);
++	assert!(sim.killed.is_empty());
++	sim.advance(1);
++	assert_eq!(sim.killed, vec!["a".to_string()]);
++	sim.die("a", signal(SIGKILL));
++	assert!(sim.failures.is_empty());
++}
++
++#[test]
++fn user_stop_wins_every_race_with_recovery() {
++	// Stop during backoff: the pending restart is dropped.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.die("a", signal(11));
++	let actions = sim.engine.user_stop("a", sim.now);
++	sim.apply(actions);
++	sim.advance(3_600_000);
++	assert_eq!(sim.spawn_count("a"), 1);
++	assert_eq!(sim.phase("a"), Phase::Stopped);
++
++	// Stop during quarantine: no automatic retry later.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.crash_until_quarantined("a");
++	let spawns = sim.spawn_count("a");
++	let actions = sim.engine.user_stop("a", sim.now);
++	sim.apply(actions);
++	sim.advance(7_200_000);
++	assert_eq!(sim.spawn_count("a"), spawns);
++	let actions = sim.engine.retry("a", sim.now);
++	sim.apply(actions);
++	let actions = sim.engine.binary_changed("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("a"), spawns, "Retry must not undo a stop");
++
++	// Stop while the spawn is in flight: the new process is stopped at once.
++	let mut sim = Sim::new(vec![spec("a")]);
++	let mut actions = sim.engine.start_session(0);
++	assert_eq!(actions.len(), 1);
++	assert!(sim.engine.user_stop("a", 0).is_empty());
++	assert!(matches!(actions.pop(), Some(Action::Spawn { .. })));
++	let actions = sim.engine.spawned("a", 0);
++	assert_eq!(
++		actions,
++		vec![Action::Terminate {
++			id: "a".to_string()
++		}]
++	);
++	assert!(sim.engine.exited("a", signal(SIGTERM), 5).is_empty());
++	assert_eq!(sim.phase("a"), Phase::Stopped);
++
++	// Stop a running service that then dies badly on the way down.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	let actions = sim.engine.user_stop("a", sim.now);
++	sim.apply(actions);
++	sim.die("a", signal(11));
++	assert!(sim.failures.is_empty());
++	sim.advance(3_600_000);
++	assert_eq!(sim.spawn_count("a"), 1);
++
++	// The crash and the stop arrive "at the same time", crash first.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.die("a", signal(11));
++	let actions = sim.engine.user_stop("a", sim.now);
++	sim.apply(actions);
++	let actions = sim.engine.tick(sim.now + 250);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("a"), 1);
++
++	// Started again by the user: runs, with a clean budget.
++	let actions = sim.engine.user_start("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.phase("a"), Phase::Ready);
++	assert_eq!(sim.engine.service("a").unwrap().failures, 0);
++}
++
++#[test]
++fn start_during_stop_comes_back_up() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	let actions = sim.engine.user_stop("a", sim.now);
++	sim.apply(actions);
++	let actions = sim.engine.user_start("a", sim.now);
++	sim.apply(actions);
++	sim.die("a", signal(SIGTERM));
++	assert_eq!(sim.phase("a"), Phase::Ready);
++	assert!(sim.failures.is_empty());
++}
++
++#[test]
++fn peer_restart_is_not_a_failure() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
++	sim.start();
++	let actions = sim.engine.peer_restart("b", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.terminated, vec!["b".to_string()]);
++	sim.die("b", signal(SIGTERM));
++	assert_eq!(sim.phase("b"), Phase::Ready);
++	assert!(sim.failures.is_empty());
++	assert_eq!(sim.engine.service("b").unwrap().failures, 0);
++}
++
++#[test]
++fn on_request_service_follows_its_setting() {
++	let mut reader = unprobed("reader");
++	reader.autostart = false;
++	let mut sim = Sim::new(vec![reader]);
++	sim.start();
++	assert!(sim.spawns.is_empty());
++	let actions = sim.engine.user_start("reader", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("reader"), 1);
++	// While wanted it is recovered like the rest.
++	sim.die("reader", code(1));
++	sim.advance(250);
++	assert_eq!(sim.spawn_count("reader"), 2);
++	let actions = sim.engine.user_stop("reader", sim.now);
++	sim.apply(actions);
++	sim.die("reader", signal(SIGTERM));
++	sim.advance(3_600_000);
++	assert_eq!(sim.spawn_count("reader"), 2);
++}
++
++#[test]
++fn prolonged_outage_is_reported_once() {
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	sim.auto_healthy = false;
++	sim.die("a", signal(11));
++	sim.advance(sim.engine.policy.prolonged_recovery_ms + 250);
++	assert_eq!(sim.notices, vec![("a".to_string(), Notice::Prolonged)]);
++	sim.advance(600_000);
++	assert_eq!(sim.notices.len(), 1);
++	// It finally answers: recovery is reported with its real duration.
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	let actions = sim.engine.probe("a", true, sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.notices.last().unwrap().1, Notice::Recovered);
++	assert_eq!(sim.recoveries.len(), 1);
++	assert!(sim.recoveries[0].1 >= 600_000);
++}
++
++/// Random fault storms: whatever happens, the invariants hold.
++#[test]
++fn invariants_hold_under_random_faults() {
++	let mut seed: u64 = 0x5EED_1234_ABCD_0001;
++	let mut next = move |n: u64| {
++		seed ^= seed << 13;
++		seed ^= seed >> 7;
++		seed ^= seed << 17;
++		seed % n
++	};
++	for _round in 0..200 {
++		let mut dependant = spec("d");
++		dependant.requires = vec!["a".to_string()];
++		let mut hang = spec("h");
++		hang.restart_on_hang = true;
++		let ids = ["a", "b", "u", "d", "h"];
++		let mut sim = Sim::new(vec![spec("a"), spec("b"), unprobed("u"), dependant, hang]);
++		sim.start();
++		let mut ended = false;
++		for _step in 0..300 {
++			let id = ids[next(ids.len() as u64) as usize];
++			let window_start = sim.now;
++			let spawns_before = sim.spawns.len();
++			match next(12) {
++				0..=3 => {
++					if sim.alive.contains(id) {
++						let exit = match next(5) {
++							0 => code(0),
++							1 => code(1),
++							2 => signal(11),
++							3 => signal(SIGKILL),
++							_ => signal(SIGTERM),
++						};
++						sim.die(id, exit);
++					}
++				}
++				4..=6 => sim.advance(next(40_000)),
++				7 => {
++					let actions = sim.engine.probe(id, next(2) == 0, sim.now);
++					sim.apply(actions);
++				}
++				8 => {
++					let actions = sim.engine.user_stop(id, sim.now);
++					sim.apply(actions);
++				}
++				9 => {
++					let actions = sim.engine.user_start(id, sim.now);
++					sim.apply(actions);
++				}
++				10 => {
++					let actions = sim.engine.retry(id, sim.now);
++					sim.apply(actions);
++				}
++				_ => {
++					if next(20) == 0 {
++						let actions = sim.engine.end_session(sim.now);
++						sim.apply(actions);
++						ended = true;
++					}
++				}
++			}
++			// No restart storm: bounded spawns per service in any step.
++			let new_spawns = sim.spawns.len() - spawns_before;
++			let elapsed = sim.now - window_start;
++			assert!(
++				new_spawns as u64 <= ids.len() as u64 * (2 + elapsed / 250),
++				"{new_spawns} spawns in {elapsed} ms"
++			);
++			for id in ids {
++				let s = sim.engine.service(id).unwrap();
++				// A stopped service never has a restart pending.
++				if s.desired == Desired::Stopped {
++					assert!(
++						!matches!(
++							s.phase,
++							Phase::Backoff | Phase::Quarantined | Phase::WaitingDependency
++						),
++						"{id}: recovery pending against the user's stop"
++					);
++				}
++				// After the session ended nothing is started.
++				if ended {
++					assert!(!matches!(s.phase, Phase::Spawning | Phase::Backoff));
++				}
++				// The engine's idea of "has a process" matches reality.
++				assert_eq!(
++					s.has_process(),
++					sim.alive.contains(id),
++					"{id}: {:?}",
++					s.phase
++				);
++				// Only declared failures spend budget, and it is bounded.
++				assert!(s.failures <= sim.engine.policy.restart_budget + 64);
++			}
++			if ended {
++				let spawned = sim.spawns.len();
++				sim.advance(100_000);
++				assert_eq!(sim.spawns.len(), spawned, "spawn after session end");
++			}
++		}
++	}
++}
+diff --git a/src/service.rs b/src/service.rs
+index 43fc741..4d4901a 100644
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -23,3 +23,45 @@ impl SessionService {
+ 		_ = self.session_tx.send(SessionRequest::Restart).await;
+ 	}
+ }
++
++pub const RECOVERY_NAME: &str = "net.mesmerize.Recovery1";
++pub const RECOVERY_PATH: &str = "/net/mesmerize/Recovery1";
++
++/// The recovery ledger and the user's lifecycle requests, for Settings and
++/// for tools.
++pub struct RecoveryService {
++	pub recovery: crate::recovery::runtime::Handle,
++}
++
++#[interface(name = "net.mesmerize.Recovery1")]
++impl RecoveryService {
++	/// The whole ledger as JSON (same content as the ledger file).
++	async fn ledger(&self) -> String {
++		self.recovery.ledger_json().await
++	}
++
++	/// Try a service in backoff or quarantine again now.
++	async fn retry(&self, service: &str) -> bool {
++		self.recovery.knows(service) && {
++			self.recovery.retry(service);
++			true
++		}
++	}
++
++	/// Stop a service until it is started again or the session ends. This is
++	/// a user request: it overrides recovery.
++	async fn stop(&self, service: &str) -> bool {
++		self.recovery.knows(service) && {
++			self.recovery.user_stop(service);
++			true
++		}
++	}
++
++	/// Start a service that was stopped.
++	async fn start(&self, service: &str) -> bool {
++		self.recovery.knows(service) && {
++			self.recovery.user_start(service);
++			true
++		}
++	}
++}
+diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
+new file mode 100644
+index 0000000..00148fe
+--- /dev/null
++++ b/tests/recovery_session.rs
+@@ -0,0 +1,865 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Fault injection against the real cosmic-session binary, in isolation: a
++//! private session bus without service activation, a stand-in compositor and
++//! stand-in components (tests/support/fake.rs), private state folders.
++//!
++//!   cargo test --no-default-features --features fault-injection
++//!
++//! `--no-default-features` matters: with the systemd feature the binary would
++//! start and stop the user's real cosmic-session.target.
++#![cfg(feature = "fault-injection")]
++
++#[cfg(feature = "systemd")]
++compile_error!("the recovery session tests must be built with --no-default-features");
++
++use serde_json::Value;
++use std::path::{Path, PathBuf};
++use std::process::{Child, Command, Stdio};
++use std::time::{Duration, Instant};
++
++const COMPONENTS: [&str; 12] = [
++	"cosmic-settings-daemon",
++	"cosmic-notifications",
++	"cosmic-panel",
++	"cosmic-app-library",
++	"cosmic-launcher",
++	"cosmic-workspaces",
++	"cosmic-osd",
++	"cosmic-osk",
++	"cosmic-bg",
++	"cosmic-greeter",
++	"cosmic-files-applet",
++	"cosmic-idle",
++];
++
++/// Short times so that a test takes seconds; the same code paths as the
++/// defaults.
++const POLICY: &str = r#"{
++	"restart_budget": 3,
++	"backoff_base_ms": 100,
++	"backoff_cap_ms": 800,
++	"healthy_reset_ms": 1500,
++	"unverified_reset_ms": 2500,
++	"quarantine_retry_ms": 4000,
++	"quarantine_retry_cap_ms": 8000,
++	"ready_timeout_ms": 3000,
++	"stop_timeout_ms": 1000,
++	"probe_interval_ms": 200,
++	"probe_timeout_ms": 300,
++	"probe_failures": 3,
++	"prolonged_recovery_ms": 2500,
++	"binary_poll_ms": 300
++}"#;
++
++struct Session {
++	dir: PathBuf,
++	/// Folder of the bus socket. Kept short and apart from `dir`: a socket
++	/// path may be at most 107 bytes, and TMPDIR can be long.
++	bus_dir: PathBuf,
++	bus: Child,
++	bus_address: String,
++	session: Option<Child>,
++}
++
++impl Session {
++	/// Lay out the private world; `prepare` may change it before the start.
++	fn start_with(test: &str, prepare: impl FnOnce(&Path)) -> Self {
++		let dir = std::env::temp_dir().join(format!(
++			"mz-recovery-{test}-{}-{}",
++			std::process::id(),
++			std::time::SystemTime::now()
++				.duration_since(std::time::UNIX_EPOCH)
++				.unwrap()
++				.as_nanos()
++		));
++		for sub in ["bin", "behave", "state", "home", "run"] {
++			std::fs::create_dir_all(dir.join(sub)).unwrap();
++		}
++		let fake = env!("CARGO_BIN_EXE_recovery-fake");
++		for name in COMPONENTS.iter().chain(["fake-comp"].iter()) {
++			std::os::unix::fs::symlink(fake, dir.join("bin").join(name)).unwrap();
++		}
++		std::fs::write(dir.join("policy.json"), POLICY).unwrap();
++		static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++		let bus_dir = PathBuf::from(format!(
++			"/tmp/mzr-{}-{}",
++			std::process::id(),
++			NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
++		));
++		std::fs::create_dir(&bus_dir).unwrap();
++		std::fs::set_permissions(
++			&bus_dir,
++			std::os::unix::fs::PermissionsExt::from_mode(0o700),
++		)
++		.unwrap();
++		// A session bus that can start nothing by itself.
++		std::fs::write(
++			dir.join("bus.conf"),
++			format!(
++				r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
++ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
++<busconfig>
++  <type>session</type>
++  <listen>unix:dir={}</listen>
++  <policy context="default">
++    <allow send_destination="*" eavesdrop="true"/>
++    <allow eavesdrop="true"/>
++    <allow own="*"/>
++  </policy>
++</busconfig>"#,
++				bus_dir.display()
++			),
++		)
++		.unwrap();
++		prepare(&dir);
++
++		let mut bus = Command::new("dbus-daemon")
++			.arg(format!("--config-file={}", dir.join("bus.conf").display()))
++			.args(["--nofork", "--print-address=1"])
++			.stdin(Stdio::null())
++			.stdout(Stdio::piped())
++			.stderr(Stdio::null())
++			.spawn()
++			.expect("dbus-daemon");
++		let mut bus_address = String::new();
++		std::io::BufRead::read_line(
++			&mut std::io::BufReader::new(bus.stdout.take().unwrap()),
++			&mut bus_address,
++		)
++		.unwrap();
++		let bus_address = bus_address.trim().to_string();
++		assert!(
++			bus_address.starts_with("unix:"),
++			"bus address: {bus_address}"
++		);
++
++		let mut me = Self {
++			dir,
++			bus_dir,
++			bus,
++			bus_address,
++			session: None,
++		};
++		me.launch();
++		me
++	}
++
++	fn start(test: &str) -> Self {
++		let me = Self::start_with(test, |_| {});
++		me.wait_all_ready();
++		me
++	}
++
++	fn launch(&mut self) {
++		let log = std::fs::File::create(self.dir.join("session.log")).unwrap();
++		let session = Command::new(env!("CARGO_BIN_EXE_cosmic-session"))
++			.arg("fake-comp")
++			.env_clear()
++			// Only the stand-ins: nothing installed on this machine may be
++			// started by the session under test.
++			.env("PATH", self.dir.join("bin"))
++			.env("HOME", self.dir.join("home"))
++			.env("XDG_STATE_HOME", self.dir.join("state"))
++			.env("XDG_RUNTIME_DIR", self.dir.join("run"))
++			.env("DBUS_SESSION_BUS_ADDRESS", &self.bus_address)
++			.env("FAULT_DIR", &self.dir)
++			.env("MESMERIZE_RECOVERY_POLICY", self.dir.join("policy.json"))
++			.env("NO_COLOR", "1")
++			.stdin(Stdio::null())
++			.stdout(log.try_clone().unwrap())
++			.stderr(log)
++			.spawn()
++			.expect("cosmic-session");
++		self.session = Some(session);
++	}
++
++	fn ledger_path(&self) -> PathBuf {
++		self.dir.join("state/mesmerize/recovery/ledger.json")
++	}
++
++	fn ledger(&self) -> Value {
++		std::fs::read_to_string(self.ledger_path())
++			.ok()
++			.and_then(|text| serde_json::from_str(&text).ok())
++			.unwrap_or(Value::Null)
++	}
++
++	fn service(&self, id: &str) -> Value {
++		self.ledger()["services"]
++			.as_array()
++			.and_then(|all| all.iter().find(|s| s["id"] == id).cloned())
++			.unwrap_or(Value::Null)
++	}
++
++	fn pid(&self, id: &str) -> i32 {
++		self.service(id)["pid"].as_i64().unwrap_or(0) as i32
++	}
++
++	fn history(&self) -> Vec<Value> {
++		self.ledger()["history"]
++			.as_array()
++			.cloned()
++			.unwrap_or_default()
++	}
++
++	/// Lines of the stand-ins' start log for one name.
++	fn starts(&self, name: &str) -> Vec<String> {
++		std::fs::read_to_string(self.dir.join("starts.log"))
++			.unwrap_or_default()
++			.lines()
++			.filter(|line| line.split(' ').next() == Some(name))
++			.map(str::to_string)
++			.collect()
++	}
++
++	fn session_log(&self) -> String {
++		std::fs::read_to_string(self.dir.join("session.log")).unwrap_or_default()
++	}
++
++	#[track_caller]
++	fn wait(&self, what: &str, timeout_ms: u64, done: impl Fn(&Self) -> bool) -> Duration {
++		let begin = Instant::now();
++		while begin.elapsed() < Duration::from_millis(timeout_ms) {
++			if done(self) {
++				return begin.elapsed();
++			}
++			std::thread::sleep(Duration::from_millis(10));
++		}
++		panic!(
++			"timed out waiting for: {what}\n--- ledger services ---\n{}\n--- session log (tail) ---\n{}",
++			self.ledger()["services"]
++				.as_array()
++				.map(|all| all
++					.iter()
++					.map(|s| format!(
++						"{} desired={} phase={} health={} pid={} failures={} probe_failures={}",
++						s["id"],
++						s["desired"],
++						s["phase"],
++						s["health"],
++						s["pid"],
++						s["failures"],
++						s["consecutive_probe_failures"]
++					))
++					.collect::<Vec<_>>()
++					.join("\n"))
++				.unwrap_or_default(),
++			self.session_log()
++				.lines()
++				.rev()
++				.take(40)
++				.collect::<Vec<_>>()
++				.into_iter()
++				.rev()
++				.collect::<Vec<_>>()
++				.join("\n")
++		);
++	}
++
++	fn is_ready(&self, id: &str) -> bool {
++		let s = self.service(id);
++		s["phase"] == "ready" && (s["probe"] == "none" || s["health"] == "healthy")
++	}
++
++	#[track_caller]
++	fn wait_all_ready(&self) {
++		self.wait("all components ready", 15_000, |s| {
++			COMPONENTS.iter().all(|id| s.is_ready(id))
++		});
++	}
++
++	fn behave(&self, name: &str, text: &str) {
++		std::fs::write(self.dir.join("behave").join(name), text).unwrap();
++	}
++
++	fn behave_well(&self, name: &str) {
++		_ = std::fs::remove_file(self.dir.join("behave").join(name));
++	}
++
++	fn call(&self, method: &str, service: &str) -> String {
++		let output = Command::new("busctl")
++			.arg(format!("--address={}", self.bus_address))
++			.args([
++				"call",
++				"net.mesmerize.Recovery1",
++				"/net/mesmerize/Recovery1",
++				"net.mesmerize.Recovery1",
++				method,
++				"s",
++				service,
++			])
++			.output()
++			.expect("busctl");
++		String::from_utf8_lossy(&output.stdout).trim().to_string()
++	}
++
++	/// Ask the session to end the way logout does, and wait for it.
++	fn end(&mut self) -> std::process::ExitStatus {
++		let mut session = self.session.take().expect("session running");
++		signal(session.id() as i32, "TERM");
++		let begin = Instant::now();
++		loop {
++			if let Some(status) = session.try_wait().unwrap() {
++				return status;
++			}
++			assert!(
++				begin.elapsed() < Duration::from_secs(15),
++				"session did not end"
++			);
++			std::thread::sleep(Duration::from_millis(20));
++		}
++	}
++}
++
++impl Drop for Session {
++	fn drop(&mut self) {
++		if let Some(mut session) = self.session.take() {
++			signal(session.id() as i32, "TERM");
++			let begin = Instant::now();
++			while session.try_wait().ok().flatten().is_none() {
++				if begin.elapsed() > Duration::from_secs(5) {
++					_ = session.kill();
++					_ = session.wait();
++					break;
++				}
++				std::thread::sleep(Duration::from_millis(20));
++			}
++		}
++		_ = self.bus.kill();
++		_ = self.bus.wait();
++		_ = std::fs::remove_dir_all(&self.bus_dir);
++		if std::thread::panicking() {
++			eprintln!("test folder kept: {}", self.dir.display());
++		} else {
++			_ = std::fs::remove_dir_all(&self.dir);
++		}
++	}
++}
++
++fn signal(pid: i32, name: &str) {
++	assert!(pid > 1, "no pid to signal");
++	let status = Command::new("kill")
++		.arg(format!("-{name}"))
++		.arg(pid.to_string())
++		.status()
++		.unwrap();
++	assert!(status.success(), "kill -{name} {pid}");
++}
++
++/// End a stand-in with SIGSEGV. Rust's runtime catches the first SIGSEGV to
++/// tell a stack overflow from other faults and, for one sent from outside,
++/// only resets the handler; the second one ends the process with signal 11.
++fn segv(pid: i32) {
++	signal(pid, "SEGV");
++	std::thread::sleep(Duration::from_millis(30));
++	if alive(pid) {
++		_ = Command::new("kill")
++			.arg("-SEGV")
++			.arg(pid.to_string())
++			.status();
++	}
++}
++
++fn alive(pid: i32) -> bool {
++	// A zombie is not alive.
++	std::fs::read_to_string(format!("/proc/{pid}/stat"))
++		.map(|stat| !stat.contains(") Z "))
++		.unwrap_or(false)
++}
++
++fn last_failure(s: &Session, id: &str) -> Value {
++	s.history()
++		.into_iter()
++		.rev()
++		.find(|r| r["service"] == id)
++		.unwrap_or(Value::Null)
++}
++
++#[test]
++fn startup_brings_everything_up_with_honest_states() {
++	let s = Session::start("startup");
++	for id in COMPONENTS {
++		let service = s.service(id);
++		assert_eq!(service["desired"], "running", "{id}");
++		assert_eq!(service["phase"], "ready", "{id}");
++		assert_eq!(service["failures"], 0, "{id}");
++		// No probe declared: ready, and health honestly unverified.
++		if service["probe"] == "none" {
++			assert_eq!(service["health"], "unverified", "{id}");
++		} else {
++			assert_eq!(service["health"], "healthy", "{id}");
++		}
++		assert_eq!(s.starts(id).len(), 1, "{id} started more than once");
++		assert!(s.starts(id)[0].contains("wayland=fake-wayland-0"), "{id}");
++	}
++	// The on-request screen reader is known, wanted stopped, not started.
++	assert_eq!(s.service("screen-reader")["desired"], "stopped");
++	assert_eq!(s.service("screen-reader")["pid"], Value::Null);
++	// Panel and notifications each got a live end of the socket pair.
++	assert!(s.starts("cosmic-panel")[0].contains(":open"));
++	assert!(
++		s.starts("cosmic-notifications")
++			.last()
++			.unwrap()
++			.contains(":open")
++	);
++	assert_eq!(s.starts("fake-comp").len(), 1);
++	assert_eq!(s.ledger()["external"][0]["available"], true);
++	assert!(s.history().is_empty());
++}
++
++#[test]
++fn crash_is_recovered_recorded_and_stays_local() {
++	let s = Session::start("crash");
++	let before: Vec<i32> = COMPONENTS.iter().map(|id| s.pid(id)).collect();
++	let old = s.pid("cosmic-osd");
++	s.behave("cosmic-osd", "stderr about to be killed by the test");
++	segv(old);
++	let took = s.wait("cosmic-osd recovered", 5_000, |s| {
++		s.pid("cosmic-osd") != old && s.is_ready("cosmic-osd")
++	});
++	let record = last_failure(&s, "cosmic-osd");
++	assert_eq!(record["class"], "crash");
++	assert_eq!(record["signal"], 11);
++	assert_eq!(record["exit_code"], Value::Null);
++	assert_eq!(record["pid"], old);
++	assert_eq!(record["attempt"], 1);
++	s.wait("recovery written to the record", 3_000, |s| {
++		last_failure(s, "cosmic-osd")["recovered"]["verified"] == true
++	});
++	println!(
++		"MEASURED crash: observed back in {} ms; ledger recovery duration {} ms",
++		took.as_millis(),
++		last_failure(&s, "cosmic-osd")["recovered"]["duration_ms"]
++	);
++	// Nobody else was restarted.
++	for (id, pid) in COMPONENTS.iter().zip(before) {
++		if *id != "cosmic-osd" {
++			assert_eq!(s.pid(id), pid, "{id} was disturbed");
++			assert_eq!(s.starts(id).len(), 1, "{id}");
++		}
++	}
++	assert_eq!(s.history().len(), 1);
++}
++
++#[test]
++fn clean_exit_and_outside_sigterm_are_not_taken_for_intent() {
++	let s = Session::start("intent");
++	// A component that leaves with status 0 by itself.
++	let old = s.pid("cosmic-launcher");
++	s.behave("cosmic-launcher", "exit 0 after 300");
++	signal(old, "KILL");
++	s.wait("launcher exits 0 on its own", 5_000, |s| {
++		last_failure(s, "cosmic-launcher")["class"] == "unexpected_clean_exit"
++	});
++	s.behave_well("cosmic-launcher");
++	s.wait("launcher back", 5_000, |s| s.is_ready("cosmic-launcher"));
++	assert_eq!(s.service("cosmic-launcher")["desired"], "running");
++
++	// SIGTERM that the supervisor did not send.
++	let old = s.pid("cosmic-idle");
++	signal(old, "TERM");
++	s.wait("idle back", 5_000, |s| {
++		s.pid("cosmic-idle") != old && s.is_ready("cosmic-idle")
++	});
++	let record = last_failure(&s, "cosmic-idle");
++	assert_eq!(record["class"], "external_termination");
++	assert_eq!(record["signal"], 15);
++}
++
++#[test]
++fn hang_is_seen_reported_and_cleared() {
++	let s = Session::start("hang");
++	let pid = s.pid("cosmic-osk");
++	signal(pid, "STOP");
++	let took = s.wait("osk degraded", 6_000, |s| {
++		s.service("cosmic-osk")["health"] == "degraded"
++	});
++	println!("MEASURED hang: seen after {} ms", took.as_millis());
++	// Declared "report only": it is not killed, and nothing is booked as failed.
++	assert_eq!(s.pid("cosmic-osk"), pid);
++	assert!(s.history().is_empty());
++	assert!(s.session_log().contains("cosmic-osk is not responding"));
++	signal(pid, "CONT");
++	s.wait("osk healthy again", 6_000, |s| {
++		s.service("cosmic-osk")["health"] == "healthy"
++	});
++	assert!(s.session_log().contains("cosmic-osk is working again"));
++	assert_eq!(s.pid("cosmic-osk"), pid);
++}
++
++#[test]
++fn crash_loop_is_quarantined_then_retried_on_request() {
++	let s = Session::start("loop");
++	s.behave("cosmic-workspaces", "stderr config is broken\nexit 78");
++	signal(s.pid("cosmic-workspaces"), "KILL");
++	s.wait("quarantined", 10_000, |s| {
++		s.service("cosmic-workspaces")["phase"] == "quarantined"
++	});
++	let service = s.service("cosmic-workspaces");
++	// Still enabled.
++	assert_eq!(service["desired"], "running");
++	assert_eq!(service["failures"], 4);
++	assert_eq!(service["last_failure_class"], "configuration_failure");
++	// First start + restart budget, then it stops trying.
++	let starts = s.starts("cosmic-workspaces").len();
++	assert_eq!(starts, 1 + 3);
++	let record = last_failure(&s, "cosmic-workspaces");
++	assert_eq!(record["exit_code"], 78);
++	assert_eq!(record["stderr_tail"][0], "config is broken");
++	let notices = s
++		.session_log()
++		.matches("cosmic-workspaces keeps failing")
++		.count();
++	assert_eq!(notices, 1);
++	// Everything else is untouched by the loop.
++	for id in COMPONENTS {
++		if id != "cosmic-workspaces" {
++			assert!(s.is_ready(id), "{id}");
++			assert_eq!(s.starts(id).len(), 1, "{id}");
++		}
++	}
++	// Nothing is started while quarantined.
++	std::thread::sleep(Duration::from_millis(1_500));
++	assert_eq!(s.starts("cosmic-workspaces").len(), starts);
++
++	// The cause is fixed and the user presses Retry.
++	s.behave_well("cosmic-workspaces");
++	assert_eq!(s.call("Retry", "cosmic-workspaces"), "b true");
++	s.wait("back after Retry", 5_000, |s| {
++		s.is_ready("cosmic-workspaces")
++	});
++	// The budget comes back only after the verified healthy period.
++	assert_eq!(s.service("cosmic-workspaces")["failures"], 4);
++	s.wait("budget reset", 5_000, |s| {
++		s.service("cosmic-workspaces")["failures"] == 0
++	});
++	assert!(
++		s.session_log()
++			.contains("cosmic-workspaces is working again")
++	);
++	assert_eq!(s.call("Retry", "no-such-service"), "b false");
++}
++
++#[test]
++fn quarantine_retries_by_itself_and_ends_on_a_new_binary() {
++	// cosmic-osk is its own file here, so that it can be "updated".
++	let s = Session::start_with("update", |dir| {
++		let osk = dir.join("bin/cosmic-osk");
++		std::fs::remove_file(&osk).unwrap();
++		std::fs::copy(env!("CARGO_BIN_EXE_recovery-fake"), &osk).unwrap();
++	});
++	s.wait_all_ready();
++	s.behave("cosmic-osk", "exit 1");
++	signal(s.pid("cosmic-osk"), "KILL");
++	s.wait("quarantined", 10_000, |s| {
++		s.service("cosmic-osk")["phase"] == "quarantined"
++	});
++	let starts = s.starts("cosmic-osk").len();
++	// The bounded automatic retry: one trial, straight back to quarantine.
++	s.wait("automatic trial", 8_000, |s| {
++		s.starts("cosmic-osk").len() == starts + 1
++	});
++	s.wait("quarantined again", 5_000, |s| {
++		let service = s.service("cosmic-osk");
++		service["phase"] == "quarantined" && service["quarantine_retries"] == 1
++	});
++	assert_eq!(
++		s.session_log().matches("cosmic-osk keeps failing").count(),
++		1
++	);
++
++	// A package update replaces the executable (and fixes the fault).
++	s.behave_well("cosmic-osk");
++	let osk = s.dir.join("bin/cosmic-osk");
++	let mut bytes = std::fs::read(env!("CARGO_BIN_EXE_recovery-fake")).unwrap();
++	bytes.extend_from_slice(b"\0updated");
++	std::fs::write(osk.with_extension("new"), bytes).unwrap();
++	std::fs::set_permissions(
++		osk.with_extension("new"),
++		std::os::unix::fs::PermissionsExt::from_mode(0o755),
++	)
++	.unwrap();
++	std::fs::rename(osk.with_extension("new"), &osk).unwrap();
++	let took = s.wait("back after the update", 3_000, |s| s.is_ready("cosmic-osk"));
++	println!("MEASURED update: picked up after {} ms", took.as_millis());
++	assert!(
++		s.session_log()
++			.contains("executable changed while quarantined")
++	);
++}
++
++#[test]
++fn missing_binary_is_a_binary_failure_and_recovers_when_installed() {
++	let s = Session::start_with("missing", |dir| {
++		std::fs::remove_file(dir.join("bin/cosmic-greeter")).unwrap();
++	});
++	s.wait("greeter quarantined", 10_000, |s| {
++		s.service("cosmic-greeter")["phase"] == "quarantined"
++	});
++	let record = last_failure(&s, "cosmic-greeter");
++	assert_eq!(record["class"], "binary_failure");
++	assert!(
++		record["evidence"][0]
++			.as_str()
++			.unwrap()
++			.contains("could not start")
++	);
++	// The rest of the desktop comes up regardless.
++	s.wait("all others ready", 10_000, |s| {
++		COMPONENTS
++			.iter()
++			.all(|id| *id == "cosmic-greeter" || s.is_ready(id))
++	});
++	assert_eq!(s.service("cosmic-greeter")["pid"], Value::Null);
++	std::os::unix::fs::symlink(
++		env!("CARGO_BIN_EXE_recovery-fake"),
++		s.dir.join("bin/cosmic-greeter"),
++	)
++	.unwrap();
++	s.wait("greeter up once installed", 8_000, |s| {
++		s.is_ready("cosmic-greeter")
++	});
++}
++
++#[test]
++fn panel_and_notifications_are_restarted_together_with_new_sockets() {
++	let s = Session::start("peer");
++	let panel = s.pid("cosmic-panel");
++	let notifications = s.pid("cosmic-notifications");
++	let failures_before = s.history().len();
++	segv(panel);
++	s.wait("both back", 6_000, |s| {
++		s.pid("cosmic-panel") != panel
++			&& s.pid("cosmic-notifications") != notifications
++			&& s.is_ready("cosmic-panel")
++			&& s.is_ready("cosmic-notifications")
++	});
++	assert!(s.starts("cosmic-panel").last().unwrap().contains(":open"));
++	assert!(
++		s.starts("cosmic-notifications")
++			.last()
++			.unwrap()
++			.contains(":open")
++	);
++	// Only the panel failed. Its peer was restarted on purpose.
++	let new: Vec<Value> = s.history().into_iter().skip(failures_before).collect();
++	assert_eq!(new.len(), 1);
++	assert_eq!(new[0]["service"], "cosmic-panel");
++	assert_eq!(s.service("cosmic-notifications")["failures"], 0);
++	assert!(!alive(notifications));
++}
++
++#[test]
++fn concurrent_failures_recover_independently() {
++	let s = Session::start("concurrent");
++	let victims = ["cosmic-osd", "cosmic-bg", "cosmic-launcher", "cosmic-idle"];
++	let old: Vec<i32> = victims.iter().map(|id| s.pid(id)).collect();
++	let bystander = s.pid("cosmic-settings-daemon");
++	segv(old[0]);
++	for (pid, sig) in old.iter().zip(["", "KILL", "ABRT", "TERM"]).skip(1) {
++		signal(*pid, sig);
++	}
++	let took = s.wait("all four back", 6_000, |s| {
++		victims
++			.iter()
++			.zip(&old)
++			.all(|(id, pid)| s.pid(id) != *pid && s.is_ready(id))
++	});
++	println!(
++		"MEASURED concurrent: four services back in {} ms",
++		took.as_millis()
++	);
++	assert_eq!(s.pid("cosmic-settings-daemon"), bystander);
++	assert_eq!(s.history().len(), 4);
++}
++
++#[test]
++fn user_stop_overrides_recovery_and_start_brings_it_back() {
++	let s = Session::start("stop");
++	let pid = s.pid("cosmic-osd");
++	assert_eq!(s.call("Stop", "cosmic-osd"), "b true");
++	s.wait("stopped", 4_000, |s| {
++		s.service("cosmic-osd")["phase"] == "stopped"
++	});
++	assert!(!alive(pid));
++	assert_eq!(s.service("cosmic-osd")["desired"], "stopped");
++	assert!(s.history().is_empty(), "a requested stop is not a failure");
++	std::thread::sleep(Duration::from_millis(1_500));
++	assert_eq!(
++		s.starts("cosmic-osd").len(),
++		1,
++		"restarted against the user's stop"
++	);
++	assert_eq!(s.call("Start", "cosmic-osd"), "b true");
++	s.wait("started again", 4_000, |s| s.is_ready("cosmic-osd"));
++
++	// The race: a crash and the user's stop at the same moment, many times.
++	for round in 0..8 {
++		s.wait("ready", 4_000, |s| s.is_ready("cosmic-bg"));
++		let starts = s.starts("cosmic-bg").len();
++		signal(s.pid("cosmic-bg"), "KILL");
++		if round % 2 == 0 {
++			std::thread::sleep(Duration::from_millis(50 * (round as u64 / 2)));
++		}
++		assert_eq!(s.call("Stop", "cosmic-bg"), "b true");
++		s.wait("stopped for good", 4_000, |s| {
++			s.service("cosmic-bg")["phase"] == "stopped"
++		});
++		std::thread::sleep(Duration::from_millis(600));
++		let service = s.service("cosmic-bg");
++		assert_eq!(service["phase"], "stopped", "round {round}");
++		assert_eq!(service["pid"], Value::Null, "round {round}");
++		assert!(s.starts("cosmic-bg").len() <= starts + 1, "round {round}");
++		assert_eq!(s.call("Start", "cosmic-bg"), "b true");
++	}
++}
++
++#[test]
++fn session_end_stops_everything_and_recovers_nothing() {
++	let mut s = Session::start("end");
++	s.behave("cosmic-osk", "ignore-term");
++	signal(s.pid("cosmic-osk"), "KILL");
++	s.wait("stubborn osk up", 5_000, |s| {
++		s.is_ready("cosmic-osk") && s.starts("cosmic-osk").len() == 2
++	});
++	// One service is mid-recovery when the session ends.
++	segv(s.pid("cosmic-bg"));
++	let pids: Vec<i32> = COMPONENTS
++		.iter()
++		.map(|id| s.pid(id))
++		.filter(|p| *p > 1)
++		.collect();
++	let comp: i32 = s.starts("fake-comp")[0]
++		.split(' ')
++		.nth(1)
++		.unwrap()
++		.parse()
++		.unwrap();
++	let starts_before = std::fs::read_to_string(s.dir.join("starts.log"))
++		.unwrap()
++		.lines()
++		.count();
++	let failures_before = s.history().len();
++	let begin = Instant::now();
++	let status = s.end();
++	println!("MEASURED session end: {} ms", begin.elapsed().as_millis());
++	assert!(status.success(), "session exit status {status:?}");
++	for pid in pids {
++		assert!(!alive(pid), "pid {pid} survived the session");
++	}
++	assert!(!alive(comp), "the compositor survived the session");
++	// The one that ignores SIGTERM was killed, not waited for forever.
++	assert!(s.session_log().contains("cosmic-osk: did not stop in time"));
++	let starts_after = std::fs::read_to_string(s.dir.join("starts.log"))
++		.unwrap()
++		.lines()
++		.count();
++	assert!(
++		starts_after <= starts_before + 1,
++		"services started during shutdown"
++	);
++	// Stopping for the session end is not booked as failure (the SEGV above is).
++	assert!(s.history().len() <= failures_before + 1);
++	assert!(
++		s.history()
++			.iter()
++			.all(|r| r["service"] == "cosmic-bg" || r["service"] == "cosmic-osk")
++	);
++}
++
++#[test]
++fn compositor_crash_restarts_the_session_once_and_restores_services() {
++	let s = Session::start("comp");
++	let comp: i32 = s.starts("fake-comp")[0]
++		.split(' ')
++		.nth(1)
++		.unwrap()
++		.parse()
++		.unwrap();
++	let old: Vec<i32> = COMPONENTS.iter().map(|id| s.pid(id)).collect();
++	let begin = Instant::now();
++	signal(comp, "KILL");
++	s.wait("session restored", 20_000, |s| {
++		s.starts("fake-comp").len() >= 2
++			&& COMPONENTS
++				.iter()
++				.zip(&old)
++				.all(|(id, pid)| s.pid(id) != *pid && s.is_ready(id))
++	});
++	println!(
++		"MEASURED compositor crash: desktop services back {} ms after the compositor died",
++		begin.elapsed().as_millis()
++	);
++	std::thread::sleep(Duration::from_millis(500));
++	// Exactly one new compositor: no second one racing the session restart.
++	assert_eq!(s.starts("fake-comp").len(), 2);
++	for (id, pid) in COMPONENTS.iter().zip(old) {
++		assert!(!alive(pid), "{id}: old process survived");
++		assert_eq!(s.starts(id).len(), 2, "{id}");
++	}
++	// The services did not fail: their session went away under them.
++	assert!(
++		s.history()
++			.iter()
++			.all(|r| r["class"] == "dependency_unavailable"),
++		"{:?}",
++		s.history()
++	);
++	assert_eq!(s.ledger()["external"][0]["available"], true);
++}
++
++#[test]
++fn compositor_crash_loop_is_backed_off() {
++	let s = Session::start("comploop");
++	let begin = Instant::now();
++	// Kill each new compositor as soon as it appears, five times.
++	for n in 1..=5usize {
++		s.wait("next compositor", 20_000, |s| {
++			s.starts("fake-comp").len() >= n
++		});
++		let pid: i32 = s.starts("fake-comp")[n - 1]
++			.split(' ')
++			.nth(1)
++			.unwrap()
++			.parse()
++			.unwrap();
++		signal(pid, "KILL");
++	}
++	s.wait("sixth compositor", 20_000, |s| {
++		s.starts("fake-comp").len() >= 6
++	});
++	let took = begin.elapsed().as_millis();
++	println!("MEASURED compositor crash loop: 5 crashes, 6th start after {took} ms");
++	// Test policy: restarts 2..5 wait 200+400+800+800 ms. Not a tight loop,
++	// and not slower than the cap allows.
++	assert!(took >= 2_200, "restarted in a tight loop: {took} ms");
++	assert!(took < 15_000, "{took} ms");
++	assert!(s.session_log().contains("session restart 5 in a row"));
++	s.wait_all_ready();
++}
++
++#[test]
++fn unreadable_ledger_is_kept_aside_and_history_survives_sessions() {
++	let mut s = Session::start_with("ledger", |dir| {
++		let folder = dir.join("state/mesmerize/recovery");
++		std::fs::create_dir_all(&folder).unwrap();
++		std::fs::write(folder.join("ledger.json"), "{ not json").unwrap();
++	});
++	s.wait_all_ready();
++	let aside = s.ledger_path().with_extension("json.unreadable");
++	assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ not json");
++	segv(s.pid("cosmic-osd"));
++	s.wait("recovered", 5_000, |s| {
++		last_failure(s, "cosmic-osd")["recovered"]["verified"] == true
++	});
++	assert!(s.end().success());
++	// Next login: the history is still there, the service table is new.
++	s.launch();
++	s.wait_all_ready();
++	assert_eq!(s.history().len(), 1);
++	assert_eq!(last_failure(&s, "cosmic-osd")["class"], "crash");
++	assert_eq!(s.service("cosmic-osd")["failures"], 0);
++	// No stray temporary file is left beside the ledger.
++	assert!(!s.ledger_path().with_extension("json.tmp").exists());
++}
+diff --git a/tests/support/control.py b/tests/support/control.py
+new file mode 100644
+index 0000000..1041d08
+--- /dev/null
++++ b/tests/support/control.py
+@@ -0,0 +1,145 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-only
++"""Control comparison for the recovery work: run one cosmic-session binary in
++the same private world as tests/recovery_session.rs (private bus without
++activation, stand-in compositor and components) and measure only what can be
++seen from outside, so that an unmodified upstream build and the Mesmerize
++build are judged the same way. Default timings, no policy file.
++
++    control.py SESSION_BINARY FAKE_BINARY LABEL
++
++The session binary must be built with --no-default-features (no systemd).
++Prints one JSON object.
++"""
++import json, os, shutil, signal, subprocess, sys, tempfile, time
++
++COMPONENTS = ["cosmic-settings-daemon", "cosmic-notifications", "cosmic-panel", "cosmic-app-library",
++              "cosmic-launcher", "cosmic-workspaces", "cosmic-osd", "cosmic-osk", "cosmic-bg",
++              "cosmic-greeter", "cosmic-files-applet", "cosmic-idle"]
++BUS_CONF = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
++ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
++<busconfig><type>session</type><listen>unix:dir={run}</listen>
++<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>
++<allow own="*"/></policy></busconfig>"""
++
++
++class World:
++    def __init__(self, session, fake):
++        self.dir = tempfile.mkdtemp(prefix="mz-recovery-control-")
++        for sub in ("bin", "behave", "state", "home", "run"):
++            os.mkdir(os.path.join(self.dir, sub))
++        for name in COMPONENTS + ["fake-comp"]:
++            os.symlink(fake, os.path.join(self.dir, "bin", name))
++        conf = os.path.join(self.dir, "bus.conf")
++        # Short and apart from TMPDIR: a socket path may be at most 107 bytes.
++        self.bus_dir = tempfile.mkdtemp(prefix="mzr-", dir="/tmp")
++        open(conf, "w").write(BUS_CONF.format(run=self.bus_dir))
++        self.bus = subprocess.Popen(["dbus-daemon", f"--config-file={conf}", "--nofork", "--print-address=1"],
++                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
++        address = self.bus.stdout.readline().strip()
++        env = {"PATH": os.path.join(self.dir, "bin"), "HOME": os.path.join(self.dir, "home"),
++               "XDG_STATE_HOME": os.path.join(self.dir, "state"), "XDG_RUNTIME_DIR": os.path.join(self.dir, "run"),
++               "DBUS_SESSION_BUS_ADDRESS": address, "FAULT_DIR": self.dir, "NO_COLOR": "1"}
++        self.session_binary, self.env = session, env
++
++    def launch(self):
++        self.log = open(os.path.join(self.dir, "session.log"), "w")
++        self.session = subprocess.Popen([self.session_binary, "fake-comp"], env=self.env, stdin=subprocess.DEVNULL,
++                                        stdout=self.log, stderr=self.log)
++
++    def behave(self, name, text):
++        open(os.path.join(self.dir, "behave", name), "w").write(text)
++
++    def starts(self, name):
++        try:
++            lines = open(os.path.join(self.dir, "starts.log")).read().splitlines()
++        except FileNotFoundError:
++            return []
++        return [int(line.split()[1]) for line in lines if line.split()[:1] == [name]]
++
++    def wait(self, done, timeout):
++        begin = time.monotonic()
++        while time.monotonic() - begin < timeout:
++            if done():
++                return round((time.monotonic() - begin) * 1000)
++            time.sleep(0.005)
++        return None
++
++    def close(self):
++        self.session.send_signal(signal.SIGTERM)
++        try:
++            self.session.wait(15)
++        except subprocess.TimeoutExpired:
++            self.session.kill()
++            self.session.wait()
++        self.bus.kill()
++        self.bus.wait()
++        shutil.rmtree(self.bus_dir, ignore_errors=True)
++        shutil.rmtree(self.dir, ignore_errors=True)
++
++
++def up(world):
++    assert world.wait(lambda: all(len(world.starts(c)) >= 1 for c in COMPONENTS), 15) is not None, "start"
++    time.sleep(1.0)
++
++
++def main():
++    session, fake, label = sys.argv[1:4]
++    result = {"label": label}
++
++    # 1. One component is killed (SIGKILL): how long until a new one runs?
++    w = World(session, fake); w.launch(); up(w)
++    os.kill(w.starts("cosmic-osd")[0], signal.SIGKILL)
++    result["sigkill_restart_ms"] = w.wait(lambda: len(w.starts("cosmic-osd")) == 2, 10)
++    w.close()
++
++    # 2. A component leaves with exit status 0 by itself: is it started again within 10 s?
++    w = World(session, fake); w.behave("cosmic-launcher", "exit 0 after 1500"); w.launch(); up(w)
++    os.remove(os.path.join(w.dir, "behave", "cosmic-launcher"))
++    result["clean_exit_restart_ms"] = w.wait(lambda: len(w.starts("cosmic-launcher")) == 2, 10)
++    w.close()
++
++    # 3. A component that fails at every start: how often is it started in 90 s?
++    w = World(session, fake); w.behave("cosmic-workspaces", "exit 1"); w.launch()
++    marks = {}
++    begin = time.monotonic()
++    for mark in (10, 30, 90):
++        time.sleep(max(0, begin + mark - time.monotonic()))
++        marks[f"{mark}s"] = len(w.starts("cosmic-workspaces"))
++    result["crash_loop_starts"] = marks
++    result["crash_loop_others_started_once"] = all(len(w.starts(c)) == 1 for c in COMPONENTS if c != "cosmic-workspaces")
++    w.close()
++
++    # 4. The compositor is killed: how many compositors are started, and are the components back?
++    w = World(session, fake); w.launch(); up(w)
++    os.kill(w.starts("fake-comp")[0], signal.SIGKILL)
++    result["compositor_components_back_ms"] = w.wait(lambda: all(len(w.starts(c)) >= 2 for c in COMPONENTS), 20)
++    time.sleep(3)
++    result["compositor_starts_after_one_crash"] = len(w.starts("fake-comp"))
++    result["component_starts_after_compositor_crash"] = sorted({len(w.starts(c)) for c in COMPONENTS})
++    w.close()
++
++    # 5. Session end (SIGTERM) with one component that ignores SIGTERM: time to end, survivors.
++    w = World(session, fake); w.behave("cosmic-osk", "ignore-term"); w.launch(); up(w)
++    pids = [w.starts(c)[-1] for c in COMPONENTS]
++    begin = time.monotonic()
++    w.session.send_signal(signal.SIGTERM)
++    w.session.wait(20)
++    result["session_end_ms"] = round((time.monotonic() - begin) * 1000)
++    time.sleep(0.3)
++    def running(pid):
++        try:
++            return ") Z " not in open(f"/proc/{pid}/stat").read()
++        except OSError:
++            return False
++    survivors = [pid for pid in pids if running(pid)]
++    result["session_end_survivors"] = len(survivors)
++    for pid in survivors:  # ours: started by this script's session
++        os.kill(pid, signal.SIGKILL)
++    w.bus.kill(); w.bus.wait(); shutil.rmtree(w.bus_dir, ignore_errors=True); shutil.rmtree(w.dir, ignore_errors=True)
++
++    print(json.dumps(result))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/support/fake.rs b/tests/support/fake.rs
+new file mode 100644
+index 0000000..b6bac22
+--- /dev/null
++++ b/tests/support/fake.rs
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Stand-in for the compositor and for every session component, for the
++//! recovery fault-injection tests. What it does is decided by the name it is
++//! run under and by a line in `$FAULT_DIR/behave/<name>`, read at each start:
++//!
++//!   exit N [after MS]     leave with status N
++//!   noname                run, but never take the bus name
++//!   ignore-term           do not react to SIGTERM
++//!   stderr TEXT           print TEXT on stderr first (may be combined: one
++//!                         directive per line)
++//!
++//! With no such file it behaves: takes its bus name and stays up.
++
++use std::io::Write;
++use std::os::fd::BorrowedFd;
++use std::time::Duration;
++
++fn bus_name(name: &str) -> Option<&'static str> {
++	Some(match name {
++		"cosmic-settings-daemon" => "com.system76.CosmicSettingsDaemon",
++		"cosmic-notifications" => "org.freedesktop.Notifications",
++		"cosmic-app-library" => "com.system76.CosmicAppLibrary",
++		"cosmic-launcher" => "com.system76.CosmicLauncher",
++		"cosmic-workspaces" => "com.system76.CosmicWorkspaces",
++		"cosmic-osd" => "com.system76.CosmicOsd",
++		"cosmic-osk" => "com.system76.CosmicOSK",
++		_ => return None,
++	})
++}
++
++fn log(dir: &str, file: &str, line: &str) {
++	if let Ok(mut f) = std::fs::OpenOptions::new()
++		.create(true)
++		.append(true)
++		.open(format!("{dir}/{file}"))
++	{
++		// One write per line: many stand-ins append to this file at once.
++		_ = f.write_all(format!("{line}\n").as_bytes());
++	}
++}
++
++#[tokio::main(flavor = "current_thread")]
++async fn main() {
++	// A stand-in that is killed with SIGSEGV must not leave a core dump.
++	_ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
++	let name = std::env::args()
++		.next()
++		.and_then(|a| a.rsplit('/').next().map(str::to_string))
++		.unwrap_or_default();
++	let dir = std::env::var("FAULT_DIR").expect("FAULT_DIR");
++	let pid = std::process::id();
++
++	if name == "fake-comp" {
++		let mut sock = cosmic_comp_ipc::find_ipc_socket()
++			.expect("ipc socket")
++			.expect("COSMIC_SESSION_SOCK");
++		let variables = [("WAYLAND_DISPLAY".to_string(), "fake-wayland-0".to_string())]
++			.into_iter()
++			.collect();
++		cosmic_comp_ipc::write_msg_blocking(
++			&mut sock,
++			&cosmic_comp_ipc::Message::SetEnv { variables },
++		)
++		.expect("SetEnv");
++		log(&dir, "starts.log", &format!("{name} {pid}"));
++		std::future::pending::<()>().await;
++	}
++
++	let behave = std::fs::read_to_string(format!("{dir}/behave/{name}")).unwrap_or_default();
++	let mut exit: Option<(i32, u64)> = None;
++	let mut take_name = true;
++	for line in behave.lines() {
++		let words: Vec<&str> = line.split_whitespace().collect();
++		match words.as_slice() {
++			["exit", code] => exit = Some((code.parse().unwrap(), 0)),
++			["exit", code, "after", ms] => {
++				exit = Some((code.parse().unwrap(), ms.parse().unwrap()))
++			}
++			["noname"] => take_name = false,
++			["ignore-term"] => {
++				// tokio keeps its handler installed, so SIGTERM no longer ends us.
++				_ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
++			}
++			["stderr", ..] => eprintln!("{}", line.trim_start_matches("stderr").trim()),
++			_ => {}
++		}
++	}
++
++	// Which socket end did the supervisor hand over, and is it a live fd?
++	let fd = ["PANEL_NOTIFICATIONS_FD", "DAEMON_NOTIFICATIONS_FD"]
++		.iter()
++		.find_map(|key| std::env::var(key).ok())
++		.map(|value| {
++			let ok = value
++				.parse::<i32>()
++				.ok()
++				.map(|raw| unsafe { rustix::io::fcntl_getfd(BorrowedFd::borrow_raw(raw)).is_ok() })
++				.unwrap_or(false);
++			format!("fd={value}:{}", if ok { "open" } else { "bad" })
++		})
++		.unwrap_or_else(|| "fd=none".to_string());
++	let wayland = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
++	log(
++		&dir,
++		"starts.log",
++		&format!("{name} {pid} {fd} wayland={wayland}"),
++	);
++
++	let _conn = match (take_name, bus_name(&name)) {
++		(true, Some(bus)) => Some(
++			zbus::connection::Builder::session()
++				.name(bus)
++				.build()
++				.await
++				.expect("bus name"),
++		),
++		_ => None,
++	};
++	// zbus answers Peer.Ping only once its object server runs, as it does in
++	// the real components (they all serve objects).
++	if let Some(conn) = &_conn {
++		_ = conn.object_server();
++	}
++	if let Some((code, after)) = exit {
++		tokio::time::sleep(Duration::from_millis(after)).await;
++		std::process::exit(code);
++	}
++	std::future::pending::<()>().await;
++}
