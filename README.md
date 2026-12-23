@@ -1,51 +1,169 @@
-# Rustoleum
+# Mesmerize
 
-An independent Linux desktop project based on [System76 COSMIC Epoch 1.12.0](https://github.com/pop-os/cosmic-epoch/tree/8653f82a0094894ef69c685923e5f78371b70f8c). This starting point includes the original upstream Git tag, a new local `main` branch and a [fullscreen Steam launcher](extras/gamescope-desktop/README.md) for testing from an existing KDE or COSMIC desktop.
+**Version:** development snapshot, based on [COSMIC Epoch 1.12.0](https://github.com/pop-os/cosmic-epoch/tree/8653f82a0094894ef69c685923e5f78371b70f8c)
 
-The shell redesign, native HDR path and a distinct Rustoleum login session are still to be built. The launcher works independently of the Rustoleum build. Installing it creates no login sessions.
+### Smooth. Pure. Assle.
 
-## Sources
+**An independent, Rust-first Linux desktop project by The Ass Foundation.**
 
-The offline snapshot includes the top-level tree, a shallow history boundary and [30 pinned component references](docs/epoch-1.12.0-pins.txt). The setup program normally completes the parent history and initializes components. For an offline check or a retry from this directory, use the following commands.
+Mesmerize is an experimental desktop environment built on the foundations of System76's COSMIC, with a focus on visual cohesion, intelligent automation, modern graphics technologies and a consistently smooth user experience.
 
-```bash
-bash scripts/prepare-rustoleum.sh --check
-bash scripts/prepare-rustoleum.sh
-```
+The objective is simple: make the Linux desktop feel like one thoughtfully designed system rather than a collection of loosely connected applications, services and configuration utilities.
 
-The second command downloads component repositories and their dependencies declared as submodules. Budget storage for the wallpaper, icon and other repositories. It does not run a build, pull moving component tips, install the desktop, replace a display manager or push. Use `--history-only` to complete parent history without component downloads. The initial setup guard stops on local component edits and pin changes. After development begins, manage pins and local branches with Git directly.
+## Design philosophy
 
-See the [upstream build notes](README.upstream.md) and [trademark policy](TRADEMARK.md). Original licenses, copyrights and attribution remain with each component. Review each component's license before redistribution. Original automation and issue templates are archived under `docs/upstream-github/` so an initial push does not activate upstream workflows.
+- **Cohesion first.** Every component should feel like it belongs to the same desktop.
+- **Rust-first development.** Favor memory safety, maintainability and modern systems programming.
+- **Intelligent defaults.** The desktop should configure itself wherever reasonably possible.
+- **Simple by default, deeply customizable by choice.**
+- **Performance without unnecessary complexity.**
+- **Evidence-driven engineering.** Test behavior, investigate failures and verify improvements.
+- **No unnecessary duplication.** Fix architectural problems at their source rather than accumulating workarounds.
 
-## Local development
+And, naturally, Rust up the butt.
 
-Start private branches in components before edits. A top-level commit records submodule commit IDs only. Keep their patches in this repository until you provide your own component origins or vendor the changed components with license notices.
+## Development areas
 
-```bash
-git -C cosmic-comp switch -c rustoleum/display
-# After editing and committing inside cosmic-comp
-mkdir -p patches
-base=$(git rev-parse HEAD:cosmic-comp)
-git -C cosmic-comp format-patch --stdout "$base"..HEAD > patches/cosmic-comp.mbox
-git add patches/cosmic-comp.mbox
-```
+| Component | Purpose |
+|---|---|
+| Mesmerize Compositor | Wayland composition, HDR, adaptive synchronization, input handling and display scaling |
+| Mesmer Glass | Unified material and appearance system with experimental optical effects |
+| MesmerWidget | Configurable desktop widgets and composite information panels |
+| MesmerTerm | Native terminal experience with improved usability and development workflows |
+| Ingress | Integrated application discovery and launching |
+| Kron Shuffle | Automated live wallpaper management |
+| Application Appearance | Coordinated native, GTK and Qt application theming |
 
-Review the patch before committing. Keep the public base pointer until every referenced commit is fetchable. To reproduce those local commits on a clean branch at that base, use `git -C cosmic-comp am ../patches/cosmic-comp.mbox`. No empty patch series should be committed.
+These components are at different stages of development. Not all are included in the current public repository.
 
-## Publish later
+## Graphics and display technology
 
-With a full parent history, review `git status`, the committed files and component pointers. Sign into GitHub CLI under an account with permission to create the repository. When ready, run once from this checkout.
+Mesmerize prioritizes modern Linux graphics technologies:
 
-```bash
-gh repo create TheAssFoundation/Rustoleum --private --source=. --remote=origin --push
-```
+- Native Wayland operation.
+- HDR10 display support.
+- Variable refresh rate and adaptive synchronization.
+- High-refresh-rate desktop presentation.
+- Consistent fractional scaling.
+- Vulkan gaming compatibility.
+- Native HDR gaming workflows.
+- Experimental GPU-driven desktop materials.
+- Animated and video wallpapers.
 
-This creates an independent GitHub repository with the original Git ancestry. Use `--public` only if ready to release. No origin was configured by the local setup. The upstream push URL is disabled.
+Development includes real hardware testing, compositor regression testing and investigation of rendering and frame-pacing issues.
 
-## Desktop milestones
+## Mesmer Glass
 
-1. **Baseline** · Run the [comparison checklist](extras/gamescope-desktop/README.md) with the current kernel and existing desktop first. Do not combine a new kernel, compositor and GPU stack in one comparison.
-2. **Shell** · Begin with the panel, launchers, workspace view, settings and keyboard navigation. Give the new session a unique name, icon, configuration directory and startup entry. Stage files in a package root. Keep KDE, stock COSMIC and the login manager available. Register a Rustoleum entry only after its real startup command and components pass an isolated session test.
-3. **VRR** · Preserve [upstream adaptive sync policy](https://github.com/pop-os/cosmic-comp/blob/0681eaf68324d2afd8cac175d1e10a22b7d34cdf/src/backend/kms/mod.rs#L1213-L1248) and the [KMS presentation path](https://github.com/pop-os/cosmic-comp/blob/0681eaf68324d2afd8cac175d1e10a22b7d34cdf/src/backend/kms/surface/mod.rs#L407-L418). Test fixed and changing frame times at 4K120 in direct and composited presentation, then with another monitor and after suspend.
-4. **HDR** · Audit Wayland color management and metadata, Vulkan surface formats and color spaces, linear blending of SDR and HDR content, output transfer function, SDR reference white, display metadata and fallback on unsupported sinks. A [10-bit buffer](https://github.com/pop-os/cosmic-comp/blob/0681eaf68324d2afd8cac175d1e10a22b7d34cdf/src/backend/kms/device.rs#L782-L783) alone cannot establish HDR output. Include captures, overlay planes, monitor hotplug, mixed outputs and a failed modeset rollback. Keep experimental controls opt-in until measured.
-5. **Qualification** · Compare the same client, game, scene, driver, display mode, controller and kernel on each desktop. Only after that repeat on a separately qualified kernel. Save per-run evidence and retain a known-good login route.
+Mesmer Glass is an experimental unified material system intended to bring consistent appearance and optical effects across the desktop.
+
+Research and development include:
+
+- Translucency and frosted glass.
+- Refraction and chromatic dispersion.
+- Adjustable optical depth.
+- Layered lenses.
+- Procedural mineral-inspired materials.
+- Coordinated foreground contrast.
+- Shared appearance parameters across native applications and desktop surfaces.
+
+The long-term objective is a single authoritative material system, rather than independently implemented visual effects scattered across applications.
+
+## MesmerWidget
+
+A desktop widget system designed around simplicity, flexibility and automatic appearance integration.
+
+Planned capabilities include:
+
+- Clocks, calendars and weather.
+- Hardware and system monitoring.
+- Multimedia controls.
+- Wallpaper management.
+- Development and research dashboards.
+- Standalone and grouped widgets.
+- Desktop editing, movement, resizing and locking.
+- Automatic theme and material inheritance.
+
+Users should be able to create elaborate customized desktops without making the default experience unnecessarily complicated.
+
+## Application cohesion
+
+Mesmerize aims to coordinate application appearance across native applications, GTK and Qt.
+
+Changing the desktop theme should automatically update relevant appearance settings, including colors, contrast and compatible application styles.
+
+Advanced overrides should remain available without forcing ordinary users to understand the underlying toolkit architecture.
+
+## Gaming
+
+Gaming is a central part of the development and testing process.
+
+Mesmerize targets a modern Linux gaming experience with native HDR, adaptive synchronization, high-refresh-rate presentation and compatibility with Steam, Proton and Vulkan applications.
+
+The goal is to minimize unnecessary per-game configuration and additional desktop compatibility layers wherever practical.
+
+## Development methodology
+
+Mesmerize is developed through iterative experimentation, real-world use and regression testing.
+
+The project emphasizes:
+
+- Root-cause investigation.
+- Reproducible test cases.
+- Independent verification where appropriate.
+- Persistent development evidence.
+- Explicit reporting of unresolved issues.
+- Preservation of known-good configurations.
+- Architectural simplification over accumulating patches.
+
+AI-assisted development is an intentional part of the engineering workflow. Architectural direction, acceptance criteria and real-world evaluation remain under human control.
+
+## Current status
+
+**Active experimental development.**
+
+Mesmerize is being used and tested as the maintainer's daily desktop environment. However, the public repository currently represents only part of the ongoing development work.
+
+Some components, patches, integration work and experimental features remain unpublished or under qualification.
+
+This is not yet a production-ready general-purpose release.
+
+There is no artificial release deadline. Features will be integrated and published as they become sufficiently coherent, stable and reproducible.
+
+## Related projects
+
+Mesmerize is part of a broader collection of independent research and software development projects maintained by The Ass Foundation.
+
+- **Kernel Foundry / Anvil** — Experimental compiler-guided C-to-Rust kernel conversion and deterministic verification.
+- **AssCode** — AI-assisted development infrastructure with persistent project context and evidence-driven workflows.
+- **ASSMAN** — Experimental Unreal Engine game development and Linux graphics research.
+- **Mesmer Glass** — Procedural materials and desktop appearance research.
+
+These projects remain independently developed and qualified.
+
+## Building and installation
+
+The repository is currently a development snapshot.
+
+Existing source preparation instructions, upstream build documentation, component pins and patch information should be consulted before attempting a build.
+
+Do not replace a working desktop session or display manager without preserving a known-good recovery route.
+
+Complete installation documentation will accompany qualified public builds.
+
+Starting points: [source preparation](scripts/prepare-rustoleum.sh), [upstream build notes](README.upstream.md), [component pins](docs/epoch-1.12.0-pins.txt) and [packaging](packaging/).
+
+## Upstream acknowledgments
+
+Mesmerize builds upon the work of System76 and the COSMIC desktop project, alongside the wider Rust, Wayland, Mesa and Linux open-source communities.
+
+Original component licenses, copyright notices and attribution are retained. Individual components remain subject to their respective licenses.
+
+Mesmerize is an independent project and is not affiliated with or endorsed by System76.
+
+## The Ass Foundation
+
+Independent software development, experimental engineering and an unreasonable intolerance for things that almost work.
+
+Serious engineering. Unserious branding.
+
+**Smooth. Pure. Assle.**
