@@ -91,6 +91,7 @@ pub mod animations;
 pub mod color;
 pub mod cursor;
 pub mod element;
+pub mod glass;
 pub mod shadow;
 pub mod wayland;
 use self::element::{AsGlowRenderer, CosmicElement};

@@ -27,7 +27,10 @@ use smithay::{
 use tracing::trace;
 
 use crate::{
-    backend::render::{color, element::AsGlowRenderer, wayland::clipped_surface::ClippingShader},
+    backend::render::{
+        color, element::AsGlowRenderer, glass,
+        wayland::clipped_surface::CLIPPING_SHADER,
+    },
     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
 };
 
@@ -83,6 +86,8 @@ static BLUR_PARAMS: LazyLock<Vec<BlurParameters>> = LazyLock::new(|| {
 pub struct BlurShaders {
     down: GlesTexProgram,
     up: GlesTexProgram,
+    /// The draw shader of the blurred copy: clipping, colour stage and the Mesmerize glass lens.
+    lens: GlesTexProgram,
 }
 
 impl BlurShaders {
@@ -102,7 +107,22 @@ impl BlurShaders {
             ],
         )?;
 
-        Ok(BlurShaders { up, down })
+        let lens = renderer.compile_custom_texture_shader(
+            glass::lens_shader(CLIPPING_SHADER),
+            &[
+                UniformName::new("geo_size", UniformType::_2f),
+                UniformName::new("corner_radius", UniformType::_4f),
+                UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                UniformName::new("noise", UniformType::_1f),
+                UniformName::new("lens", UniformType::_4f),
+                UniformName::new("lens2", UniformType::_4f),
+            ]
+            .into_iter()
+            .chain(color::uniform_names())
+            .collect::<Vec<_>>(),
+        )?;
+
+        Ok(BlurShaders { up, down, lens })
     }
 
     pub fn get<R: AsGlowRenderer>(renderer: &R) -> Self {
@@ -125,6 +145,8 @@ pub struct BlurState {
     pub offset: f64,
     pub passes: usize,
     pub region: Vec<Rectangle<i32, Logical>>,
+    /// The lens uniforms last drawn with: a change is damage.
+    pub lens: ([f32; 4], [f32; 4]),
     pub commit: CommitCounter,
 }
 
@@ -140,6 +162,7 @@ impl Default for BlurState {
             offset: 0.,
             passes: 0,
             region: Vec::new(),
+            lens: ([0.; 4], [0.; 4]),
             commit: CommitCounter::default(),
         }
     }
@@ -242,7 +265,10 @@ impl BlurElement {
         };
         let input_to_geo = Mat3::from(geo_scale * geo_translation);
 
+        let lens = glass::current().uniforms((radius / output_scale) as f32);
         let uniforms = vec![
+            Uniform::new("lens", lens.0),
+            Uniform::new("lens2", lens.1),
             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
             Uniform::new(
                 "corner_radius",
@@ -281,12 +307,14 @@ impl BlurElement {
             && state.offset == params.offset
             && state.passes == params.passes
             && &state.region == region
+            && state.lens == lens
             && state.src == src);
 
         state.renderer_id = Some(renderer_id);
         state.offset = params.offset;
         state.passes = params.passes;
         state.region = region.clone();
+        state.lens = lens;
         state.src = src;
         if dirty {
             state.commit.increment();
@@ -299,7 +327,7 @@ impl BlurElement {
             geometry,
             extended_offset,
             scaling_shaders: BlurShaders::get(renderer),
-            render_shader: ClippingShader::get(renderer),
+            render_shader: BlurShaders::get(renderer).lens,
             offset: state.offset,
             passes: state.passes,
             region: region
