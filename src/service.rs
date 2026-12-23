@@ -64,6 +64,33 @@ impl RecoveryService {
 		true
 	}
 
+	/// A short summary for Settings: the switch, how many parts are managed,
+	/// how many of them are working (ready, or done for this session), how
+	/// many are waiting in backoff or quarantine, and the failures recorded
+	/// since the session started.
+	async fn status(&self) -> (bool, u32, u32, u32, u32) {
+		let ledger: serde_json::Value =
+			serde_json::from_str(&self.recovery.ledger_json().await).unwrap_or_default();
+		let services = ledger["services"].as_array().cloned().unwrap_or_default();
+		let count = |phases: &[&str]| {
+			services
+				.iter()
+				.filter(|s| phases.contains(&s["phase"].as_str().unwrap_or_default()))
+				.count() as u32
+		};
+		let failures = services
+			.iter()
+			.map(|s| s["failures_this_session"].as_u64().unwrap_or(0) as u32)
+			.sum();
+		(
+			ledger["protection"].as_bool().unwrap_or(true),
+			services.len() as u32,
+			count(&["ready", "finished"]),
+			count(&["backoff", "quarantined"]),
+			failures,
+		)
+	}
+
 	/// Start a service that was stopped.
 	async fn start(&self, service: &str) -> bool {
 		self.recovery.knows(service) && {

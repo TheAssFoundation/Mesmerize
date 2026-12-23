@@ -710,6 +710,32 @@ fn protection_switch_is_honoured_and_kept_across_sessions() {
 			String::from_utf8_lossy(&out.stderr)
 		);
 	};
+	let status = || {
+		let out = Command::new("busctl")
+			.arg(format!("--address={}", s.bus_address))
+			.args([
+				"call",
+				"net.mesmerize.Recovery1",
+				"/net/mesmerize/Recovery1",
+				"net.mesmerize.Recovery1",
+				"Status",
+			])
+			.output()
+			.expect("busctl");
+		String::from_utf8_lossy(&out.stdout).trim().to_string()
+	};
+	let managed = s.ledger()["services"].as_array().map_or(0, Vec::len);
+	// Whatever is not started in this session (phase idle) is managed but
+	// not counted as working.
+	let working = s.ledger()["services"].as_array().map_or(0, |all| {
+		all.iter()
+			.filter(|s| s["phase"] == "ready" || s["phase"] == "finished")
+			.count()
+	});
+	assert!(working >= 10 && working <= managed);
+	s.wait("status: all working, switch on", 5_000, |_| {
+		status() == format!("buuuu true {managed} {working} 0 0")
+	});
 	bus("false");
 	s.wait("switch off in the ledger", 3_000, |s| {
 		s.ledger()["protection"] == false
@@ -730,6 +756,11 @@ fn protection_switch_is_honoured_and_kept_across_sessions() {
 	assert!(
 		s.session_log().contains("cosmic-osd stopped working"),
 		"the user is told once"
+	);
+	assert_eq!(
+		status(),
+		format!("buuuu false {managed} {} 1 1", working - 1),
+		"status shows the switch, the waiting part and the failure"
 	);
 	bus("true");
 	s.wait("back after switching on", 5_000, |s| {
