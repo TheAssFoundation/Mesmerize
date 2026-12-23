@@ -3,7 +3,7 @@
 # and rebooting. Read-only. The first part is the owner's method:
 #   journalctl -b -p 3     errors (priority 3 and worse) since this boot; no sudo
 #                          needed for a user in the wheel/adm group
-# then the recovery ledger, failed units, units systemd dropped to break an
+# then the error record across boots (scripts/boot-errors.py), the recovery ledger, failed units, units systemd dropped to break an
 # ordering cycle, and core dumps since boot.
 # Usage: scripts/boot-check.sh [-b N]   (N as in journalctl: 0 this boot, -1 the one before)
 set -u
@@ -11,6 +11,8 @@ boot=0; [ "${1:-}" = -b ] && boot=$2
 echo "== errors this boot (journalctl -b $boot -p 3)"
 journalctl -b "$boot" -p 3 --no-pager
 [ "$boot" = 0 ] || exit 0
+echo; echo "== error record (which lines are new, which keep coming back)"
+python3 -B "$(dirname "$0")/boot-errors.py"
 echo; echo "== session"
 pacman -Q mesmerize-cosmic-session 2>/dev/null || pacman -Q cosmic-session
 ps -C cosmic-comp -o pid=,etimes=,args= | cut -c1-120

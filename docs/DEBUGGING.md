@@ -15,7 +15,13 @@ journalctl -b -p 3
 No `sudo` is needed for the desktop's admin user. A build is not called healthy before this has been read
 and every new line explained; compare against `-b -1` to tell new lines from old ones.
 
-`scripts/boot-check.sh` runs that command and adds what it cannot show: the state of every supervised
+`scripts/boot-errors.py` keeps a record of those lines across boots
+(`~/.local/state/mesmerize/boot-check/errors.json`): each kind of line with when it was first and last seen
+and in how many boots, so a run says which lines are NEW and which keep coming back, and groups them by the
+unit or scope they came from. A line that returns under several programs usually points at what runs or
+feeds them, not at the program named in the line. `--all` records every boot the journal still has.
+
+`scripts/boot-check.sh` runs both and adds what they cannot show: the state of every supervised
 session service from the recovery ledger (`~/.local/state/mesmerize/recovery/ledger.json`), failed units,
 units systemd dropped to break an ordering cycle, and core dumps since boot.
 
