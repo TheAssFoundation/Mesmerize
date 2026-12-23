@@ -673,10 +673,10 @@ index 3ac80f6..0000000
 -}
 diff --git a/src/recovery/engine.rs b/src/recovery/engine.rs
 new file mode 100644
-index 0000000..987a7e8
+index 0000000..e056f06
 --- /dev/null
 +++ b/src/recovery/engine.rs
-@@ -0,0 +1,946 @@
+@@ -0,0 +1,965 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The recovery decisions, as a state machine with no I/O and no clock of its
 +//! own: every call is given the current time, and answers with the actions the
@@ -882,6 +882,9 @@ index 0000000..987a7e8
 +	Stopping,
 +	/// Not running, on request.
 +	Stopped,
++	/// The service left with status 0 and declares that as "done for this
++	/// session". Not a failure; started again with the next session.
++	Finished,
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -963,6 +966,10 @@ index 0000000..987a7e8
 +	pub config_exit_codes: Vec<i32>,
 +	/// Started with the session, or only on request.
 +	pub autostart: bool,
++	/// The service declares that leaving with status 0 means it has done
++	/// its work for this session. Without this declaration a clean exit
++	/// nobody asked for is a failure like any other.
++	pub clean_exit_finishes: bool,
 +}
 +
 +#[derive(Clone, Debug)]
@@ -1153,6 +1160,7 @@ index 0000000..987a7e8
 +					s.phase,
 +					Phase::Idle
 +						| Phase::Stopped
++						| Phase::Finished
 +						| Phase::WaitingDependency
 +						| Phase::Quarantined
 +						| Phase::Backoff
@@ -1212,8 +1220,12 @@ index 0000000..987a7e8
 +		};
 +		s.desired = Desired::Running;
 +		match s.phase {
-+			Phase::Idle | Phase::Stopped | Phase::Quarantined | Phase::Backoff => {
-+				if s.phase == Phase::Stopped || s.phase == Phase::Idle {
++			Phase::Idle
++			| Phase::Stopped
++			| Phase::Finished
++			| Phase::Quarantined
++			| Phase::Backoff => {
++				if matches!(s.phase, Phase::Stopped | Phase::Idle | Phase::Finished) {
 +					s.failures = 0;
 +					s.quarantine_retries = 0;
 +				}
@@ -1458,6 +1470,13 @@ index 0000000..987a7e8
 +		}
 +		if was_stopping && after_stop == AfterStop::Respawn {
 +			self.launch(id, now, &mut out);
++			return out;
++		}
++		// A declared "done": the service says a clean exit ends its work.
++		if exit.code == Some(0) && !exit.spawn_failed && s.spec.clean_exit_finishes {
++			s.waiting_on.clear();
++			s.health = Health::Unverified;
++			s.set(Phase::Finished, now, None);
 +			return out;
 +		}
 +
@@ -3051,10 +3070,10 @@ index 0000000..a541d8a
 +}
 diff --git a/src/recovery/services.rs b/src/recovery/services.rs
 new file mode 100644
-index 0000000..3b482cd
+index 0000000..42cf1fa
 --- /dev/null
 +++ b/src/recovery/services.rs
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,116 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The services cosmic-session supervises, with the readiness and health
 +//! criteria each one declares.
@@ -3103,6 +3122,7 @@ index 0000000..3b482cd
 +			restart_on_hang: false,
 +			config_exit_codes: vec![78],
 +			autostart: true,
++			clean_exit_finishes: false,
 +		},
 +		executable: id.to_string(),
 +		args: Vec::new(),
@@ -3122,6 +3142,17 @@ index 0000000..3b482cd
 +		id: peer.to_string(),
 +		fd_env: fd_env.to_string(),
 +	});
++	def
++}
++
++/// The in-session lock screen. With logind it stays resident and waits for
++/// lock signals. Without logind it locks at once and leaves with status 0
++/// after the unlock (cosmic-greeter src/locker.rs, "exit immediately after
++/// unlocking"): there a clean exit is the end of its work, and starting it
++/// again would lock the screen again.
++fn locker() -> ServiceDef {
++	let mut def = unnamed("cosmic-greeter");
++	def.spec.clean_exit_finishes = true;
 +	def
 +}
 +
@@ -3153,7 +3184,7 @@ index 0000000..3b482cd
 +		named("cosmic-osd", "com.system76.CosmicOsd"),
 +		named("cosmic-osk", "com.system76.CosmicOSK"),
 +		unnamed("cosmic-bg"),
-+		unnamed("cosmic-greeter"),
++		locker(),
 +		unnamed("cosmic-files-applet"),
 +		unnamed("cosmic-idle"),
 +		screen_reader,
@@ -3161,10 +3192,10 @@ index 0000000..3b482cd
 +}
 diff --git a/src/recovery/tests.rs b/src/recovery/tests.rs
 new file mode 100644
-index 0000000..655f8bc
+index 0000000..95a07ad
 --- /dev/null
 +++ b/src/recovery/tests.rs
-@@ -0,0 +1,867 @@
+@@ -0,0 +1,903 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Deterministic fault injection against the recovery engine. Time is a
 +//! number the test moves; the "processes" are a set the test kills from.
@@ -3181,6 +3212,7 @@ index 0000000..655f8bc
 +		restart_on_hang: false,
 +		config_exit_codes: vec![78],
 +		autostart: true,
++		clean_exit_finishes: false,
 +	}
 +}
 +
@@ -3930,6 +3962,41 @@ index 0000000..655f8bc
 +	assert!(sim.recoveries[0].1 >= 600_000);
 +}
 +
++#[test]
++fn declared_clean_exit_is_done_not_failed() {
++	let mut locker = unprobed("locker");
++	locker.clean_exit_finishes = true;
++	let mut sim = Sim::new(vec![locker, spec("a")]);
++	sim.start();
++	sim.advance(5_000);
++	sim.die("locker", code(0));
++	assert_eq!(sim.phase("locker"), Phase::Finished);
++	assert!(sim.failures.is_empty());
++	sim.advance(86_400_000);
++	assert_eq!(
++		sim.spawn_count("locker"),
++		1,
++		"started again after it finished"
++	);
++	assert_eq!(
++		sim.engine.service("locker").unwrap().desired,
++		Desired::Running
++	);
++	// The next session starts it again.
++	let actions = sim.engine.end_session(sim.now);
++	sim.apply(actions);
++	sim.die("a", signal(SIGTERM));
++	sim.start();
++	assert_eq!(sim.spawn_count("locker"), 2);
++	// Anything but status 0 is still a failure, also for this service.
++	sim.die("locker", code(1));
++	assert_eq!(sim.last_class(), FailureClass::Unknown);
++	sim.advance(250);
++	assert_eq!(sim.spawn_count("locker"), 3);
++	sim.die("locker", signal(11));
++	assert_eq!(sim.last_class(), FailureClass::Crash);
++}
++
 +/// Random fault storms: whatever happens, the invariants hold.
 +#[test]
 +fn invariants_hold_under_random_faults() {
@@ -4084,10 +4151,10 @@ index 43fc741..4d4901a 100644
 +}
 diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
 new file mode 100644
-index 0000000..00148fe
+index 0000000..dc01274
 --- /dev/null
 +++ b/tests/recovery_session.rs
-@@ -0,0 +1,865 @@
+@@ -0,0 +1,895 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Fault injection against the real cosmic-session binary, in isolation: a
 +//! private session bus without service activation, a stand-in compositor and
@@ -4897,6 +4964,36 @@ index 0000000..00148fe
 +		s.history()
 +	);
 +	assert_eq!(s.ledger()["external"][0]["available"], true);
++}
++
++#[test]
++fn lock_screen_that_leaves_cleanly_is_not_started_again() {
++	// What cosmic-greeter does without logind: lock at once, exit 0 after
++	// the unlock. Restarting it would lock the screen again.
++	let mut s = Session::start_with("locker", |dir| {
++		std::fs::write(dir.join("behave/cosmic-greeter"), "exit 0 after 1500").unwrap();
++	});
++	s.wait("locker finished", 8_000, |s| {
++		s.service("cosmic-greeter")["phase"] == "finished"
++	});
++	std::thread::sleep(Duration::from_millis(2_000));
++	assert_eq!(
++		s.starts("cosmic-greeter").len(),
++		1,
++		"the lock screen came back"
++	);
++	assert_eq!(s.service("cosmic-greeter")["desired"], "running");
++	assert_eq!(s.service("cosmic-greeter")["pid"], Value::Null);
++	assert!(
++		s.history().is_empty(),
++		"a declared clean exit is not a failure"
++	);
++	// It is started again with the next session, like everything else.
++	assert!(s.end().success());
++	s.launch();
++	s.wait("locker started in the new session", 8_000, |s| {
++		s.starts("cosmic-greeter").len() == 2
++	});
 +}
 +
 +#[test]

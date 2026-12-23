@@ -115,6 +115,9 @@ launch-pad cannot restart a clean exit and does not report signals.
   request (bus interface, accessibility setting), the end or restart of the session, and the supervisor's
   own peer restart. Any other exit, status 0 and SIGTERM included, is a failure and is recovered.
   Stop and session end override backoff, quarantine and a spawn that is already in flight.
+  One exception must be declared per service: a service may state that leaving with status 0 ends its work
+  (phase `finished`: no failure, no restart, started again with the next session). Declared only for
+  `cosmic-greeter`, whose lock screen exits 0 after the unlock when there is no logind.
 - **Budget and backoff.** 5 failures per episode; delays 0.1 s doubling to a 30 s cap, no random part.
   The budget is reset after 60 s of passing health probes, or after 5 min of being ready for services that
   have no probe.
@@ -161,8 +164,8 @@ launch-pad cannot restart a clean exit and does not report signals.
 
 ### Test status
 
-Isolated, on stand-ins (`cargo test --no-default-features --features fault-injection`; 27 engine tests,
-14 scenarios on the real binary with a private bus, a stand-in compositor and stand-in components):
+Isolated, on stand-ins (`cargo test --no-default-features --features fault-injection`; 28 engine tests,
+15 scenarios on the real binary with a private bus, a stand-in compositor and stand-in components):
 single crash, clean unexpected exit, outside SIGTERM, hang, crash loop into quarantine, automatic and
 explicit retry, package update ending quarantine, missing executable, panel/notifications restart with new
 sockets, concurrent failures, user stop against recovery (including the same-moment race), session end
@@ -178,10 +181,18 @@ the second after 6 starts. A single killed component is back after 204 ms instea
 held 100 ms to be judged, then the first backoff), and components are back 117 ms after a compositor
 crash instead of 2011 ms.
 
+Nested, with the real components (`dist-local/recovery/nested-real.py`: a build without systemd and
+logind support, the stock compositor as a window, private buses, no logind; one run after the fix): all 12
+components ready in 3.7 s; killed components back in 0.3 s (3.2 s for those whose only criterion is "has
+stayed up 3 s"); panel and notifications restarted together; a stopped launcher reported and cleared;
+Stop/Start honoured; compositor crash recovered in 4.0 s with no failure booked; session end in 0.16 s with
+nothing left. The first nested run is what exposed the lock-screen fault described above.
+Open from that run: cosmic-osd does not answer `Peer.Ping` there (it does on the live session), so it is
+shown as degraded.
+
 Not tested, or not built:
 
-- The real components under this supervisor (nested or live), and the HDR session. The readiness names
-  were observed on a running session but never exercised through the new code with the real programs.
+- A real login with the packaged (systemd, logind) build, and the HDR session.
 - Dependency recovery between real components (none is declared; tested on stand-ins and for the
   compositor only).
 - The Settings page for the ledger. The bus interface it will use exists.
