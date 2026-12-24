@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz16-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz17-1
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -8,7 +8,7 @@ are kept here as patch series, one folder per cosmic-hdr branch, so that upstrea
 | Folder | Applies on cosmic-hdr branch (commit) | What |
 |---|---|---|
 | `smithay/` | `smithay/hdr` (4180cb02) | an out-of-bounds SHM buffer is refused instead of asserting (the assert took the whole compositor down); a VRR toggle is tested with the kernel instead of assuming HDMI needs a modeset |
-| `cosmic-comp/` | `comp/hdr` (c2cba4ad) | cursor theme fix; KMS VRR state notification ordering; VRR pacing of the desktop and of static fullscreen windows; Automatic VRR refused only with a reason; Mesmerize glass: lens on blurred surfaces (values from the store `net.mesmerize.Glass`), glass behind desktop widgets (eww), the pointer is drawn into the frame by default, because the HDR cursor plane cut it off at the bottom (`cursor_plane = true` in the store puts it back on the plane), widgets tinted like COSMIC's own glass containers (so Glass opacity applies to them), a shadow under every glass surface (panels, docks, popups, widgets; store key `shadow`) that goes away with a hidden panel, the same setting for window shadows, tiled windows included, Reveal (`reveal`) fades blur, lens, tint and shadow together, a glass body for the Mineral Kite pointer (default arrow of the `MineralKiteMesh` theme only; `cursor_glass = false` turns it off) |
+| `cosmic-comp/` | `comp/hdr` (c2cba4ad) | cursor theme fix; KMS VRR state notification ordering; VRR pacing of the desktop and of static fullscreen windows; Automatic VRR refused only with a reason; Mesmerize glass: lens on blurred surfaces (values from the store `net.mesmerize.Glass`), glass behind desktop widgets (eww), the pointer is drawn into the frame by default, because the HDR cursor plane cut it off at the bottom (`cursor_plane = true` in the store puts it back on the plane), widgets tinted like COSMIC's own glass containers (so Glass opacity applies to them), a shadow under every glass surface (panels, docks, popups, widgets; store key `shadow`) that goes away with a hidden panel, the same setting for window shadows, tiled windows included, Reveal (`reveal`) fades blur, lens, tint and shadow together, a glass body for the Mineral Kite pointer (default arrow of the `MineralKiteMesh` theme only; `cursor_glass = false` turns it off), and the 44 still materials of Mineral Glass (store key `material`; `src/backend/render/shaders/materials`, imported unchanged but for what GLSL ES 1.00 lacks) |
 | `cosmic-settings/` | `settings/hdr` (7946b8b1) | one fractional scale control (50–300 %); Appearance: GTK, KDE and Qt apps beside COSMIC, compact section; Process protection page; scale as a dropdown (50–200 % in 10 % steps) |
 | `top/` | `main` (8a5313f8) | Arch packaging (`packaging/arch-mesmerize`), nested UI test tools, live VRR check |
 
@@ -30,6 +30,7 @@ mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` he
 - cosmic-hdr: © FisiFla and contributors, GPL-3.0-only; its smithay part MIT. <https://github.com/FisiFla/cosmic-hdr>
 - cosmic-comp, cosmic-settings: © System76, GPL-3.0-only. <https://github.com/pop-os>
 - smithay: © the Smithay contributors, MIT. <https://github.com/Smithay/smithay>
+- The material shaders come from Mineral Glass (GPL-3.0; with work adapted from MineralGL and OpalGL by LucipurrsDad).
 - The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in
   [FisiFla/cosmic-hdr#1](https://github.com/FisiFla/cosmic-hdr/issues/1).
 

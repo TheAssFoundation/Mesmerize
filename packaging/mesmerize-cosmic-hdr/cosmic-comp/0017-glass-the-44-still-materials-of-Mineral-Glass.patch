@@ -1,0 +1,3250 @@
+From 224878565d8b60d16a5fe03dfdafa3338d721649 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:14:00 -0500
+Subject: [PATCH] glass: the 44 still materials of Mineral Glass
+
+The store key material picks one; its shader replaces the lens on every blurred
+surface. One program per material, compiled when first drawn (about 0.1 s) and
+kept. The GLSL is Mineral Glass' own (GPL-3.0), imported by
+shaders/materials/import.py, which only rewrites what GLSL ES 1.00 lacks; the
+AGPL files (gem cut, slime, riptide, retro) are not taken. Colours are computed
+in sRGB and converted to the frame's primaries. Text stays the theme's, so pale
+stones are darkened under a dark theme with their grain kept.
+A panel or dock set dark or light apart from the desktop is followed too.
+
+cosmic-comp-color/tests/material_shaders.rs compiles and draws all of them.
+
+Written with AI assistance.
+---
+ cosmic-comp-color/tests/common/mod.rs         |  56 ++
+ cosmic-comp-color/tests/material_shaders.rs   | 228 +++++
+ src/backend/render/glass.rs                   | 123 ++-
+ src/backend/render/materials.rs               | 204 ++++
+ src/backend/render/mod.rs                     |   9 +-
+ .../render/shaders/materials/geological.glsl  | 805 ++++++++++++++++
+ .../render/shaders/materials/host.glsl        |  67 ++
+ .../render/shaders/materials/import.py        |  98 ++
+ .../render/shaders/materials/mineral.glsl     | 886 ++++++++++++++++++
+ .../render/shaders/materials/opal.glsl        | 273 ++++++
+ .../render/shaders/materials/shade.glsl       |  46 +
+ src/backend/render/wayland/blur_effect.rs     | 126 ++-
+ 12 files changed, 2887 insertions(+), 34 deletions(-)
+ create mode 100644 cosmic-comp-color/tests/material_shaders.rs
+ create mode 100644 src/backend/render/materials.rs
+ create mode 100644 src/backend/render/shaders/materials/geological.glsl
+ create mode 100644 src/backend/render/shaders/materials/host.glsl
+ create mode 100755 src/backend/render/shaders/materials/import.py
+ create mode 100644 src/backend/render/shaders/materials/mineral.glsl
+ create mode 100644 src/backend/render/shaders/materials/opal.glsl
+ create mode 100644 src/backend/render/shaders/materials/shade.glsl
+
+diff --git a/cosmic-comp-color/tests/common/mod.rs b/cosmic-comp-color/tests/common/mod.rs
+index 8e5500e27..17da5ff45 100644
+--- a/cosmic-comp-color/tests/common/mod.rs
++++ b/cosmic-comp-color/tests/common/mod.rs
+@@ -7,6 +7,7 @@
+ use std::fs::{self, OpenOptions};
+ use std::path::PathBuf;
+ use std::sync::{Mutex, MutexGuard};
++use std::time::{Duration, Instant};
+ 
+ use half::f16;
+ use smithay::backend::allocator::Fourcc;
+@@ -249,4 +250,59 @@ impl Gpu {
+             .map(|c| [0, 1, 2, 3].map(|i| f16::from_bits(c[i]).to_f32()))
+             .collect()
+     }
++
++    /// Compiles `frag_src` and draws `input` (`size` texels, row-major, texel (0, 0) top left) 1:1 through it,
++    /// `draws` times. Returns the picture, the time to compile and the GPU's time per draw (wall clock around
++    /// glFinish, the first draw left out).
++    pub fn draw_picture(
++        &mut self,
++        frag_src: &str,
++        names: &[UniformName<'static>],
++        uniforms: &[Uniform<'static>],
++        input: &[[f32; 4]],
++        size: (i32, i32),
++        draws: u32,
++    ) -> Result<(Vec<[f32; 4]>, Duration, Duration), String> {
++        assert_eq!(input.len(), (size.0 * size.1) as usize);
++        let bytes: Vec<u8> = input.iter().flatten().flat_map(|c| f16::from_f32(*c).to_le_bytes()).collect();
++        let buf_size: Size<i32, Buffer> = Size::from(size);
++        let tex_in = self
++            .renderer
++            .import_memory(&bytes, Fourcc::Abgr16161616f, buf_size, false)
++            .map_err(|e| e.to_string())?;
++        let started = Instant::now();
++        let program = self.renderer.compile_custom_texture_shader(frag_src, names).map_err(|e| e.to_string())?;
++        let compiled = started.elapsed();
++        let mut tex_out: GlesTexture =
++            self.renderer.create_buffer(Fourcc::Abgr16161616f, buf_size).map_err(|e| e.to_string())?;
++        let mut target = self.renderer.bind(&mut tex_out).map_err(|e| e.to_string())?;
++        let out_size: Size<i32, Physical> = Size::from(size);
++        let dst = Rectangle::<i32, Physical>::from_size(out_size);
++        let src = Rectangle::<f64, Buffer>::from_size(Size::from((size.0 as f64, size.1 as f64)));
++        let mut raw = vec![0u16; input.len() * 4];
++        let mut frame =
++            self.renderer.render(&mut target, out_size, Transform::Normal).map_err(|e| e.to_string())?;
++        let mut from = Instant::now();
++        for n in 0..=draws {
++            if n < 2 {
++                frame.with_context(|gl| unsafe { gl.Finish() }).unwrap();
++                from = Instant::now();
++            }
++            frame.clear(Color32F::TRANSPARENT, &[dst]).map_err(|e| e.to_string())?;
++            frame
++                .render_texture_from_to(&tex_in, src, dst, &[dst], &[], Transform::Normal, 1.0, Some(&program), uniforms)
++                .map_err(|e| e.to_string())?;
++        }
++        let per_draw = frame
++            .with_context(|gl| unsafe {
++                gl.Finish();
++                let per_draw = from.elapsed() / draws.max(1);
++                gl.ReadPixels(0, 0, size.0, size.1, ffi::RGBA, ffi::HALF_FLOAT, raw.as_mut_ptr() as *mut _);
++                per_draw
++            })
++            .map_err(|e| e.to_string())?;
++        let _ = frame.finish().map_err(|e| e.to_string())?;
++        let picture = raw.chunks_exact(4).map(|c| [0, 1, 2, 3].map(|i| f16::from_bits(c[i]).to_f32())).collect();
++        Ok((picture, compiled, per_draw))
++    }
+ }
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+new file mode 100644
+index 000000000..44a6b58bc
+--- /dev/null
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -0,0 +1,228 @@
++//! The Mineral Glass materials of the compositor's glass, compiled and drawn on the GPU.
++//!
++//! Run with `--include-ignored` on a render node or with `HDR_TESTS_SURFACELESS=1` for the software renderer.
++//! `MATERIAL_PICTURES=DIR` writes each picture as DIR/<material>-<dark|light>.ppm.
++
++mod common;
++#[path = "../../src/backend/render/materials.rs"]
++mod materials;
++
++use common::{Gpu, Uniform, UniformName, UniformType, UniformValue};
++use cosmic_comp_color::primaries::{BT709, BT2020, Chromaticities, rgb_to_rgb};
++use cosmic_comp_color::shader::DecodeUniforms;
++use materials::Material;
++
++const SHADER: &str = include_str!("../../src/backend/render/shaders/clipped_surface.frag");
++const LENS: &str = "uniform vec4 lens;\nuniform vec4 lens2;\nuniform vec4 lens3;\nuniform vec4 lens4;\n";
++
++struct Pane {
++    size: (i32, i32),
++    margin: i32,
++    dark: bool,
++    refraction: f32,
++    frame: &'static Chromaticities,
++    material: Option<Material>,
++}
++
++fn matrix(m: [f32; 9]) -> UniformValue {
++    UniformValue::Matrix3x3 { matrices: vec![m], transpose: false }
++}
++
++impl Pane {
++    fn new(material: Option<Material>) -> Self {
++        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, frame: &BT709, material }
++    }
++
++    /// The pane over `backdrop`, which reaches `margin` px further on every side.
++    fn draw(&self, gpu: &mut Gpu, backdrop: &[[f32; 4]], draws: u32) -> (Vec<[f32; 4]>, f64, f64) {
++        let full = ((self.size.0 + 2 * self.margin) as f32, (self.size.1 + 2 * self.margin) as f32);
++        let geo = (self.size.0 as f32, self.size.1 as f32);
++        let (sx, sy) = (full.0 / geo.0, full.1 / geo.1);
++        let m = self.margin as f32;
++        let to_geo = [sx, 0.0, 0.0, 0.0, sy, 0.0, -m / geo.0, -m / geo.1, 1.0];
++        let off = DecodeUniforms::OFF;
++        let values = vec![
++            ("geo_size", UniformValue::_2f(geo.0, geo.1)),
++            ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
++            ("input_to_geo", matrix(to_geo)),
++            ("noise", UniformValue::_1f(0.0)),
++            ("lens", UniformValue::_4f(0.12, 0.03, 0.12, 0.2)),
++            ("lens2", UniformValue::_4f(1.0, 0.0, 0.0, m)),
++            ("lens3", UniformValue::_4f(1.0, 0.0, 0.0, 0.0)),
++            ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
++            ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, 1.0)),
++            ("mat_to_srgb", matrix(rgb_to_rgb(self.frame, &BT709).to_cols_f32())),
++            ("mat_from_srgb", matrix(rgb_to_rgb(&BT709, self.frame).to_cols_f32())),
++            ("color_tf", UniformValue::_1f(off.tf)),
++            ("color_gamma", UniformValue::_1f(off.gamma)),
++            ("color_scale", UniformValue::_1f(off.scale)),
++            ("color_matrix", matrix(off.matrix)),
++            ("color_dst_sdr", UniformValue::_1f(off.dst_sdr)),
++            ("color_src_peak", UniformValue::_1f(off.src_peak)),
++            ("color_dst_peak", UniformValue::_1f(off.dst_peak)),
++            ("color_black", UniformValue::_1f(off.black)),
++        ];
++        let names: Vec<_> = values
++            .iter()
++            .map(|(name, value)| {
++                let ty = match value {
++                    UniformValue::_1f(_) => UniformType::_1f,
++                    UniformValue::_2f(..) => UniformType::_2f,
++                    UniformValue::_4f(..) => UniformType::_4f,
++                    _ => UniformType::Matrix3x3,
++                };
++                UniformName::new(*name, ty)
++            })
++            .collect();
++        let uniforms: Vec<_> = values.into_iter().map(|(name, value)| Uniform::new(name, value)).collect();
++        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS));
++        let (picture, compiled, per_draw) = gpu
++            .draw_picture(&source, &names, &uniforms, backdrop, (full.0 as i32, full.1 as i32), draws)
++            .unwrap_or_else(|e| panic!("{}: {e}", self.name()));
++        (picture, compiled.as_secs_f64() * 1e3, per_draw.as_secs_f64() * 1e3)
++    }
++
++    fn name(&self) -> &'static str {
++        self.material.map_or("plain", |m| m.key())
++    }
++
++    /// The pixels well inside the pane.
++    fn inside<'a>(&'a self, picture: &'a [[f32; 4]]) -> impl Iterator<Item = [f32; 4]> + 'a {
++        let (w, h, m) = (self.size.0 + 2 * self.margin, self.size.1 + 2 * self.margin, self.margin);
++        let edge = m + self.size.1 / 8;
++        (edge..h - edge).flat_map(move |y| (edge..w - edge).map(move |x| picture[(y * w + x) as usize]))
++    }
++
++    /// A soft, colourful wallpaper: a sky, a sun and dark hills, as the blur leaves it.
++    fn wallpaper(&self) -> Vec<[f32; 4]> {
++        let (w, h) = (self.size.0 + 2 * self.margin, self.size.1 + 2 * self.margin);
++        let mix = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0));
++        (0..h)
++            .flat_map(|y| (0..w).map(move |x| (x as f32 / w as f32, y as f32 / h as f32)))
++            .map(|(u, v)| {
++                let mut c = mix([0.16, 0.36, 0.78], [0.98, 0.72, 0.50], v * 1.3);
++                let sun = ((u - 0.72).powi(2) * 2.6 + (v - 0.34).powi(2)).sqrt();
++                c = mix([1.0, 0.97, 0.86], c, (sun - 0.05) * 7.0);
++                let hill = 0.68 + 0.11 * (u * 9.0).sin() + 0.05 * (u * 23.0).cos();
++                c = mix(c, [0.07, 0.22, 0.17], (v - hill) * 18.0);
++                [c[0], c[1], c[2], 1.0]
++            })
++            .collect()
++    }
++
++    fn save(&self, picture: &[[f32; 4]]) {
++        let Ok(dir) = std::env::var("MATERIAL_PICTURES") else { return };
++        let (w, h) = (self.size.0 + 2 * self.margin, self.size.1 + 2 * self.margin);
++        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
++        let backdrop = self.wallpaper();
++        for (p, b) in picture.iter().zip(backdrop) {
++            out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
++        }
++        let theme = if self.dark { "dark" } else { "light" };
++        std::fs::write(format!("{dir}/{}-{theme}.ppm", self.name()), out).unwrap();
++    }
++}
++
++fn luminance(c: [f32; 4]) -> f32 {
++    0.2126 * c[0].powf(2.2) + 0.7152 * c[1].powf(2.2) + 0.0722 * c[2].powf(2.2)
++}
++
++fn mean_difference(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
++    a.iter().zip(b).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).sum::<f32>() / 3.0).sum::<f32>() / a.len() as f32
++}
++
++#[test]
++#[ignore = "requires EGL"]
++fn every_material_draws_is_itself_and_keeps_text_readable() {
++    let _guard = common::lock();
++    let count = Gpu::on_every_node(|node, gpu| {
++        let plain = Pane::new(None);
++        let wallpaper = plain.wallpaper();
++        let mut seen = vec![("plain", plain.draw(gpu, &wallpaper, 1).0)];
++        for material in Material::all() {
++            for dark in [true, false] {
++                let pane = Pane { dark, ..Pane::new(Some(material)) };
++                let (picture, compiled, _) = pane.draw(gpu, &wallpaper, 1);
++                pane.save(&picture);
++                assert!(picture.iter().flatten().all(|c| c.is_finite() && (-0.001..=1.6).contains(c)), "{}", pane.name());
++                // outside the pane nothing is drawn
++                assert_eq!(picture[0], [0.0; 4], "{}", pane.name());
++                for pixel in pane.inside(&picture) {
++                    let lum = luminance(pixel);
++                    assert!((pixel[3] - 1.0).abs() < 0.001);
++                    if dark {
++                        assert!(lum < 0.185, "{}: too bright for light text: {lum}", pane.name());
++                    } else {
++                        assert!(lum > 0.215, "{}: too dark for dark text: {lum}", pane.name());
++                    }
++                }
++                // grain, veins or the backdrop still show: the guard did not flatten the pane
++                let lums: Vec<f32> = pane.inside(&picture).map(|p| luminance(p).powf(1.0 / 2.2)).collect();
++                let mean = lums.iter().sum::<f32>() / lums.len() as f32;
++                let spread = (lums.iter().map(|l| (l - mean).powi(2)).sum::<f32>() / lums.len() as f32).sqrt();
++                assert!(spread > 0.004, "{} is one flat colour: {spread}", pane.name());
++                println!("{:<20} dark {dark:<5} spread {spread:.4}", pane.name());
++                if dark {
++                    println!("{node} {:<20} compiled in {compiled:.0} ms", pane.name());
++                    for (name, other) in &seen {
++                        let d = mean_difference(&picture, other);
++                        assert!(d > 0.004, "{} looks like {name}: {d}", pane.name());
++                    }
++                    seen.push((pane.name(), picture));
++                }
++            }
++        }
++    });
++    assert!(count > 0);
++}
++
++#[test]
++#[ignore = "requires EGL"]
++fn a_wide_gamut_frame_shows_the_same_colours() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|_, gpu| {
++        let to = |m: cosmic_comp_color::matrix::Mat3, c: [f32; 4]| {
++            let v = m.mul_vec([0, 1, 2].map(|i| (c[i] as f64).max(0.0).powf(2.2)));
++            [v[0], v[1], v[2]].map(|x| x.max(0.0).powf(1.0 / 2.2) as f32)
++        };
++        for key in ["jade", "black-opal", "granite", "acrylic"] {
++            let pane = Pane::new(Material::from_key(key));
++            let wallpaper = pane.wallpaper();
++            let srgb = pane.draw(gpu, &wallpaper, 1).0;
++            let wide_wallpaper: Vec<_> = wallpaper
++                .iter()
++                .map(|c| to(rgb_to_rgb(&BT709, &BT2020), *c))
++                .map(|c| [c[0], c[1], c[2], 1.0])
++                .collect();
++            let wide = Pane { frame: &BT2020, ..pane };
++            let picture = wide.draw(gpu, &wide_wallpaper, 1).0;
++            let back: Vec<_> = picture
++                .iter()
++                .map(|c| to(rgb_to_rgb(&BT2020, &BT709), *c))
++                .map(|c| [c[0], c[1], c[2], 1.0])
++                .collect();
++            let d = wide.inside(&srgb).zip(wide.inside(&back)).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max));
++            let d: Vec<f32> = d.collect();
++            let mean = d.iter().sum::<f32>() / d.len() as f32;
++            assert!(mean < 0.02, "{key}: BT.2020 differs from sRGB by {mean}");
++        }
++    });
++}
++
++/// `MATERIAL_TIMES=1`: the GPU time of a whole 4K screen of each material (the worst case there is).
++#[test]
++#[ignore = "requires EGL"]
++fn times_at_4k() {
++    if std::env::var("MATERIAL_TIMES").is_err() {
++        return;
++    }
++    let _guard = common::lock();
++    let mut gpu = Gpu::new();
++    let whole = |material| Pane { size: (3840, 2160), margin: 0, ..Pane::new(material) };
++    let wallpaper = whole(None).wallpaper();
++    for material in std::iter::once(None).chain(Material::all().map(Some)) {
++        let pane = whole(material);
++        let (_, _, per_draw) = pane.draw(&mut gpu, &wallpaper, 40);
++        println!("4K {:<20} {per_draw:.3} ms", pane.name());
++    }
++}
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 13aa2d837..1afd2b532 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -6,27 +6,40 @@
+ //! MIT) as ported in Mesmer Glass: the backdrop is sampled further out towards the rim of the surface.
+ 
+ use std::{
++    cell::Cell,
+     path::PathBuf,
+     sync::Mutex,
+     time::{Duration, Instant},
+ };
+ 
++use super::materials::Material;
++
+ /// As in Mesmer Glass (`src/glass.rs`).
+ const BEVEL_DEPTH: f32 = 0.03;
+ const BEVEL_WIDTH: f32 = 0.12;
++/// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
++const REFRACTION: f32 = 0.12;
+ /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
+ const ABERRATION: f32 = 0.2;
+ /// Corner radius of a widget's glass when the widget does not tell the compositor its own.
+ const WIDGET_RADIUS: u8 = 24;
+ /// Layer-shell namespaces that get glass without asking for it: eww (GTK's default namespace).
+ const WIDGETS: &[&str] = &["gtk-layer-shell", "eww", "mesmer-glass"];
++/// The layer-shell namespaces of cosmic-panel, which are also the names of its settings.
++const PANELS: [&str; 2] = ["Panel", "Dock"];
+ /// The store is looked at again this long after the last look, at most.
+ const REFRESH: Duration = Duration::from_millis(200);
+ 
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct Glass {
+-    /// The material has a lens here. Only "liquid" so far; any other name draws plain blur.
++    /// The LiquidGL lens: material "liquid". The pointer's glass body has it whatever the material.
+     pub lens: bool,
++    /// One of the still materials of Mineral Glass. Neither this nor `lens`: plain blur (animated ones).
++    pub material: Option<Material>,
++    /// The desktop's theme is dark, so text on the glass is light.
++    pub dark: bool,
++    /// The same for the panel and the dock, where their own setting differs from the desktop's.
++    pub panels_dark: [Option<bool>; 2],
+     pub refraction: f32,
+     pub magnify: f32,
+     pub tilt_x: f32,
+@@ -95,7 +108,10 @@ impl Default for Glass {
+     fn default() -> Self {
+         Glass {
+             lens: true,
+-            refraction: 0.12,
++            material: None,
++            dark: true,
++            panels_dark: [None; 2],
++            refraction: REFRACTION,
+             magnify: 1.0,
+             tilt_x: 0.0,
+             tilt_y: 0.0,
+@@ -138,9 +154,29 @@ impl Glass {
+         self.cursor_glass && !self.cursor_plane && theme == KITE_THEME
+     }
+ 
++    /// The lens of the kite pointer: a stone's grain is wider than the pointer, so it stays LiquidGL.
++    pub fn for_look(self, look: Look) -> Self {
++        if look.kite { Glass { lens: true, material: None, ..self } } else { self }
++    }
++
++    /// Whether the text on the surface being drawn is light.
++    fn dark_here(&self) -> bool {
++        ON_PANEL.get().and_then(|panel| self.panels_dark[panel]).unwrap_or(self.dark)
++    }
++
++    /// The materials' own uniform `mat` (see host.glsl). `scale` is the output's.
++    pub fn material_uniform(&self, scale: f64) -> [f32; 4] {
++        [
++            self.refraction / REFRACTION,
++            self.aberration / ABERRATION,
++            if self.dark_here() { 1.0 } else { 0.0 },
++            1.0 / scale.max(0.01) as f32,
++        ]
++    }
++
+     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
+         let neutral = self.refraction == 0.0 && self.magnify == 1.0 && self.tilt_x == 0.0 && self.tilt_y == 0.0;
+-        let margin = if self.lens && !neutral { margin.max(0.0) } else { 0.0 };
++        let margin = if self.material.is_some() || (self.lens && !neutral) { margin.max(0.0) } else { 0.0 };
+         (
+             [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
+             [self.magnify, self.tilt_x, self.tilt_y, margin],
+@@ -159,8 +195,19 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         read(key).and_then(|text| parse_number(&text, lo, hi)).unwrap_or(default)
+     };
+     let material = read("material").map(|text| text.trim().trim_matches('"').to_string());
++    let panel_dark = |name: &str| {
++        let background = read(&format!("../../com.system76.CosmicPanel.{name}/v1/background"))?;
++        match background.trim() {
++            "Dark" => Some(true),
++            "Light" => Some(false),
++            _ => None,
++        }
++    };
+     Glass {
+         lens: material.as_deref().is_none_or(|name| name == "liquid"),
++        material: material.as_deref().and_then(Material::from_key),
++        dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
++        panels_dark: PANELS.map(panel_dark),
+         refraction: number("refraction", 0.0, 0.3, d.refraction),
+         magnify: number("magnify", 0.5, 2.0, d.magnify),
+         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
+@@ -199,6 +246,27 @@ pub fn current() -> Glass {
+     glass
+ }
+ 
++thread_local! {
++    static ON_PANEL: Cell<Option<usize>> = const { Cell::new(None) };
++}
++
++/// While this lives, the glass made on this thread belongs to the layer surface with this namespace or to
++/// one of its popups: a panel can be set dark on a light desktop, and its text is then light.
++#[must_use]
++pub struct PanelGuard(Option<usize>);
++
++impl PanelGuard {
++    pub fn set(namespace: &str) -> Self {
++        PanelGuard(ON_PANEL.replace(PANELS.iter().position(|name| *name == namespace)))
++    }
++}
++
++impl Drop for PanelGuard {
++    fn drop(&mut self) {
++        ON_PANEL.set(self.0);
++    }
++}
++
+ /// Blur strength with the user's Frost slider applied (`theme` is what the COSMIC theme asks for).
+ pub fn strength(theme: usize) -> usize {
+     current().strength(theme)
+@@ -209,10 +277,10 @@ pub fn lens_shader(source: &str) -> String {
+     const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
+     const MAIN: &str = "void main() {\n";
+     assert!(source.contains(SAMPLE) && source.contains(MAIN), "clipped_surface.frag changed: adapt the lens stage");
+-    source.replacen(MAIN, &format!("{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
++    source.replacen(MAIN, &format!("{LENS_UNIFORMS}{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
+ }
+ 
+-const LENS_FUNCTIONS: &str = r"
++pub const LENS_UNIFORMS: &str = r"
+ // Mesmerize glass lens (edge refraction of liquidGL, MIT). lens: refraction, bevel depth, bevel width,
+ // aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
+ uniform vec4 lens;
+@@ -221,7 +289,9 @@ uniform vec4 lens2;
+ uniform vec4 lens3;
+ // lens4: tint over the blurred backdrop, premultiplied.
+ uniform vec4 lens4;
++";
+ 
++const LENS_FUNCTIONS: &str = r"
+ // One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
+ void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
+     vec2 e = normalize(b - a);
+@@ -342,9 +412,27 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn another_material_has_no_lens_yet() {
+-        let glass = from(&[("material", "\"pumice\"")]);
+-        assert_eq!(glass.uniforms(50.0).1[3], 0.0);
++    fn a_stone_has_its_own_shader_and_an_animated_one_is_plain_blur() {
++        let pumice = from(&[("material", "\"pumice\"")]);
++        assert_eq!((pumice.lens, pumice.material), (false, Material::from_key("pumice")));
++        assert_eq!(pumice.uniforms(50.0).1[3], 50.0);
++        let slime = from(&[("material", "\"slime\"")]);
++        assert_eq!((slime.lens, slime.material, slime.uniforms(50.0).1[3]), (false, None, 0.0));
++    }
++
++    #[test]
++    fn the_pointer_stays_liquid() {
++        let pumice = from(&[("material", "\"pumice\"")]);
++        assert_eq!(pumice.for_look(Look::KITE).material, None);
++        assert!(pumice.for_look(Look::KITE).lens);
++        assert_eq!(pumice.for_look(Look::default()), pumice);
++    }
++
++    #[test]
++    fn materials_are_calibrated_at_the_defaults_and_know_the_theme() {
++        assert_eq!(from(&[]).material_uniform(2.0), [1.0, 1.0, 1.0, 0.5]);
++        let light = from(&[("../../com.system76.CosmicTheme.Mode/v1/is_dark", "false\n"), ("refraction", "0")]);
++        assert_eq!(light.material_uniform(1.0), [0.0, 1.0, 0.0, 1.0]);
+     }
+ 
+     #[test]
+@@ -417,4 +505,23 @@ mod tests {
+         assert!(shader.contains("lens_limit(base + bend)"));
+         assert!(!shader.contains("    vec4 color = texture2D(tex, v_coords);\n"));
+     }
++
++    #[test]
++    fn a_dark_panel_on_a_light_desktop_has_light_text() {
++        let glass = from(&[
++            ("../../com.system76.CosmicTheme.Mode/v1/is_dark", "false"),
++            ("../../com.system76.CosmicPanel.Panel/v1/background", "Dark"),
++            ("../../com.system76.CosmicPanel.Dock/v1/background", "ThemeDefault"),
++        ]);
++        let light_text = || glass.material_uniform(1.0)[2];
++        assert_eq!(light_text(), 0.0);
++        {
++            let _panel = PanelGuard::set("Panel");
++            assert_eq!(light_text(), 1.0);
++            let _widget = PanelGuard::set("eww");
++            assert_eq!(light_text(), 0.0);
++        }
++        let _dock = PanelGuard::set("Dock");
++        assert_eq!(light_text(), 0.0);
++    }
+ }
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+new file mode 100644
+index 000000000..4f0046245
+--- /dev/null
++++ b/src/backend/render/materials.rs
+@@ -0,0 +1,204 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! The still materials of Mineral Glass as draw shaders of the blurred ("glass") copy.
++//!
++//! One program per material, compiled when it is first drawn: the material is a constant in it, so the GPU
++//! compiler keeps only that stone's code. The values are Mineral Glass' defaults (`effect/materialmodels.h`).
++//! Only `std` here: `cosmic-comp-color/tests/material_shaders.rs` compiles and draws these on the GPU.
++
++/// A material by its number in Mineral Glass (`GlassMaterials::ShaderModel`).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub struct Material(u8);
++
++/// Numbered as in Mineral Glass. `None`: drawn elsewhere (liquid: the lens in glass.rs) or not here (animated).
++const KEYS: [Option<&str>; 48] = [
++    Some("acrylic"), None, Some("milky-opal"), Some("black-opal"),
++    Some("jade"), Some("patina"), Some("sapphire"), Some("amber"),
++    Some("labradorite"), Some("obsidian"), Some("fluorite"), Some("agate"),
++    Some("ruby"), None, None, None,
++    Some("diamond"), Some("emerald"), Some("amethyst"), Some("aquamarine"),
++    Some("topaz"), Some("garnet"), Some("tourmaline"), Some("alexandrite"),
++    Some("citrine"), Some("quartz"), Some("rose-quartz"), Some("smoky-quartz"),
++    Some("snowflake-obsidian"), Some("rainbow-obsidian"), Some("moldavite"), Some("tektite"),
++    Some("libyan-desert-glass"), Some("pumice"), Some("granite"), Some("marble"),
++    Some("basalt"), Some("slate"), Some("sandstone"), Some("travertine"),
++    Some("onyx"), Some("malachite"), Some("lapis-lazuli"), Some("tiger-eye"),
++    Some("jasper"), Some("geode"), Some("pyrite"), Some("bismuth"),
++];
++
++/// Stones that are light whatever is behind them (`GlassMaterials::materialLightness` 1).
++const PALE: [&str; 11] = [
++    "milky-opal", "jade", "fluorite", "agate", "rose-quartz", "libyan-desert-glass", "pumice", "granite",
++    "marble", "sandstone", "travertine",
++];
++
++const FIRST_GEOLOGICAL: u8 = 16;
++
++const HOST: &str = include_str!("shaders/materials/host.glsl");
++const OPAL: &str = include_str!("shaders/materials/opal.glsl");
++const MINERAL: &str = include_str!("shaders/materials/mineral.glsl");
++const GEOLOGICAL: &str = include_str!("shaders/materials/geological.glsl");
++const SHADE: &str = include_str!("shaders/materials/shade.glsl");
++
++/// The parameter blocks of one material: optics, detail, surface, flecks, gemstone, extra.
++type Parameters = [[f32; 4]; 6];
++
++impl Material {
++    pub fn from_key(key: &str) -> Option<Self> {
++        KEYS.iter().position(|k| *k == Some(key)).map(|n| Material(n as u8))
++    }
++
++    pub fn key(self) -> &'static str {
++        KEYS[self.0 as usize].unwrap_or("")
++    }
++
++    #[allow(dead_code)] // for the GPU tests
++    pub fn all() -> impl Iterator<Item = Self> {
++        (0..KEYS.len()).filter(|n| KEYS[*n].is_some()).map(|n| Material(n as u8))
++    }
++
++    fn parameters(self) -> Parameters {
++        let z = [0.0; 4];
++        match self.key() {
++            "milky-opal" | "black-opal" => {
++                let flecks = if self.key() == "black-opal" { [1.0, 0.15, 0.30, 0.40] } else { [1.0, 0.12, 0.28, 0.35] };
++                [
++                    [1.0, 1.45, 0.86, 0.48],
++                    [1.0, 0.84, 62.0, 0.78],
++                    [0.80, 0.80, 0.0, 0.88],
++                    flecks,
++                    [1.0, 0.0, flecks[3], 0.0],
++                    z,
++                ]
++            }
++            "jade" => [
++                z,
++                [0.5, 0.5, 0.5, 0.42],
++                [0.5, 0.5, 0.6, 0.62],
++                [0.5, 0.6, 0.55, 0.5],
++                [0.88, 1.0, 0.0, 0.0],
++                [1.0, 0.6, 0.0, 0.0],
++            ],
++            "patina" => [
++                z,
++                [0.58, 0.5, 0.5, 0.45],
++                [0.55, 2.6, 120.0, 0.72],
++                [0.7, 0.55, 0.6, 0.7],
++                [0.9, 1.0, 0.0, 0.0],
++                z,
++            ],
++            "sapphire" => [z, z, z, [1.0, 0.34, 0.24, 0.24], [1.0, 0.0, 0.24, 0.0], z],
++            "ruby" => [z, z, z, [1.0, 0.24, 0.26, 0.35], [1.0, 0.25, 0.35, 0.44], z],
++            "amber" => [z, [1.0, 1.0, 0.72, 0.0], z, z, z, z],
++            "obsidian" => [z, z, [0.0, 72.0, 0.5, 0.35], [0.5, 0.0, 0.0, 0.0], z, z],
++            key if self.0 >= FIRST_GEOLOGICAL => {
++                // scale (px), structure, polish; variant 0, translucency .5 and no fracture for all
++                let (scale, structure, polish) = match key {
++                    "quartz" => (72.0, 0.25, 0.5),
++                    "snowflake-obsidian" => (80.0, 0.5, 0.5),
++                    "moldavite" => (64.0, 0.5, 0.45),
++                    "tektite" => (60.0, 0.5, 0.4),
++                    "pumice" => (44.0, 0.5, 0.5),
++                    "granite" => (60.0, 0.5, 0.55),
++                    "marble" => (120.0, 0.5, 0.55),
++                    "basalt" => (56.0, 0.4, 0.45),
++                    "slate" => (80.0, 0.5, 0.45),
++                    "sandstone" | "travertine" => (70.0, 0.5, 0.5),
++                    "onyx" => (90.0, 0.5, 0.55),
++                    "malachite" | "bismuth" => (110.0, 0.5, 0.55),
++                    "lapis-lazuli" | "tiger-eye" => (80.0, 0.5, 0.55),
++                    "jasper" => (80.0, 0.5, 0.5),
++                    "geode" => (60.0, 0.5, 0.5),
++                    "pyrite" => (56.0, 0.5, 0.55),
++                    _ => (72.0, 0.5, 0.5),
++                };
++                [z, z, [0.0, scale, structure, 0.5], [polish, 0.0, 0.0, 0.0], z, z]
++            }
++            _ => [z; 6],
++        }
++    }
++
++    /// The draw shader: `source` is clipped_surface.frag, `lens` glass.rs' stage (its uniforms are shared).
++    pub fn shader(self, source: &str, uniforms: &str) -> String {
++        const PRECISION: &str = "precision highp float;\n";
++        const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
++        const MAIN: &str = "void main() {\n";
++        for part in [PRECISION, SAMPLE, MAIN] {
++            assert!(source.contains(part), "clipped_surface.frag changed: adapt the material stage");
++        }
++        let mut defines = format!("#define MATERIAL {}\n#define PALE {}\n", self.0, u8::from(PALE.contains(&self.key())));
++        for (name, v) in ["P_OPTICS", "P_DETAIL", "P_SURFACE", "P_FLECKS", "P_GEMSTONE", "P_EXTRA"].iter().zip(self.parameters()) {
++            defines += &format!("#define {name} vec4({:?}, {:?}, {:?}, {:?})\n", v[0], v[1], v[2], v[3]);
++        }
++        let family = match self.0 {
++            0 => "".to_string(),
++            2 | 3 => OPAL.to_string(),
++            n if n >= FIRST_GEOLOGICAL => format!("{MINERAL}{GEOLOGICAL}"),
++            _ => MINERAL.to_string(),
++        };
++        // smithay builds six variants of every program. The blurred copy is always a plain texture with
++        // alpha, so only that variant carries the material; the others stay small and quick to compile.
++        let functions = format!("{uniforms}#if {WANTED}\n{defines}{HOST}{family}{SHADE}#endif\n\n");
++        source
++            .replacen(PRECISION, &format!("#extension GL_OES_standard_derivatives : enable\n{PRECISION}"), 1)
++            .replacen(MAIN, &format!("{functions}{MAIN}"), 1)
++            .replacen(SAMPLE, &format!("    vec4 color;\n#if {WANTED}\n{STAGE}#else\n    color = texture2D(tex, v_coords);\n#endif\n{FINISH}"), 1)
++    }
++}
++
++const WANTED: &str = "!defined(EXTERNAL) && !defined(NO_ALPHA) && !defined(DEBUG_FLAGS)";
++
++const STAGE: &str = r"    {
++        vec4 here = texture2D(tex, v_coords);
++        mat_here = here.rgb / max(here.a, 0.02);
++        vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
++        vec2 g1 = (input_to_geo * vec3(1.0, 1.0, 1.0)).xy;
++        vec2 extent = (g1 - g0) * geo_size;
++        vec2 local = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
++        vec2 p = local - 0.5 * geo_size;
++        vec3 box = mat_box(p, 0.5 * geo_size, corner_radius);
++        // Magnify and tilt, as for the lens: where the pane looks into the copy.
++        vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * min(geo_size.x, geo_size.y);
++        vec2 shift = p / lens2.x - p - tilt;
++        float reach = length(shift);
++        shift *= min(1.0, lens2.w / max(reach, 0.0001));
++        color = vec4(mat_shade(local, geo_size, box.x, box.yz, v_coords * extent + shift, extent), 1.0);
++    }
++";
++
++const FINISH: &str = r"    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
++    color *= lens3.x;
++";
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn forty_four_still_materials() {
++        assert_eq!(Material::all().count(), 44);
++        for key in ["liquid", "slime", "riptide", "retro", "no-such", ""] {
++            assert_eq!(Material::from_key(key), None, "{key}");
++        }
++        for material in Material::all() {
++            assert_eq!(Material::from_key(material.key()), Some(material));
++        }
++        assert!(PALE.iter().all(|key| Material::from_key(key).is_some()));
++    }
++
++    #[test]
++    fn numbers_are_those_of_mineral_glass() {
++        for (key, n) in [("jade", 4), ("ruby", 12), ("diamond", 16), ("pumice", 33), ("bismuth", 47)] {
++            assert_eq!(Material::from_key(key), Some(Material(n)));
++        }
++    }
++
++    #[test]
++    fn a_shader_holds_only_its_family() {
++        let source = include_str!("shaders/clipped_surface.frag");
++        let shader = |key: &str| Material::from_key(key).unwrap().shader(source, "");
++        assert!(shader("marble").contains("shadeGeological") && !shader("marble").contains("struct OpalMaterial"));
++        assert!(!shader("jade").contains("GEO_MARBLE"));
++        assert!(!shader("acrylic").contains("mineralGrain"));
++        assert!(shader("marble").contains("#define P_SURFACE vec4(0.0, 120.0, 0.5, 0.5)"));
++    }
++}
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 9e0d4cba5..b521a270b 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -19,7 +19,7 @@ use crate::{
+             shadow::{SHADOW_SHADER, ShadowShader},
+             wayland::{
+                 SurfaceRenderElement,
+-                blur_effect::{BlurElement, BlurShaders},
++                blur_effect::{BlurElement, BlurShaders, MaterialShaders},
+                 clipped_surface::{CLIPPING_SHADER, ClippingShader},
+                 push_render_elements_from_surface_tree,
+             },
+@@ -93,6 +93,7 @@ pub mod color;
+ pub mod cursor;
+ pub mod element;
+ pub mod glass;
++pub mod materials;
+ pub mod shadow;
+ pub mod wayland;
+ use self::element::{AsGlowRenderer, CosmicElement};
+@@ -536,6 +537,9 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         .user_data()
+         .insert_if_missing(|| ShadowShader(shadow_shader));
+     egl_context.user_data().insert_if_missing(|| blur_shaders);
++    egl_context
++        .user_data()
++        .insert_if_missing(MaterialShaders::default);
+ 
+     Ok(())
+ }
+@@ -918,11 +922,13 @@ where
+                 })
+             }
+             Stage::LayerPopup {
++                layer,
+                 popup,
+                 location,
+                 workspace_idx,
+                 ..
+             } => {
++                let _panel = glass::PanelGuard::set(layer.namespace());
+                 let mut geometry = popup.geometry().as_global();
+                 geometry.loc += location;
+ 
+@@ -966,6 +972,7 @@ where
+                 location,
+                 workspace_idx,
+             } => {
++                let _panel = glass::PanelGuard::set(layer.namespace());
+                 let mut geometry = layer.geometry().as_global();
+                 geometry.loc += location;
+                 let geometry = geometry.to_local(output).as_logical();
+diff --git a/src/backend/render/shaders/materials/geological.glsl b/src/backend/render/shaders/materials/geological.glsl
+new file mode 100644
+index 000000000..738c80ccd
+--- /dev/null
++++ b/src/backend/render/shaders/materials/geological.glsl
+@@ -0,0 +1,805 @@
++// Written by import.py from Mineral Glass (geological-material.glsl, revision 5983116a). Do not edit.
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Geological materials: gemstones, natural glasses and polished rocks.
++//
++// Each material describes its own body (colour, absorption, coverage,
++// scattering, relief and internal light) procedurally; the shared code below
++// turns that description into transmitted, scattered and reflected light in
++// the same way as the MineralGL stones, so every material answers the same
++// lighting, refraction and backdrop. Gem cuts are applied around this by
++// gem-cut.glsl and do not depend on the material.
++//
++// Requires mineral-material.glsl (noise helpers and mineralLinearSample).
++// Positions are logical pixels, y down. The key light is at the top left.
++//
++// Settings
++//   geology    x variant, y pattern scale (px), z structure (0..1, inclusion,
++//              vein, band or grain contrast; .5 is the material's default),
++//              w translucency (0..1, .5 is the material's default)
++//   finishing  x polish (0 rough .. 1 mirror, .5 default), y conchoidal fracture
++
++const int GEO_DIAMOND = 0;
++const int GEO_EMERALD = 1;
++const int GEO_AMETHYST = 2;
++const int GEO_AQUAMARINE = 3;
++const int GEO_TOPAZ = 4;
++const int GEO_GARNET = 5;
++const int GEO_TOURMALINE = 6;
++const int GEO_ALEXANDRITE = 7;
++const int GEO_CITRINE = 8;
++const int GEO_QUARTZ = 9;
++const int GEO_ROSE_QUARTZ = 10;
++const int GEO_SMOKY_QUARTZ = 11;
++const int GEO_SNOWFLAKE_OBSIDIAN = 12;
++const int GEO_RAINBOW_OBSIDIAN = 13;
++const int GEO_MOLDAVITE = 14;
++const int GEO_TEKTITE = 15;
++const int GEO_LIBYAN_GLASS = 16;
++const int GEO_PUMICE = 17;
++const int GEO_GRANITE = 18;
++const int GEO_MARBLE = 19;
++const int GEO_BASALT = 20;
++const int GEO_SLATE = 21;
++const int GEO_SANDSTONE = 22;
++const int GEO_TRAVERTINE = 23;
++const int GEO_ONYX = 24;
++const int GEO_MALACHITE = 25;
++const int GEO_LAPIS = 26;
++const int GEO_TIGER_EYE = 27;
++const int GEO_JASPER = 28;
++const int GEO_GEODE = 29;
++const int GEO_PYRITE = 30;
++const int GEO_BISMUTH = 31;
++
++// The first geological material in the model order (DiamondGL).
++const int LG_GEOLOGY_MODEL = 16;
++
++struct GeoSurface {
++  vec3 body;        // substrate colour in display space
++  vec3 absorption;  // extinction of transmitted light per unit depth
++  vec3 sheen;       // colour of the reflecting interface
++  vec3 internal;    // light from inside the stone (flashes, films), linear
++  vec2 bend;        // extra displacement of the transmitted backdrop, px
++  float fill;       // how much of the pixel is substrate rather than backdrop
++  float scatter;    // diffusion of the transmitted backdrop (subsurface)
++  float roughness;  // 0 polished .. 1 matte
++  float metal;      // 1 for metallic reflection
++  float depth;      // optical depth multiplier
++  float light;      // relief shading multiplier around 1
++  float gloss;      // extra specular, linear light
++};
++
++// Light (1), dark (0) or adaptive (-1) surface, so the panel's text colour
++// can follow the material. Mirrors GlassMaterials::materialLightness.
++int geoLightness(int profile, int variant) {
++  if (profile == GEO_ROSE_QUARTZ || profile == GEO_LIBYAN_GLASS || profile == GEO_PUMICE || profile == GEO_TRAVERTINE) {
++    return 1;
++  } else if (profile == GEO_GRANITE) {
++    return variant <= 1 ? 1 : 0;
++  } else if (profile == GEO_MARBLE) {
++    return variant == 1 || variant == 2 ? 0 : 1;
++  } else if (profile == GEO_SANDSTONE) {
++    return variant == 1 ? 0 : 1;
++  } else if (profile == GEO_ONYX) {
++    return variant == 0 ? 0 : variant == 1 ? -1 : 1;
++  } else if (profile == GEO_JASPER) {
++    return variant == 0 ? 0 : 1;
++  } else if (profile == GEO_GEODE) {
++    return variant == 1 ? 0 : variant == 2 ? 1 : -1;
++  } else if (profile == GEO_DIAMOND || profile == GEO_AQUAMARINE || profile == GEO_TOPAZ || profile == GEO_CITRINE || profile == GEO_QUARTZ || profile == GEO_PYRITE || profile == GEO_BISMUTH) {
++    return -1;
++  } else {
++    return 0;
++  }
++}
++
++vec3 geoSpectrum(float t) {
++  return clamp(.5 + .5 * cos(6.2831853 * (t + vec3(0., .33, .67))), 0., 1.);
++}
++
++// Interference colour of a thin film: optical thickness in waves of red light.
++vec3 geoThinFilm(float thickness) {
++  return .5 + .5 * cos(6.2831853 * 2. * thickness * vec3(1., 1.226, 1.444));
++}
++
++mat2 geoRotation(float angle) {
++  float c = cos(angle), s = sin(angle);
++  return mat2(c, s, -s, c);
++}
++
++// Light reflected back by the stone's internal faces. Each cell is one face
++// that mirrors a displaced part of the backdrop; a few catch the light and
++// flash. fire spreads the flash into spectral colour.
++vec3 geoInternalFaces(vec2 p, vec2 screen, vec2 backdropSize, float view, float reach,
++                      float fire, vec3 tint, out vec2 bend) {
++  GeoCell cell = geoCells(mat2(.92, .38, -.38, .92) * p, 1.);
++  float h = mineralHash(cell.id + 4.1);
++  vec2 direction = normalize(cell.offset + vec2(.001)) * (.6 + .8 * h);
++  bend = direction * reach * .25;
++  vec3 mirrored = mineralLinearSample(screen + direction * reach, backdropSize);
++  float flash = pow(abs(cos(6.2831853 * (h + .55 * view))), 10.);
++  float seam = 1. - smoothstep(0., .05, cell.f2 - cell.f1);
++  vec3 colour = mix(tint, geoSpectrum(h * 2.3 + view * .9 + cell.f1), fire);
++  return mirrored * tint * (.35 + .25 * seam) + colour * flash * (.08 + .3 * fire);
++}
++
++vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, float pixelWidth,
++                     vec2 screen, vec2 backdropSize, int profile, float bevel,
++                     float refractionBand, float bezel, vec2 chromaticOffset,
++                     float refraction, float viewAngle, vec4 geology, vec2 finishing, float seed) {
++  int variant = int(geology.x + .5);
++  float scale = clamp(geology.y, 16., 320.);
++  float structure = 2. * clamp(geology.z, 0., 1.);
++  float translucency = clamp(geology.w, 0., 1.);
++  float polish = clamp(finishing.x, 0., 1.);
++  float fracture = clamp(finishing.y, 0., 1.);
++
++  float edge = bevel > 0. ? 1. - smoothstep(0., bevel, -edgeDistance) : 0.;
++  float rim = bezel > 0. ? 1. - smoothstep(.022 * bezel, .1125 * bezel, -edgeDistance) : 0.;
++  vec2 p = local / scale + vec2(seed * 1.37, seed * .71);
++  float broad = mineralGrain(p + vec2(8., 19.));
++  float fine = mineralGrain(p * 2.6 + vec2(31., 6.));
++  float depth = .76 + .49 * (.68 * broad + .32 * fine);
++  vec2 flow = vec2(broad - .5, fine - .5);
++  float view = clamp(viewAngle, -1., 1.) + .33 * normal.x * edge;
++  float aa = pixelWidth / scale * 1.5;
++  vec2 key = vec2(-.54, -.84);
++  vec3 lightWeights = vec3(.2126, .7152, .0722);
++
++  GeoSurface g = GeoSurface(vec3(.5), vec3(1.), vec3(1.), vec3(0.), vec2(0.),
++    .5, 0., .2, 0., 1., 1., 0.);
++  float ior = 1.55;
++
++  if (profile == GEO_DIAMOND) {
++      // Colourless, very high index: little body, many bright internal
++      // reflections and spectral fire.
++      ior = 2.42;
++      g.body = vec3(.97, .98, 1.);
++      g.absorption = vec3(.02, .02, .03);
++      g.fill = .03;
++      g.roughness = .02;
++      vec2 bend;
++      g.internal = 1.6 * geoInternalFaces(p * 1.7, screen, backdropSize, view, 26., .55 + .25 * structure,
++        vec3(1.), bend);
++      g.bend = bend;
++  } else if (profile == GEO_EMERALD) {
++      // Bluish green with a "garden" of veils, fractures and crystals.
++      ior = 1.58;
++      g.body = vec3(.06, .42, .24);
++      g.absorption = vec3(2.3, .32, 1.5) * (.75 + .5 * broad);
++      g.fill = .2;
++      g.roughness = .08;
++      float veils = pow(mineralRidge(p * vec2(2.2, 1.) + flow), 6.);
++      float crystals = mineralSpecks(p * 6.5, .22 * structure, .05);
++      float garden = clamp((veils * .9 + crystals * .7) * structure, 0., 1.);
++      g.body = mix(g.body, vec3(.52, .76, .60), garden * .6);
++      g.fill += garden * .42;
++      g.scatter = .12 + .5 * garden;
++      g.bend = flow * 6. * garden;
++  } else if (profile == GEO_AMETHYST) {
++      // Violet with angular colour zoning: deep and pale bands.
++      ior = 1.55;
++      float chevron = abs(p.x * .6 + .4 * broad) + .8 * p.y;
++      float zone = smoothstep(.25, .75, .5 + .5 * cos(chevron * 7. + 1.5 * fine));
++      zone = mix(.55, zone, min(structure, 1.5));
++      g.body = mix(vec3(.72, .58, .87), vec3(.30, .10, .46), zone);
++      g.absorption = mix(vec3(.35, .9, .2), vec3(1.25, 2.7, .6), zone);
++      g.fill = .14 + .1 * zone;
++      g.roughness = .06;
++  } else if (profile == GEO_AQUAMARINE) {
++      // Pale sea blue, very clear, with fine parallel growth tubes.
++      ior = 1.58;
++      g.body = vec3(.62, .84, .88);
++      g.absorption = vec3(.85, .22, .16);
++      g.fill = .06;
++      g.scatter = .03;
++      g.roughness = .03;
++      float rows = p.y * 3.1 + .2 * broad;
++      float row = floor(rows);
++      float across = abs(fract(rows) - .5);
++      float segment = floor(p.x * .8 + mineralHash(vec2(row, 3.)) * 7.);
++      float present = step(1. - .2 * structure, mineralHash(vec2(row, segment)));
++      float tube = present * (1. - smoothstep(.01, .03 + 3. * aa, across));
++      g.internal = vec3(.75, .9, .95) * tube * .14;
++      g.bend = vec2(0., sign(fract(rows) - .5)) * tube * 3.;
++  } else if (profile == GEO_TOPAZ) {
++      // Warm topaz: imperial, golden or sherry.
++      ior = 1.62;
++      if (variant == 1) {
++        g.body = vec3(.98, .78, .35); g.absorption = vec3(.08, .42, 1.8);
++      } else if (variant == 2) {
++        g.body = vec3(.70, .42, .20); g.absorption = vec3(.38, 1.05, 1.9);
++      } else {
++        g.body = vec3(.95, .55, .38); g.absorption = vec3(.12, .95, 1.35);
++      }
++      g.absorption *= .8 + .4 * broad;
++      g.fill = .1;
++      g.roughness = .04;
++      float inclusions = mineralSpecks(p * 7., .08 * structure, .06);
++      g.fill += .5 * inclusions;
++      g.body = mix(g.body, vec3(.95, .9, .8), inclusions * .5);
++  } else if (profile == GEO_GARNET) {
++      // Deep red to burgundy; warm light returns from inside.
++      ior = 1.76;
++      g.body = vec3(.30, .03, .05);
++      g.absorption = vec3(.42, 2.9, 2.4);
++      g.fill = .3;
++      g.roughness = .05;
++      vec2 bend;
++      g.internal = geoInternalFaces(p * 1.4, screen, backdropSize, view, 18., .1,
++        vec3(1., .32, .16) * (.4 + .3 * structure), bend);
++      g.bend = bend * .6;
++  } else if (profile == GEO_TOURMALINE) {
++      // Colour zoned across the crystal; pleochroic along its axis.
++      ior = 1.63;
++      vec2 axis = vec2(.94, .34);
++      float across = dot(p, vec2(-axis.y, axis.x));
++      float along = dot(p, axis);
++      vec3 colour;
++      if (variant == 0) {
++        float ring = .5 + .5 * cos(6.2831853 * (across * .32 + .12 * broad));
++        vec3 green = vec3(.16, .52, .24), white = vec3(.90, .90, .82), pink = vec3(.88, .30, .46);
++        colour = ring < .45 ? mix(green, white, smoothstep(.30, .45, ring))
++                            : mix(white, pink, smoothstep(.45, .66, ring));
++        colour = mix(vec3(.55, .45, .40), colour, min(structure, 1.5) * .67 + .33);
++      } else {
++        vec3 a = variant == 1 ? vec3(.10, .40, .16) : variant == 2 ? vec3(.70, .10, .32) : vec3(.05, .62, .70);
++        vec3 b = variant == 1 ? vec3(.38, .62, .26) : variant == 2 ? vec3(.92, .40, .55) : vec3(.30, .88, .86);
++        colour = mix(a, b, smoothstep(.2, .8, .5 + .5 * cos(along * 2.4 + 2. * broad)) * min(structure, 1.5) * .67);
++      }
++      float pleochroism = smoothstep(-1., 1., view + .6 * dot(normal * edge, axis));
++      g.body = colour * mix(1.05, .72, pleochroism);
++      g.absorption = (vec3(1.) - colour) * mix(1.1, 2.4, pleochroism) + .1;
++      g.fill = .14;
++      g.roughness = .05;
++  } else if (profile == GEO_ALEXANDRITE) {
++      // Green in cool light, purplish red in warm light. The light here is
++      // what the stone sits over: a wide look at the backdrop's colour.
++      ior = 1.75;
++      vec3 around = .25 * (mineralLinearSample(screen + vec2(64., 0.), backdropSize)
++        + mineralLinearSample(screen - vec2(64., 0.), backdropSize)
++        + mineralLinearSample(screen + vec2(0., 64.), backdropSize)
++        + mineralLinearSample(screen - vec2(0., 64.), backdropSize));
++      float lum = dot(around, lightWeights);
++      float warmth = clamp((around.r - around.b) / (lum + .05) * 1.4 + .5 + .25 * view, 0., 1.);
++      g.body = mix(vec3(.10, .48, .40), vec3(.52, .12, .32), warmth);
++      g.absorption = mix(vec3(1.6, .35, .85), vec3(.35, 1.7, .75), warmth);
++      g.fill = .2;
++      g.roughness = .05;
++  } else if (profile == GEO_CITRINE) {
++      ior = 1.55;
++      g.body = vec3(.98, .80, .30);
++      g.absorption = vec3(.05, .38, 1.55) * (.7 + .6 * broad * structure * .5 + .3 * (1. - structure * .5));
++      g.fill = .08;
++      g.roughness = .04;
++  } else if (profile == GEO_QUARTZ) {
++      // Water clear; optional rutile needles (1) or phantom growth lines (2).
++      ior = 1.55;
++      g.body = vec3(.95, .96, .97);
++      g.absorption = vec3(.03, .03, .025);
++      g.fill = .03;
++      g.roughness = .02;
++      float amount = structure;
++      if (variant == 1) {
++        float needles = 0.;
++        for (int k = 0; k < 3; k++) {
++          vec2 q = geoRotation(1.9 * float(k) + .4) * p * 1.3 + float(k) * 7.;
++          vec2 cell = floor(q);
++          vec2 f = fract(q) - .5;
++          float angle = 3.14159 * mineralHash(cell + 2.);
++          vec2 axis = vec2(cos(angle), sin(angle));
++          float across = abs(dot(f, vec2(-axis.y, axis.x)));
++          float along = abs(dot(f, axis));
++          float present = step(.45, mineralHash(cell + 5.));
++          needles = max(needles, present * (1. - smoothstep(.008, .02 + 2. * aa, across))
++            * (1. - smoothstep(.3, .48, along)));
++        }
++        needles *= min(amount, 1.5);
++        g.body = mix(g.body, vec3(.92, .66, .22), needles);
++        g.fill += .75 * needles;
++        g.internal = vec3(.6, .42, .12) * needles * .25;
++      } else if (variant == 2) {
++        float growth = abs(fract((abs(p.x) * .58 + p.y) * .9 + .1 * broad) - .5);
++        float phantom = (1. - smoothstep(.02, .06 + aa, growth)) * min(amount, 1.5) * .6;
++        g.body = mix(g.body, vec3(.97), phantom);
++        g.fill += .3 * phantom;
++        g.scatter = .3 * phantom;
++      } else {
++        float veils = pow(mineralRidge(p * 1.4 + flow), 9.) * amount * .5;
++        g.fill += .25 * veils;
++        g.scatter = .4 * veils;
++      }
++  } else if (profile == GEO_ROSE_QUARTZ) {
++      // Pink, milky and soft.
++      ior = 1.55;
++      g.body = vec3(.94, .72, .76);
++      g.absorption = vec3(.2, .55, .45);
++      g.fill = .5 + .15 * (broad - .5);
++      g.scatter = .7;
++      g.roughness = .15;
++      float silk = pow(mineralRidge(p * vec2(3., 1.2) + flow), 10.);
++      g.internal = vec3(1., .86, .9) * silk * .05 * structure;
++  } else if (profile == GEO_SMOKY_QUARTZ) {
++      ior = 1.55;
++      float zone = smoothstep(.3, .7, .5 + .5 * cos(p.y * 3.2 + 1.6 * broad));
++      zone = mix(.5, zone, min(structure, 1.5));
++      g.body = mix(vec3(.46, .38, .31), vec3(.26, .21, .17), zone);
++      g.absorption = vec3(.85, 1.05, 1.35) * (.75 + .5 * zone);
++      g.fill = .14;
++      g.roughness = .04;
++  } else if (profile == GEO_SNOWFLAKE_OBSIDIAN) {
++      // Black glass with pale radiating cristobalite clusters.
++      ior = 1.49;
++      g.body = vec3(.055, .06, .068);
++      g.absorption = vec3(2.0, 1.85, 1.65);
++      g.fill = .9;
++      g.roughness = .1;
++      GeoCell cell = geoCells(p * 1.1, .9);
++      float h = mineralHash(cell.id + 2.3);
++      float angle = atan(cell.offset.y, cell.offset.x);
++      float arms = abs(cos(angle * (2.5 + floor(h * 3.)) + h * 6. + 2. * mineralGrain(p * 3.)));
++      float radius = (.16 + .2 * h) * (.7 + .3 * arms) * (.55 + .8 * mineralFbm(p * 5. + h * 9.));
++      float flake = (1. - smoothstep(radius * .55, radius + aa, cell.f1)) * step(.25, h);
++      flake *= clamp(structure, 0., 1.6);
++      float fibre = mineralGrain(vec2(angle * 6., cell.f1 * 30.));
++      g.body = mix(g.body, vec3(.70, .71, .70) * (.75 + .25 * fibre), clamp(flake, 0., 1.));
++      g.fill = mix(g.fill, 1., clamp(flake, 0., 1.));
++      g.roughness = mix(.1, .75, clamp(flake, 0., 1.));
++  } else if (profile == GEO_RAINBOW_OBSIDIAN) {
++      // Dark glass with thin layers of aligned nanocrystals: colour bands
++      // that shift and brighten with the viewing angle.
++      ior = 1.49;
++      g.body = vec3(.05, .055, .065);
++      g.absorption = vec3(2.0, 1.85, 1.65);
++      g.fill = .6;
++      g.roughness = .05;
++      float layer = dot(p, vec2(.35, .94)) + .35 * broad + .15 * sin(p.x * 1.3);
++      float bands = smoothstep(.45, .9, mineralGrain(vec2(layer * 4., p.x * .3)));
++      float thickness = layer * 1.7 + view * .8 + .3 * fine;
++      vec3 film = geoThinFilm(thickness);
++      film = mix(vec3(dot(film, lightWeights)), film, 1.15);
++      float angular = .45 + .55 * smoothstep(-.6, .8, view + .4 * sin(layer * 3.1));
++      g.internal = clamp(film, 0., 1.) * bands * angular * .09 * structure;
++  } else if (profile == GEO_MOLDAVITE) {
++      // Olive green impact glass: wrinkled, sculpted surface, bubbles and
++      // uneven depth.
++      ior = 1.49;
++      g.body = vec3(.30, .42, .12);
++      g.absorption = vec3(1.25, .38, 1.75);
++      g.fill = .12;
++      g.roughness = .12;
++      vec2 q = p * 1.4 + flow;
++      float e = .05;
++      float h0 = mineralFbm(q);
++      vec2 slope = vec2(mineralFbm(q + vec2(e, 0.)) - h0, mineralFbm(q + vec2(0., e)) - h0) / e;
++      g.bend = slope * 7.;
++      g.light = 1. + .28 * clamp(dot(slope, -key), -1.5, 1.5);
++      g.gloss = .03 * pow(max(0., dot(normalize(vec3(-slope * .5, 1.)), normalize(vec3(-key, 1.)))), 30.);
++      g.depth = .6 + .8 * broad;
++      GeoCell bubbles = geoCells(p * 3.2, .9);
++      float h = mineralHash(bubbles.id + 8.);
++      float radius = .12 + .2 * h;
++      float inside = (1. - smoothstep(radius - aa, radius + aa, bubbles.f1)) * step(1. - .35 * structure, h);
++      float wall = smoothstep(radius * .55, radius, bubbles.f1) * inside;
++      g.bend += -bubbles.offset / radius * inside * 5.;
++      g.fill *= 1. - .6 * inside;
++      g.body = mix(g.body, g.body * .5, wall * .6);
++      g.internal = vec3(.75, .85, .6) * pow(wall, 3.) * .12
++        * (.5 + .5 * dot(normalize(-bubbles.offset + vec2(.001)), key));
++  } else if (profile == GEO_TEKTITE) {
++      // Dark brown-black glass with flow streaks and a pitted skin.
++      ior = 1.50;
++      g.body = vec3(.10, .075, .05);
++      g.absorption = vec3(1.4, 1.75, 2.2);
++      g.fill = .9 - .3 * smoothstep(.6, .9, broad);
++      g.roughness = .35;
++      float streaks = pow(.5 + .5 * sin(p.y * 6. + 4. * broad + 2. * fine), 5.);
++      g.body += vec3(.06, .045, .025) * streaks * structure;
++      GeoCell pits = geoCells(p * 4., .9);
++      float radius = .18 + .15 * mineralHash(pits.id);
++      float pit = 1. - smoothstep(radius * .5, radius, pits.f1);
++      g.light = 1. - .45 * pit * min(structure, 1.5);
++  } else if (profile == GEO_LIBYAN_GLASS) {
++      // Pale yellow glass, partly milky, with bubbles and dark specks.
++      ior = 1.46;
++      float milk = smoothstep(.45, .75, mineralFbm(p * .8 + flow));
++      g.body = mix(vec3(.94, .88, .58), vec3(.97, .94, .80), milk);
++      g.absorption = vec3(.04, .18, .85);
++      g.fill = .1 + .55 * milk;
++      g.scatter = .2 + .6 * milk;
++      g.roughness = .2;
++      float specks = mineralSpecks(p * 9., .08 * structure, .04);
++      g.body = mix(g.body, vec3(.25, .18, .10), specks);
++      g.fill = mix(g.fill, 1., specks);
++      GeoCell bubbles = geoCells(p * 5., .9);
++      float bubble = (1. - smoothstep(.12, .16 + aa, bubbles.f1)) * step(1. - .25 * structure, mineralHash(bubbles.id));
++      g.internal = vec3(.9, .85, .7) * bubble * .08;
++  } else if (profile == GEO_PUMICE) {
++      // Frothy and porous: open, stretched cavities in a pale rough matrix.
++      ior = 1.50;
++      g.body = vec3(.80, .78, .72) * (.92 + .16 * mineralFineGrain(local, 1.2, pixelWidth) + .1 * (broad - .5));
++      g.fill = .97;
++      g.roughness = 1.;
++      float shade = 1.;
++      for (int k = 0; k < 2; k++) {
++        float s = k == 0 ? 1. : 2.3;
++        GeoCell cell = geoCells(p * vec2(1.6, 3.6) * s + float(k) * 13., .85);
++        float radius = (.26 + .14 * mineralHash(cell.id + 1.)) * (.6 + .4 * min(structure, 1.5));
++        float hole = 1. - smoothstep(radius - aa * s, radius + aa * s, cell.f1);
++        float wall = dot(normalize(cell.offset + vec2(.001)), -key);
++        shade = min(shade, mix(1., .32 + .25 * wall * smoothstep(0., radius, cell.f1), hole));
++      }
++      g.body *= shade;
++      g.light = .9 + .1 * fine;
++  } else if (profile == GEO_GRANITE) {
++      // An interlocking mosaic of mineral grains. Each grain is quartz,
++      // feldspar, mica or hornblende, with its own colour, translucency,
++      // gloss and surface tilt, so refraction follows the grains.
++      ior = 1.55;
++      vec4 mix4 = variant == 2 ? vec4(.05, .25, .35, .35) : vec4(.30, .50, .12, .08);
++      vec3 feldspar = variant == 1 ? vec3(.88, .62, .55) : variant == 2 ? vec3(.42, .45, .42)
++        : variant == 3 ? vec3(.68, .28, .22) : vec3(.86, .84, .80);
++      GeoCell grain = geoCells(p * 4.2, .95);
++      GeoCell crystal = geoCells(p * 1.5 + 31., .9);
++      float h = mineralHash(grain.id + 3.);
++      float h2 = mineralHash(grain.id + 17.);
++      vec2 tilt = vec2(mineralHash(grain.id + 29.), mineralHash(grain.id + 41.)) - .5;
++      int kind = h < mix4.x ? 0 : h < mix4.x + mix4.y ? 1 : h < mix4.x + mix4.y + mix4.z ? 2 : 3;
++      float boundary = grain.f2 - grain.f1;
++      // Feldspar megacrysts: a coarser population of large grains.
++      if (variant != 2 && mineralHash(crystal.id + 5.) < .12 * structure) {
++        kind = 1;
++        h2 = mineralHash(crystal.id + 17.);
++        tilt = vec2(mineralHash(crystal.id + 29.), mineralHash(crystal.id + 41.)) - .5;
++        boundary = (crystal.f2 - crystal.f1) * 2.8;
++      }
++      float texture = mineralFineGrain(local, 1.4, pixelWidth) + .6 * (mineralGrain(p * 14. + h * 40.) - .5);
++      vec3 colour;
++      float fill, roughness, bend, glint;
++      if (kind == 0) {        // quartz: smoky, glassy, refracting
++        colour = vec3(.60, .61, .63) * (.85 + .3 * h2 + .15 * texture); fill = .42; roughness = .04; bend = 9.; glint = 1.;
++      } else if (kind == 1) { // feldspar: milky, with cleavage sheen
++        colour = feldspar * (.9 + .2 * h2 + .1 * texture); fill = .88; roughness = .3; bend = 3.; glint = .4;
++        g.internal += feldspar * .12 * pow(abs(cos(6.2831853 * h2 + view * 3.)), 14.);
++      } else if (kind == 2) { // biotite mica: black, mirror-like flakes
++        colour = vec3(.05, .045, .04) * (1. + .8 * texture); fill = 1.; roughness = .02; bend = 1.5; glint = 1.6;
++      } else {                // hornblende: dark green-black, duller
++        colour = vec3(.09, .10, .08) * (1. + .6 * texture); fill = 1.; roughness = .25; bend = 2.; glint = .5;
++      }
++      vec3 facet = normalize(vec3(tilt * .7, 1.));
++      vec3 halfway = normalize(normalize(vec3(-key, 1.)) + vec3(0., 0., 1.));
++      g.gloss = glint * .09 * pow(max(dot(facet, halfway), 0.), mix(12., 90., 1. - roughness));
++      float seam = 1. - smoothstep(0., .03 + 2. * aa, boundary);
++      g.body = colour * (1. - .45 * seam);
++      g.fill = mix(fill, 1., seam * .7);
++      g.roughness = roughness;
++      g.bend = tilt * bend * (.5 + .5 * structure);
++      g.absorption = kind == 0 ? vec3(.6, .6, .55) : vec3(2.);
++      g.scatter = kind == 0 ? .25 : .5;
++      g.light = 1. + .12 * dot(tilt, -key);
++  } else if (profile == GEO_MARBLE) {
++      // A milky matrix with flowing veins at several depths. Near veins are
++      // crisp; deeper veins are softer and shift with the viewing angle.
++      ior = 1.58;
++      vec3 matrix, vein, minor;
++      if (variant == 1) { matrix = vec3(.07, .07, .075); vein = vec3(.90, .89, .86); minor = vec3(.55, .55, .55); }
++      else if (variant == 2) { matrix = vec3(.08, .26, .17); vein = vec3(.82, .90, .82); minor = vec3(.03, .10, .06); }
++      else if (variant == 3) { matrix = vec3(.90, .72, .70); vein = vec3(.66, .30, .30); minor = vec3(.97, .93, .90); }
++      else if (variant == 4) { matrix = vec3(.95, .94, .91); vein = vec3(.78, .60, .30); minor = vec3(.62, .62, .64); }
++      else { matrix = vec3(.93, .93, .91); vein = vec3(.40, .41, .45); minor = vec3(.62, .63, .66); }
++      vec2 warp = geoRotation(.5) * p * vec2(.55, 1.) + 1.6 * vec2(mineralFbm(p * .7), mineralFbm(p * .7 + 5.2));
++      if (variant == 5) {
++        // Breccia: broken clasts of several colours in a veined cement.
++        GeoCell clast = geoCells(warp * 1.2, .9);
++        float h = mineralHash(clast.id + 7.);
++        matrix = h < .3 ? vec3(.86, .76, .62) : h < .55 ? vec3(.62, .30, .22) : h < .8 ? vec3(.93, .91, .87) : vec3(.42, .40, .36);
++        float cement = 1. - smoothstep(.02, .09 + aa, clast.f2 - clast.f1);
++        vein = vec3(.30, .26, .22);
++        matrix = mix(matrix, vein, cement * min(structure, 1.5) * .67);
++      }
++      float mottle = mineralFbm(p * 1.3 + 3.);
++      matrix *= .93 + .14 * mottle;
++      float width = mix(30., 10., min(structure, 2.) * .5);
++      float near = pow(1. - abs(2. * mineralFbm(warp * .8) - 1.), width);
++      float fineVeins = pow(1. - abs(2. * mineralFbm(warp * 2.1 + 3.) - 1.), width * 1.6) * .7;
++      vec2 parallax = vec2(view * .22, view * .08);
++      float deep = pow(1. - abs(2. * mineralFbm((warp + parallax) * .65 + 9.) - 1.), width * .45) * .55;
++      float veins = clamp(near * structure, 0., 1.);
++      vec3 body = mix(matrix, minor, clamp(deep * structure, 0., 1.) * .55);
++      body = mix(body, minor, clamp(fineVeins * structure, 0., 1.));
++      g.body = mix(body, vein, veins);
++      // Denser vein material bends light differently from the matrix.
++      float e = .04;
++      float v0 = mineralFbm(warp * .8);
++      vec2 gradient = vec2(mineralFbm((warp + vec2(e, 0.)) * .8) - v0, mineralFbm((warp + vec2(0., e)) * .8) - v0) / e;
++      g.bend = gradient * 3. * (veins + .3);
++      g.fill = .72 + .18 * veins;
++      g.scatter = .65;
++      g.absorption = (vec3(1.) - matrix) * 2. + .3;
++      g.depth = 1.2 - .4 * deep;
++      g.roughness = .06 + .22 * mineralGrain(p * .9 + 21.);
++  } else if (profile == GEO_BASALT) {
++      ior = 1.60;
++      g.body = vec3(.17, .17, .18) * (.9 + .25 * mineralFineGrain(local, 1.1, pixelWidth) + .1 * broad);
++      g.fill = 1.;
++      g.roughness = .5;
++      vec2 q = p * 7.;
++      vec2 cell = floor(q);
++      vec2 jitter = (vec2(mineralHash(cell + 21.), mineralHash(cell + 37.)) - .5) * .5;
++      vec2 f = geoRotation(6.2831853 * mineralHash(cell + 3.)) * (fract(q) - .5 - jitter);
++      float lath = (1. - smoothstep(.04, .07 + aa * 7., abs(f.y))) * (1. - smoothstep(.22, .3, abs(f.x)))
++        * step(.6, mineralHash(cell + 9.));
++      g.body = mix(g.body, vec3(.55, .56, .54), lath * min(structure, 1.5) * .67);
++      GeoCell vesicles = geoCells(p * 3., .9);
++      float hole = (1. - smoothstep(.12, .15 + aa * 3., vesicles.f1)) * step(1. - .2 * structure, mineralHash(vesicles.id));
++      g.light = 1. - .6 * hole;
++  } else if (profile == GEO_SLATE) {
++      ior = 1.58;
++      vec3 tone = variant == 1 ? vec3(.22, .28, .22) : variant == 2 ? vec3(.30, .18, .20)
++        : variant == 3 ? vec3(.10, .10, .11) : vec3(.22, .24, .27);
++      vec2 axis = vec2(.97, .25);
++      float u = dot(p, vec2(-axis.y, axis.x)) * 9. + .4 * broad;
++      float layer = mineralGrain(vec2(u, dot(p, axis) * .2));
++      g.body = tone * (.82 + .3 * layer * min(structure, 1.5) + .08 * mineralFineGrain(local, 1., pixelWidth));
++      g.fill = 1.;
++      g.roughness = .45;
++      g.gloss = .015 * pow(.5 + .5 * cos(u * 2. + view * 4.), 8.);
++      g.light = .95 + .1 * layer;
++  } else if (profile == GEO_SANDSTONE) {
++      ior = 1.55;
++      vec3 a = variant == 1 ? vec3(.62, .32, .22) : vec3(.86, .74, .55);
++      vec3 b = variant == 1 ? vec3(.48, .22, .15) : vec3(.76, .60, .42);
++      float u = p.y + .4 * sin(p.x * .7 + 2. * broad) + .15 * fine;
++      float beds = fract(u * 2.2);
++      vec3 colour = mix(a, b, smoothstep(.3, .9, beds) * min(structure, 1.5) * .67);
++      if (variant == 2) {
++        float bands = .5 + .5 * cos(u * 5. + 2. * broad);
++        colour = mix(vec3(.90, .66, .44), vec3(.62, .30, .26), smoothstep(.4, .8, bands) * min(structure, 1.5) * .67);
++      }
++      g.body = colour * (.9 + .35 * mineralFineGrain(local, 1.3, pixelWidth));
++      g.fill = 1.;
++      g.roughness = .9;
++  } else if (profile == GEO_TRAVERTINE) {
++      ior = 1.60;
++      float u = p.y * 2. + .3 * sin(p.x * .9 + broad * 2.);
++      float layer = .5 + .5 * cos(u * 6.2831853 * .8 + 2. * fine);
++      g.body = mix(vec3(.86, .79, .66), vec3(.78, .68, .54), layer * .6) * (.95 + .1 * mineralFineGrain(local, 1.3, pixelWidth));
++      GeoCell voids = geoCells(vec2(p.x * 1.2, u * 1.6), .9);
++      float radius = .3 * (.4 + .6 * mineralHash(voids.id)) * min(structure, 1.5);
++      float hole = (1. - smoothstep(radius * .6, radius + aa, length(voids.offset * vec2(.35, 1.))))
++        * step(.35, mineralHash(voids.id + 4.));
++      g.body = mix(g.body, vec3(.45, .38, .28), hole * (1. - .7 * polish));
++      g.fill = 1.;
++      g.roughness = .45;
++  } else if (profile == GEO_ONYX) {
++      ior = 1.55;
++      float u = dot(p, vec2(.2, .98)) + .25 * broad + .08 * fine;
++      float bands = .5 + .5 * cos(u * 9. + 3. * mineralGrain(vec2(u * 3., 0.)));
++      bands = mix(.5, bands, min(structure, 1.5) * .67 + .33);
++      if (variant == 1) {
++        g.body = mix(vec3(.75, .45, .15), vec3(.96, .82, .55), bands);
++        g.absorption = vec3(.1, .5, 1.4);
++        g.fill = .32 + .25 * (1. - bands);
++        g.scatter = .6;
++      } else if (variant == 2) {
++        g.body = mix(vec3(.45, .70, .40), vec3(.90, .93, .86), smoothstep(.6, .9, bands));
++        g.absorption = vec3(1.1, .3, 1.0);
++        g.fill = .4 + .3 * bands;
++        g.scatter = .5;
++      } else {
++        float white = smoothstep(.65, .9, bands);
++        g.body = mix(vec3(.04, .04, .045), vec3(.92, .91, .89), white);
++        g.absorption = vec3(2.);
++        g.fill = mix(.92, .8, white);
++        g.scatter = .3;
++      }
++      g.roughness = .06;
++  } else if (profile == GEO_MALACHITE) {
++      // Concentric green bands around several growth centres, with a silky
++      // sheen that moves along the bands.
++      ior = 1.80;
++      GeoCell centre = geoCells(p * .45, .9);
++      float r = centre.f1 * 2.2 + .08 * mineralGrain(p * 2.);
++      float bands = .5 + .5 * cos(r * 34. + 3. * mineralGrain(p * 1.5));
++      bands = pow(bands, mix(1., 2.5, min(structure, 1.5) * .67));
++      vec3 dark = vec3(.02, .22, .12), mid = vec3(.08, .50, .30), light = vec3(.35, .80, .55);
++      g.body = bands < .5 ? mix(dark, mid, bands * 2.) : mix(mid, light, bands * 2. - 1.);
++      g.body = mix(g.body, dark, (1. - smoothstep(0., .05 + aa, centre.f2 - centre.f1)) * .6);
++      g.gloss = .035 * pow(.5 + .5 * cos(r * 34. + view * 6.), 10.);
++      g.fill = 1.;
++      g.roughness = .15;
++  } else if (profile == GEO_LAPIS) {
++      // Ultramarine with white calcite streaks and golden pyrite specks.
++      ior = 1.50;
++      float mottle = mineralFbm(p * 1.4);
++      g.body = mix(vec3(.06, .12, .48), vec3(.18, .28, .72), mottle);
++      float calcite = pow(mineralRidge(p * vec2(.8, 1.6) + 4.), 12.) * structure;
++      g.body = mix(g.body, vec3(.85, .86, .88), clamp(calcite, 0., 1.));
++      vec2 q = p * 11.;
++      float pyrite = mineralSpecks(q, .1 * structure, .05);
++      float sparkle = pow(.5 + .5 * cos(6.2831853 * mineralHash(floor(q) + 2.) + view * 4.), 6.);
++      g.body = mix(g.body, vec3(.85, .70, .32), pyrite);
++      g.internal = vec3(.95, .78, .35) * pyrite * sparkle * .5;
++      g.fill = 1.;
++      g.roughness = .2;
++  } else if (profile == GEO_TIGER_EYE) {
++      // Fibrous bands whose chatoyant light rolls across as the angle
++      // changes; neighbouring bands carry the fibres the other way.
++      ior = 1.54;
++      vec3 low = variant == 1 ? vec3(.10, .15, .22) : variant == 2 ? vec3(.30, .08, .05) : vec3(.35, .20, .06);
++      vec3 high = variant == 1 ? vec3(.40, .55, .70) : variant == 2 ? vec3(.75, .30, .18) : vec3(.82, .56, .20);
++      float u = p.x * 1.4 + .6 * sin(p.y * .9 + broad * 2.);
++      float band = floor(u * 1.1);
++      float h = mineralHash(vec2(band, 3.));
++      float direction = h > .5 ? 1. : -1.;
++      float chatoyance = pow(max(0., cos((fract(u * 1.1) - .5) * 3. + direction * view * 2.5 + h * 2.)), 8.);
++      float fibres = mineralGrain(vec2(u * 40., p.y * .8));
++      g.body = mix(low, high, chatoyance * min(structure, 1.5) * .67 + .2 * fibres);
++      g.internal = high * chatoyance * .18;
++      g.fill = 1.;
++      g.roughness = .1;
++  } else if (profile == GEO_JASPER) {
++      ior = 1.54;
++      if (variant == 1) {
++        // Picture jasper: landscape-like layers with dark dendrites.
++        float u = p.y + .5 * mineralFbm(p * .5);
++        float layers = .5 + .5 * cos(u * 7.);
++        g.body = mix(vec3(.70, .55, .38), vec3(.45, .32, .22), layers);
++        g.body *= 1. - .5 * pow(mineralRidge(p * 3.), 14.) * structure;
++      } else if (variant == 2) {
++        // Ocean jasper: orbs with concentric rings.
++        GeoCell orb = geoCells(p * 1.6, .9);
++        float radius = .3 + .12 * mineralHash(orb.id);
++        float inside = 1. - smoothstep(radius - aa, radius + aa, orb.f1);
++        float rings = .5 + .5 * cos(orb.f1 * 60.);
++        vec3 orbColour = mix(vec3(.30, .52, .38), vec3(.92, .90, .82), rings);
++        g.body = mix(vec3(.62, .66, .52) * (.9 + .2 * broad), orbColour, inside * min(structure, 1.5) * .67);
++      } else {
++        float mottle = mineralFbm(p * 1.2);
++        g.body = mix(vec3(.55, .14, .10), vec3(.35, .08, .06), smoothstep(.4, .7, mottle));
++        g.body = mix(g.body, vec3(.82, .72, .66), pow(mineralRidge(p * 1.7 + 6.), 16.) * structure * .5);
++      }
++      g.fill = 1.;
++      g.roughness = .3;
++  } else if (profile == GEO_GEODE) {
++      // A rind, agate bands and a crystal-lined cavity, centred on the surface.
++      ior = 1.55;
++      vec2 q = (local - size * .5) / max(size * .5, vec2(1.));
++      float angle = atan(q.y, q.x);
++      float r = length(q) + .06 * mineralGrain(vec2(angle * 3., 1.)) + .03 * fine;
++      float cavity = variant == 2 ? 0. : .58;
++      float rind = smoothstep(.86, .92, r);
++      float bands = .5 + .5 * cos(r * 70. + 2. * mineralGrain(vec2(angle * 8., r * 4.)));
++      vec3 agate = variant == 1 ? mix(vec3(.55, .48, .62), vec3(.92, .90, .94), bands)
++        : mix(vec3(.55, .62, .70), vec3(.93, .93, .92), bands);
++      vec3 body = mix(agate, vec3(.42, .36, .30) * (.8 + .3 * fine), rind);
++      float fill = mix(.55, 1., rind);
++      if (r < cavity) {
++        GeoCell crystal = geoCells(local / (scale * .32), .9);
++        float facing = dot(normalize(crystal.offset + vec2(.001)), -key);
++        float tip = 1. - smoothstep(0., .5, crystal.f1);
++        vec3 tone = variant == 1 ? vec3(.55, .30, .70) : vec3(.90, .91, .93);
++        body = tone * (.55 + .35 * facing + .25 * tip);
++        fill = .55;
++        g.gloss = .12 * pow(max(0., facing), 12.) * tip * structure;
++        g.light = .45 + .55 * smoothstep(0., cavity, r);
++      }
++      g.body = body;
++      g.fill = fill;
++      g.scatter = .5;
++      g.absorption = vec3(1.2);
++      g.roughness = mix(.1, .8, rind);
++  } else if (profile == GEO_PYRITE) {
++      // Brassy metallic cubes of many sizes, grown through each other, with
++      // striated faces; a dark matrix shows between them.
++      ior = 2.;
++      g.body = vec3(.16, .14, .11) * (.9 + .3 * fine);
++      g.metal = 0.;
++      for (int k = 0; k < 2; k++) {
++        float density = k == 0 ? 1.1 : 2.3;
++        vec2 q = geoRotation(.3 + 1.1 * float(k)) * p * density + float(k) * 17.;
++        GeoCell cell = geoCells(q, .8);
++        float h = mineralHash(cell.id + 1.);
++        if (h < .25) continue;
++        vec2 f = geoRotation(.5 * (mineralHash(cell.id + 4.) - .5)) * -cell.offset;
++        float half_ = .22 + .2 * h;
++        float cube = 1. - smoothstep(half_ - aa * density, half_ + aa * density, max(abs(f.x), abs(f.y)));
++        if (cube <= 0.) continue;
++        vec2 axis = mineralHash(cell.id + 9.) > .5 ? vec2(1., 0.) : vec2(0., 1.);
++        float striae = .5 + .5 * cos(dot(f, axis) * 120.);
++        vec2 tilt = (vec2(mineralHash(cell.id + 7.), mineralHash(cell.id + 13.)) - .5) * .6;
++        float facing = dot(normalize(vec3(tilt, 1.)), normalize(vec3(-key, .8)));
++        vec3 brass = vec3(.82, .70, .38) * (.78 + .12 * striae * structure + .3 * facing);
++        g.body = mix(g.body, brass, cube);
++        g.metal = max(g.metal, cube);
++        g.bend = mix(g.bend, tilt * 20., cube);
++        g.gloss = mix(g.gloss, .08 * pow(max(0., facing), 20.), cube);
++      }
++      g.fill = 1.;
++      g.roughness = .1;
++  } else if (profile == GEO_BISMUTH) {
++      // Stepped hopper crystals with an oxide film in interference colours.
++      ior = 2.;
++      vec2 q = p * .9;
++      vec2 cell = floor(q);
++      vec2 f = geoRotation(1.5708 * mineralHash(cell + 3.)) * (fract(q) - .5);
++      float r = max(abs(f.x), abs(f.y));
++      float steps = 4. * (.6 + .4 * min(structure, 1.5));
++      float terrace = floor(r * steps * 2.);
++      float riser = 1. - smoothstep(.0, .12, fract(r * steps * 2.));
++      float present = 1. - smoothstep(.46, .5, r);
++      float thickness = .3 + terrace * .21 + mineralHash(cell + 9.) * .5 + .15 * mineralGrain(p * 3.);
++      vec3 film = geoThinFilm(thickness);
++      film = clamp(mix(vec3(dot(film, lightWeights)), film, 1.05), 0., 1.);
++      vec2 outward = r > 0. ? (abs(f.x) > abs(f.y) ? vec2(sign(f.x), 0.) : vec2(0., sign(f.y))) : vec2(0.);
++      g.body = mix(vec3(.15, .15, .17), film * .7 + .18, present) * (1. - .35 * riser * present);
++      g.metal = present;
++      g.bend = outward * riser * 6. * present;
++      g.light = 1. + .25 * riser * dot(outward, -key);
++      g.fill = 1.;
++      g.roughness = .06;
++  }
++
++  // Conchoidal fracture: shell-shaped ripple fronts that curve the surface.
++  if (fracture > 0.) {
++    vec2 shellBend;
++    vec2 shell = mineralConchoidal(p, fracture, shellBend);
++    g.bend += shellBend;
++    g.light *= shell.x;
++    g.gloss += shell.y;
++  }
++
++  // Polish and translucency adjust the material's own defaults around .5.
++  g.roughness = clamp(g.roughness + (.5 - polish) * .8, 0., 1.);
++  if (translucency < .5) g.fill = mix(g.fill, 1., (.5 - translucency) * 2.);
++  else g.fill *= 1. - (translucency - .5) * 1.2;
++  g.fill = clamp(g.fill, 0., 1.);
++
++  float incidence = 1.44 * refractionBand * (.75 + .25 * refractionBand);
++  float refractedAngle = asin(sin(incidence) / ior);
++  vec2 offset = normal * tan(incidence - refractedAngle) * (16. + 8. * depth) + flow * 5.;
++  vec2 displaced = screen + max(0., refraction) * (offset + g.bend);
++  vec2 overhang = max(-displaced, displaced - backdropSize);
++  vec2 lookup = mix(displaced, screen, smoothstep(0., 8., max(overhang.x, overhang.y)));
++  vec2 uv = lookup / backdropSize;
++  vec3 direct = max(lgOpticalDecode(lgSplitOpticalBackdrop(lgOpticalBackdrop(uv), uv, chromaticOffset)), 0.);
++  vec3 rear = direct;
++  float diffusion = g.scatter + .4 * g.roughness * (1. - g.fill);
++  if (diffusion > .01) {
++    vec2 spread = vec2(4.2, 2.8) * depth * (1. + 1.5 * g.scatter);
++    vec3 diffuse = .5 * (mineralLinearSample(lookup + spread, backdropSize)
++      + mineralLinearSample(lookup - spread, backdropSize));
++    rear = mix(direct, diffuse, clamp(diffusion, 0., 1.));
++  }
++
++  float illumination = dot(rear, lightWeights);
++  vec3 color = g.body * g.body * g.light * (g.fill + .19 * illumination) + g.gloss
++    + rear * exp(-g.absorption * depth * g.depth) * (1. - g.fill);
++  color += g.internal * (.61 + .39 * illumination);
++  if (g.metal > 0.) {
++    // Metals reflect their surroundings in their own colour.
++    vec3 surroundings = mineralLinearSample(screen + g.bend * 2. - normal * 12. * edge, backdropSize);
++    float envLight = dot(surroundings, lightWeights);
++    vec3 metallic = g.body * g.body * (.35 + .9 * envLight) + surroundings * g.body * .35;
++    color = mix(color, metallic * g.light + g.gloss, g.metal);
++  }
++  float f0 = (ior - 1.) / (ior + 1.);
++  float fresnel = mix(f0 * f0, 1., pow(1. - cos(incidence), 5.));
++  float keyLight = max(0., dot(normal, key));
++  vec3 sheen = mix(vec3(1.), g.body, .35 + .5 * g.metal);
++  color += sheen * (.22 + .78 * keyLight * keyLight) * (1. - .8 * g.roughness)
++    * (.35 * fresnel * edge + (.34 + .50 * fresnel) * rim);
++
++  // Keep the surface readable under the panel's text, as MineralGL does.
++  int lightness = geoLightness(profile, variant);
++  if (lightness < 0) lightness = opticalLightInk ? 0 : 1;
++  float lum = max(dot(color, lightWeights), .0001);
++  if (lightness == 1) {
++    float floorLight = .30;
++    color += max(0., floorLight - lum);
++  } else {
++    float ceiling = .155 + .31 * rim;
++    color *= min(1., ceiling / lum);
++  }
++  return clamp(color, 0., 1.);
++}
+diff --git a/src/backend/render/shaders/materials/host.glsl b/src/backend/render/shaders/materials/host.glsl
+new file mode 100644
+index 000000000..44c439381
+--- /dev/null
++++ b/src/backend/render/shaders/materials/host.glsl
+@@ -0,0 +1,67 @@
++// Mineral Glass materials in the compositor: what the shared material code expects from its host.
++// Lengths are logical pixels, y down. The look follows effect/shaders/{optical-backdrop,distort,finish,
++// highlight,optical-material}.glsl of Mineral Glass (GPL-3.0-or-later); the colour space is this compositor's.
++
++// refraction gain (1 = as calibrated), colour fringe gain (1 = as calibrated), light text (1) or dark (0), px per device px.
++uniform vec4 mat;
++// The frame's primaries -> linear sRGB, in which the stones are coloured, and back. Column-major.
++uniform mat3 mat_to_srgb;
++uniform mat3 mat_from_srgb;
++
++#define opticalLightInk (mat.z > 0.5)
++
++// The backdrop at the pixel itself: stands in where a sample falls outside the output.
++vec3 mat_here;
++
++vec3 lgOpticalDecode(vec3 c) {
++    return mat_to_srgb * (sign(c) * pow(abs(c), vec3(2.2)));
++}
++
++vec3 lgOpticalEncode(vec3 c) {
++    return pow(max(mat_from_srgb * c, vec3(0.0)), vec3(1.0 / 2.2));
++}
++
++vec3 lgOpticalBackdrop(vec2 uv) {
++    vec4 c = texture2D(tex, clamp(uv, 0.0, 1.0));
++    return mix(mat_here, c.rgb / max(c.a, 0.02), smoothstep(0.02, 0.2, c.a));
++}
++
++vec3 lgOpticalBackdropLinear(vec2 uv) {
++    return max(lgOpticalDecode(lgOpticalBackdrop(uv)), 0.0);
++}
++
++vec3 lgSplitOpticalBackdrop(vec3 color, vec2 uv, vec2 separation) {
++    if (dot(separation, separation) > 0.0) {
++        color.r = lgOpticalBackdrop(uv - separation).r;
++        color.b = lgOpticalBackdrop(uv + separation).b;
++    }
++    return color;
++}
++
++float lgRefractionFalloff(float inside, float bevel, float band) {
++    if (bevel <= 0.0 || band <= 0.0) return 0.0;
++    float edge = 1.0 - smoothstep(0.0, bevel, inside);
++    float refraction = 1.0 - smoothstep(0.0, band, inside);
++    return edge * edge * mix(edge, refraction, 0.5);
++}
++
++vec3 lgHighlight(vec3 color, float inside, vec2 normal, float width, float strength) {
++    float rim = 1.0 - smoothstep(0.0, max(width, 0.0001), inside);
++    float angular = 0.65 + 0.55 * clamp(-normal.y * 0.5 + 0.5, 0.0, 1.0);
++    return mix(color, vec3(0.87, 0.93, 1.0), clamp(rim * strength * angular, 0.0, 0.95));
++}
++
++// Keep text on the glass readable in both themes, whatever is behind and whatever the stone's own tone.
++vec3 lgOpticalInkContrast(vec3 c) {
++    if (opticalLightInk) {
++        float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
++#if PALE
++        // Mineral Glass turns the text dark on a pale stone; the text here is the theme's. A cap would
++        // flatten the stone to grey, so all of it gets darker and keeps its grain.
++        c *= 0.18 * pow(max(lum, 0.001), 0.8) / max(lum, 0.001);
++        lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
++#endif
++        return c * min(1.0, 0.18 / max(lum, 0.001));
++    }
++    return 0.22 + 0.78 * c;
++}
+diff --git a/src/backend/render/shaders/materials/import.py b/src/backend/render/shaders/materials/import.py
+new file mode 100755
+index 000000000..72e42b788
+--- /dev/null
++++ b/src/backend/render/shaders/materials/import.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-only
++"""Bring the still materials of Mineral Glass into the compositor.
++
++    import.py MINERAL_GLASS_CHECKOUT          writes the *.glsl files beside this script
++    import.py --check MINERAL_GLASS_CHECKOUT  exit 1 if they differ from what would be written
++
++The shaders stay as Mineral Glass has them. Only what GLSL ES 1.00 (the version of smithay's vertex shader,
++which a program's fragment shader has to share) lacks is rewritten: `switch` becomes if/else and the one
++transpose() of a constant is written out. Not taken: gem-cut, slime, riptide, retro (AGPL).
++"""
++import re
++import subprocess
++import sys
++from pathlib import Path
++
++FILES = {
++    "opal.glsl": ["fleck-optics.glsl", "gemstone-optics.glsl", "opal-material.glsl"],
++    "mineral.glsl": ["fleck-optics.glsl", "gemstone-optics.glsl", "mineral-material.glsl"],
++    "geological.glsl": ["geological-material.glsl"],
++}
++
++
++def closing(text, at):
++    """Index of the brace that closes the one at `at` (comments hold no braces in these files)."""
++    depth = 0
++    for i in range(at, len(text)):
++        depth += {"{": 1, "}": -1}.get(text[i], 0)
++        if depth == 0:
++            return i
++    raise ValueError("unbalanced braces")
++
++
++def chain(subject, body):
++    """The cases of one switch as an if/else chain."""
++    marks, depth = [], 0
++    for m in re.finditer(r"[{}]|\bcase\s+(\w+)\s*:|\bdefault\s*:|//[^\n]*", body):
++        token = m[0]
++        if token in "{}":
++            depth += 1 if token == "{" else -1
++        elif depth == 0 and not token.startswith("//"):
++            marks.append((m.start(), m.end(), m[1]))
++    out, labels = [], []
++    for n, (_, end, label) in enumerate(marks):
++        labels.append(label)
++        code = body[end : marks[n + 1][0] if n + 1 < len(marks) else len(body)].strip()
++        if not code:
++            continue  # falls through to the next label
++        if code.startswith("{"):
++            stop = closing(code, 0)
++            code, rest = code[1:stop].rstrip(), code[stop + 1 :].strip()
++            assert not rest or rest.startswith("//"), rest
++        code, breaks = re.subn(r"\n?\s*break;\s*$", "", code)
++        assert breaks or code.lstrip().startswith("return"), "a case that falls through: " + code[:80]
++        code = "    " + code if code.startswith("return") else code.strip("\n")
++        if None in labels:
++            assert n + 1 == len(marks), "default is not last"
++            out.append("{\n" + code + "\n  }")
++        else:
++            test = " || ".join(f"{subject} == {name}" for name in labels)
++            out.append(f"if ({test}) {{\n{code}\n  }}")
++        labels = []
++    return " else ".join(out)
++
++
++def es100(text):
++    while m := re.search(r"\bswitch\s*\((\w+)\)\s*\{", text):
++        end = closing(text, m.end() - 1)
++        text = text[: m.start()] + chain(m[1], text[m.end() : end]) + text[end + 1 :]
++    text = text.replace("transpose(mat2(.94,.34,-.34,.94))", "mat2(.94,-.34,.34,.94)")
++    assert not re.search(r"\btranspose\(|\bswitch\b|#version|\btexture\(", text)
++    return text
++
++
++def main():
++    args = sys.argv[1:]
++    check = args[:1] == ["--check"]
++    source = Path(args[check]) / "effect/shaders"
++    revision = subprocess.run(
++        ["git", "-C", source, "log", "-1", "--format=%h", "--", "."], capture_output=True, text=True, check=True
++    ).stdout.strip()
++    stale = []
++    for name, parts in FILES.items():
++        text = "".join((source / part).read_text().rstrip("\n") + "\n\n" for part in parts)
++        text = re.sub(r'^#include "([^"]+)"$', lambda m: (source / m[1]).read_text().rstrip("\n"), text, flags=re.M)
++        head = f"// Written by import.py from Mineral Glass ({', '.join(parts)}, revision {revision}). Do not edit.\n"
++        text = head + es100(text).rstrip("\n") + "\n"
++        target = Path(__file__).resolve().parent / name
++        if check:
++            if not target.exists() or target.read_text() != text:
++                stale.append(name)
++        else:
++            target.write_text(text)
++    if stale:
++        sys.exit("not as Mineral Glass has them: " + ", ".join(stale))
++
++
++main()
+diff --git a/src/backend/render/shaders/materials/mineral.glsl b/src/backend/render/shaders/materials/mineral.glsl
+new file mode 100644
+index 000000000..8d0615b38
+--- /dev/null
++++ b/src/backend/render/shaders/materials/mineral.glsl
+@@ -0,0 +1,886 @@
++// Written by import.py from Mineral Glass (fleck-optics.glsl, gemstone-optics.glsl, mineral-material.glsl, revision 5983116a). Do not edit.
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Refine the existing fleck color before its original coverage is applied.
++vec3 lgFleckColor(vec3 color, vec2 position, vec2 offset, float width, float seed,
++                  float coverage, float backdropLight, vec4 settings, bool crystalline)
++{
++    bool stripes = settings.x > 0.5 && settings.y > 0.0;
++    if (!stripes && settings.w <= 0.0) return color;
++
++    // Sample the continuous field before gating by subpixel fleck coverage.
++    vec2 pixelSpan = stripes ? fwidth(position) : vec2(0.0);
++    if (coverage <= 0.0) return color;
++    vec2 axis = normalize(1.0 - 4.0 * abs(fract(seed + vec2(0.0, 0.25)) - 0.5));
++    float across = dot(offset, axis) / width;
++    if (stripes) {
++        // Filter the projected phase in screen space. Use the continuous
++        // coordinates for derivatives so crossing a cell boundary is safe.
++        float footprint = dot(pixelSpan, abs(axis)) / width;
++        float resolved = 1.0 - smoothstep(0.19, 0.5, footprint / settings.z);
++        float triangle = 1.0 - 4.0 * abs(fract(across / settings.z + seed) - 0.5);
++        float band = triangle * (1.5 - 0.5 * triangle * triangle);
++        color *= 1.0 + 0.65 * settings.y * resolved * band;
++    }
++    if (settings.w > 0.0) {
++        float light = smoothstep(0.025, 0.90, backdropLight);
++        // Opal catches a broad pearly reflection; Sapphire has a narrow
++        // reflective facet. Neither shifts the fleck along a rainbow.
++        float facet = abs(across - 0.09);
++        float sheen = crystalline ? 1.0 - smoothstep(0.025, 0.17, facet)
++                                  : 1.0 - smoothstep(0.08, 0.56, facet);
++        float response = settings.w * light * (0.22 + 0.78 * sheen);
++        float peak = max(color.r, max(color.g, color.b));
++        color = mix(color, vec3(peak), (crystalline ? 0.075 : 0.12) * response);
++        color *= 1.0 + (crystalline ? 0.80 : 0.88) * response;
++    }
++    return color;
++}
++
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Shared gemstone optics. Keep this block in sync with OpalGL and Tahoe.
++// Settings: grain size (0.5–1.5), size randomness, iridescence, inclusions.
++float gemGrainSize(float seed, vec4 settings) {
++  return clamp(settings.x, .5, 1.5) * (1. + .30 * settings.y * (2. * seed - 1.));
++}
++
++vec3 gemFleckFlash(float view, float seed, bool ruby) {
++  float alignment = 1. - smoothstep(.035, .29, abs(view - (.79 * seed - .39)));
++  vec3 low = ruby ? vec3(.31,.012,.028) : vec3(.037,.04,.29);
++  vec3 high = ruby ? vec3(.57,.075,.18) : vec3(.036,.21,.44);
++  return mix(low, high, smoothstep(-.45, .45, view + .26 * seed)) * alignment;
++}
++
++vec3 gemSeed(vec2 cell) {
++  vec3 p = fract(mod(cell, 289.).xyx * vec3(.1031,.1030,.0973));
++  p += dot(p, p.yxz + 33.33);
++  return fract((p.xxy + p.yzz) * p.zyx);
++}
++
++vec4 gemInclusionPlane(vec2 point, float pixelWidth, float view, float amount,
++                       float depth, vec3 tint) {
++  vec2 grid = point / 38.;
++  vec3 seed = gemSeed(floor(grid));
++  if (seed.x >= amount * mix(.63, .38, depth)) return vec4(0.);
++  vec3 shape = gemSeed(floor(grid) + vec2(37., 91.));
++  vec2 offset = (fract(grid) - mix(vec2(.21), vec2(.79), seed.yz)) * 38.;
++  float size = mix(1.2, 3.05, shape.x) * mix(1., .69, depth);
++  float softness = .23 + .42 * depth + .54 * pixelWidth;
++  float extent = 1.34 * size + softness;
++  if (dot(offset, offset) > extent * extent) return vec4(0.);
++  float angle = 6.2831853 * shape.y;
++  vec2 axis = vec2(cos(angle), sin(angle));
++  vec2 p = vec2(dot(offset, axis), dot(offset, vec2(-axis.y, axis.x))) / size;
++  float distanceToChip;
++  if (shape.z < .23) {
++    distanceToChip = length(p) - .43; // mineral pinpoint
++  } else if (shape.z > .89) {
++    distanceToChip = max(abs(p.y) - .12 * (1. - .6 * p.x), abs(p.x) - 1.); // needle
++  } else {
++    distanceToChip = max(max(p.x - .62, -.85 - p.x),
++      max(abs(dot(p, vec2(.35,.94)) + .13 * shape.x) - .44,
++          abs(dot(p, vec2(.79,-.61))) - .62));
++  }
++  float coverage = 1. - smoothstep(-softness, softness, distanceToChip * size);
++  float plane = depth + .14 * (shape.x - .5);
++  float visibility = coverage * (1. - .49 * plane);
++  float facing = view + .32 * axis.x - .72 * (shape.x - .5);
++  float flash = (1. - smoothstep(.04, .27, abs(facing))) *
++    smoothstep(-.24, .26, dot(p, vec2(.63,-.78)));
++  return vec4(tint * visibility * (.083 + .47 * flash), .30 * visibility);
++}
++
++vec3 gemEmbeddedInclusions(vec3 color, vec2 local, float pixelWidth, float view,
++                           float amount, vec3 tint) {
++  if (amount <= 0.) return color;
++  vec2 parallax = vec2(5. + 9. * view, -3.);
++  vec4 near = gemInclusionPlane(local + .21 * parallax, pixelWidth, view, amount, .23, tint);
++  vec4 far = gemInclusionPlane(mat2(.94,.34,-.34,.94) * (local + .78 * parallax) +
++    vec2(41., 63.), pixelWidth, view, amount, .78, tint.zxy * .67 + tint * .33);
++  return (color * (1. - far.a) + far.rgb) * (1. - near.a) + near.rgb;
++}
++// End shared gemstone optics.
++
++// SPDX-License-Identifier: GPL-3.0-only
++// Adapted from LucipurrsDad/MineralGL, shaders/mineral.glsl (b4172b6).
++// The host supplies lgOpticalBackdropLinear and the compositor's SDF.
++// Positions, pane dimensions and radius are in logical pixels, y down.
++const int JADE = 0;
++const int PATINA = 1;
++const int SAPPHIRE = 2;
++const int AMBER = 3;
++const int LABRADORITE = 4;
++const int OBSIDIAN = 5;
++const int FLUORITE = 6;
++const int AGATE = 7;
++const int RUBY = 8;
++
++struct MineralOptics {
++  vec3 body;        // Substrate color in display space.
++  vec3 absorption;  // Wavelength-dependent extinction.
++  vec3 sheen;       // Reflecting interface in approximate linear light.
++  float ior;
++  float fill;
++  float scatter;
++};
++
++MineralOptics mineralOptics(int profile) {
++  if (profile == JADE) {
++    return MineralOptics(vec3(.75,.90,.79), vec3(.57,.28,.49),
++      vec3(.75,1.,.87), 1.54,.79,.47);
++  } else if (profile == PATINA) {
++    return MineralOptics(vec3(.31,.23,.18), vec3(.58,1.27,1.64),
++      vec3(1.,.48,.24), 1.53,.68,.24);
++  } else if (profile == SAPPHIRE) {
++    return MineralOptics(vec3(.07,.15,.35), vec3(2.45,1.55,.39),
++      vec3(.43,.68,1.), 1.76,.55,.04);
++  } else if (profile == RUBY) {
++    return MineralOptics(vec3(.32,.034,.085), vec3(.37,2.55,1.97),
++      vec3(1.,.47,.60), 1.76,.55,.04);
++  } else if (profile == AMBER) {
++    return MineralOptics(vec3(.55,.30,.10), vec3(.24,.86,2.53),
++      vec3(1.,.79,.45), 1.54,.54,.095);
++  } else if (profile == LABRADORITE) {
++    return MineralOptics(vec3(.10,.17,.19), vec3(1.49,1.19,.92),
++      vec3(.48,.92,1.), 1.56,.68,.16);
++  } else if (profile == FLUORITE) {
++    return MineralOptics(vec3(.77,.86,.87), vec3(.56,.35,.48),
++      vec3(.88,.79,1.), 1.43,.66,.10);
++  } else if (profile == AGATE) {
++    return MineralOptics(vec3(.85,.73,.62), vec3(.35,.69,.95),
++      vec3(1.,.79,.64), 1.54,.76,.33);
++  } else {
++    return MineralOptics(vec3(.065,.073,.087), vec3(2.02,1.86,1.65),
++      vec3(.84,.90,1.), 1.49,.54,0.); // Obsidian
++  }
++}
++
++float mineralHash(vec2 cell) {
++  vec3 p = fract(vec3(cell.xyx) * .1031);
++  p += dot(p, p.yzx + 33.33);
++  return fract((p.x + p.y) * p.z);
++}
++
++float mineralGrain(vec2 p) {
++  vec2 cell = floor(p);
++  vec2 f = fract(p);
++  vec2 w = f * f * (3. - 2. * f);
++  return mix(mix(mineralHash(cell), mineralHash(cell + vec2(1.,0.)), w.x),
++    mix(mineralHash(cell + vec2(0.,1.)), mineralHash(cell + 1.), w.x), w.y);
++}
++
++struct AmberInclusion {
++  vec3 transmission;
++  vec3 scatter;
++  vec2 bend;
++};
++
++float amberStroke(vec2 p, vec2 start, vec2 end, float root, float tip) {
++  vec2 axis = end - start;
++  float t = clamp(dot(p - start, axis) / dot(axis, axis), 0., 1.);
++  return length(p - start - t * axis) - mix(root, tip, t);
++}
++
++float amberOval(vec2 p, vec2 radii) {
++  return (length(p / radii) - 1.) * min(radii.x, radii.y);
++}
++
++float amberCoverage(float distance, float softness) {
++  return 1. - smoothstep(-softness, softness, distance);
++}
++
++float amberTwig(vec2 p, float shape) {
++  vec2 kink = vec2(-.25, .22 * (shape - .5));
++  vec2 joint = vec2(.27, -.18 + .18 * shape);
++  float branch = min(amberStroke(p, vec2(-.94,-.12), kink, .12, .09),
++    min(amberStroke(p, kink, joint, .09, .065),
++      amberStroke(p, joint, vec2(.94,.17), .065, .018)));
++  if (shape > .37) {
++    vec2 fork = vec2(.32,.39 + .16 * shape);
++    branch = min(branch, min(amberStroke(p, kink, fork, .064, .044),
++      amberStroke(p, fork, vec2(.59,.67), .044, .012)));
++  }
++  return branch;
++}
++
++float amberInsect(vec2 p, float shape) {
++  float body = min(amberOval(p - vec2(.33,0.), vec2(.42,.23)),
++    min(amberOval(p + vec2(.15,0.), vec2(.15,.19)),
++        amberOval(p + vec2(.42,0.), vec2(.125,.137))));
++  // Mirror the three articulated legs and one antenna. The slight skew
++  // gives the two sides different silhouettes without changing their count.
++  vec2 side = vec2(p.x + .23 * (shape - .5) * p.y, abs(p.y));
++  float front = min(amberStroke(side, vec2(-.24,.075), vec2(-.49,.30), .043, .031),
++                    amberStroke(side, vec2(-.49,.30), vec2(-.68,.53), .031, .013));
++  float middle = min(amberStroke(side, vec2(-.11,.133), vec2(-.15,.40), .043, .032),
++                     amberStroke(side, vec2(-.15,.40), vec2(.02,.66), .032, .015));
++  float hind = min(amberStroke(side, vec2(.05,.14), vec2(.24,.40), .048, .035),
++                   amberStroke(side, vec2(.24,.40), vec2(.56,.60), .035, .017));
++  float antenna = min(amberStroke(side, vec2(-.48,.087), vec2(-.69,.21), .027, .021),
++                      amberStroke(side, vec2(-.69,.21), vec2(-.95,.37), .021, .009));
++  return min(body, min(min(front, middle), min(hind, antenna)));
++}
++
++float amberFragment(vec2 p, float shape) {
++  // An intersection of asymmetric half planes gives a chipped convex polygon.
++  float sides = max(p.x - .56, -.78 - p.x);
++  float crowns = max(dot(p, vec2(-.36,.93)) - (.39 + .18 * shape),
++                     dot(p, vec2(.22,-.97)) - .43);
++  float cuts = max(dot(p, vec2(.71,.70)) - .46, dot(p, vec2(-.71,-.70)) - .52);
++  return max(sides, max(crowns, cuts));
++}
++
++float amberLeaf(vec2 p, float shape) {
++  p.y += .13 * p.x * p.x;
++  float width = (.33 + .14 * shape) * (1. - p.x * p.x);
++  // Uneven margins and a broken tip on one side.
++  width *= .94 + .09 * sin(p.x * 23. + shape * 5.);
++  return max(abs(p.y) - width, max(p.x - .83, -.90 - p.x + .36 * p.y));
++}
++
++AmberInclusion amberLayer(vec2 local, float pixelWidth, float viewAngle, vec3 settings,
++                           bool deep) {
++  AmberInclusion result = AmberInclusion(vec3(1.), vec3(0.), vec2(0.));
++  float pitch = deep ? 88. : 104.;
++  float layer = deep ? .78 : .23;
++  // Parallax is tied to coordinates and view angle, never to backdrop motion.
++  vec2 projected = local + vec2(8. + 15. * viewAngle, -7.) * layer * settings.z;
++  if (deep) projected = mat2(.94,.34,-.34,.94) * projected + vec2(41.,63.);
++  vec2 grid = projected / pitch;
++  vec2 cell = floor(grid) + (deep ? vec2(21.,17.) : vec2(5.,11.));
++  if (mineralHash(cell) >= min(.90, settings.x * (deep ? .35 : .43))) return result;
++
++  float kind = mineralHash(cell + vec2(31.,7.));
++  float shape = mineralHash(cell + vec2(14.,53.));
++  float scaleSeed = mineralHash(cell + vec2(67.,8.));
++  float baseSize = kind >= .957 ? mix(17., 22., scaleSeed) : mix(5.5, 12.5, scaleSeed);
++  baseSize *= deep ? .78 : 1.;
++  float size = baseSize * settings.y;
++  float plane = .12 + settings.z * (layer + .13 * (scaleSeed - .5));
++  float softness = (.32 + .90 * plane + .53 * pixelWidth) / size;
++  // Reserve room for the maximum size so the jittered centers stay put as
++  // inclusion size, anti-aliasing, or display scaling changes.
++  float margin = (1.13 * baseSize * 1.55 + 4.) / pitch;
++  vec2 jitter = vec2(mineralHash(cell + vec2(8.,24.)), mineralHash(cell + vec2(16.,4.)));
++  vec2 origin = mix(vec2(margin), vec2(1. - margin), jitter);
++  vec2 delta = (fract(grid) - origin) * (pitch / size);
++  // Each inclusion fits within its own cell at the supported size range.
++  // Reject surrounding pixels before the expensive shape work.
++  float extent = 1.13 + 2. * softness;
++  if (dot(delta, delta) > extent * extent) return result;
++  float angle = 6.2831853 * mineralHash(cell + vec2(39.,16.));
++  float c = cos(angle);
++  float s = sin(angle);
++  mat2 rotation = mat2(c,-s,s,c);
++  vec2 p = rotation * delta;
++  float visibility = exp(-1.37 * plane);
++  vec3 tint = mix(vec3(.35,.24,.14), vec3(.58,.41,.22), plane);
++  float mask;
++
++  if (kind < .28) {
++    vec2 axes = vec2(.58 + .29 * shape, .91 - .25 * shape);
++    vec2 normal = p / axes;
++    float r = length(normal);
++    float edge = 1. - smoothstep(.025, .19 + softness, abs(r - 1.));
++    float facing = dot(normal, normalize(rotation * vec2(-.54,-.84)));
++    float glow = smoothstep(-.05, .9, facing);
++    result.transmission -= visibility * edge * (1. - glow) * vec3(.31,.37,.39);
++    result.scatter = visibility * edge * glow * vec3(.59,.35,.14);
++    // Refract the same backdrop sampled by the surrounding resin.
++    float lens = 1. - smoothstep(.72, 1. + softness, r);
++    result.bend = -delta * size * .30 * lens * visibility;
++    if (deep) result.bend = mat2(.94,-.34,.34,.94) * result.bend;
++    return result;
++  }
++
++  if (kind < .64) {
++    if (shape > .68) {
++      float fiber = min(amberStroke(p, vec2(-.90,.15), vec2(-.06,-.28), .06, .046),
++                        amberStroke(p, vec2(-.06,-.28), vec2(.80,-.01), .046, .012));
++      fiber = min(fiber, amberStroke(p, vec2(-.49,.40), vec2(.58,.14), .04, .012));
++      mask = .68 * amberCoverage(fiber, softness);
++    } else {
++      mask = .79 * amberCoverage(amberLeaf(p, shape), softness);
++      float vein = amberStroke(p, vec2(-.88,.0), vec2(.66,-.05), .047, .012);
++      result.scatter = visibility * mask * amberCoverage(vein, softness) * vec3(.17,.092,.031);
++    }
++    tint = mix(vec3(.34,.33,.14), vec3(.61,.44,.22), shape);
++  } else if (kind < .795) {
++    mask = amberCoverage(amberTwig(p, shape), softness);
++  } else if (kind < .957) {
++    mask = amberCoverage(amberFragment(p, shape), softness) * mix(.50, .96, shape);
++    float facet = smoothstep(-.16, .045, dot(p, vec2(.67,-.74)));
++    tint = mix(vec3(.43,.58,.51), vec3(.67,.31,.14), shape);
++    result.scatter = mask * visibility * facet * mix(vec3(.04,.079,.064), vec3(.27,.13,.037), shape);
++  } else {
++    mask = amberCoverage(amberInsect(p, shape), softness);
++    tint = vec3(.19,.11,.063);
++    if (shape > .40) {
++      vec2 wing = vec2(p.x, abs(p.y)) - vec2(.19,.31);
++      wing.y -= .49 * wing.x;
++      float membrane = amberCoverage(amberOval(wing, vec2(.50,.21)), softness) * (1. - mask);
++      result.scatter = membrane * visibility * vec3(.11,.081,.043);
++      result.transmission -= membrane * visibility * vec3(.12,.16,.16);
++    }
++  }
++  result.transmission *= mix(vec3(1.), tint, mask * visibility);
++  return result;
++}
++
++// --- JadeGL and PatinaGL detail -------------------------------------------
++// Keep this block in sync with FabGUI (static/mineralGL/mineral.glsl).
++// Five vectors of settings, all in 0..1 unless noted. Hosts that do not pass
++// them get mineralDetailDefaults().
++//   JadeGL    a: green hue, milk tone, inclusion tone, white coverage
++//             b: inclusion density, inclusion size, inclusion complexity, boundary sharpness
++//             c: vein intensity, internal depth, translucency, light scattering
++//             d: material opacity, refraction (0..2), frost in px (0..12), unused
++//             e: green saturation (0..2), surface polish, unused, unused
++//   PatinaGL  a: patina coverage, copper hue, patina hue, pale deposits
++//             b: grain intensity, grain scale in px (1..8), pattern size in px (40..260), boundary sharpness
++//             c: boundary complexity, surface relief, copper reflectivity, patina roughness
++//             d: material opacity, refraction (0..2), frost in px (0..12), unused
++//             e: unused
++struct MineralDetail {
++  vec4 a;
++  vec4 b;
++  vec4 c;
++  vec4 d;
++  vec4 e;
++};
++
++struct MineralBody {
++  vec3 body;     // display-space substrate colour
++  vec3 sheen;    // reflecting interface
++  float fill;    // how much of the pixel is substrate rather than backdrop
++  float scatter; // diffusion of the transmitted backdrop
++  float light;   // relief shading multiplier around 1
++  float gloss;   // extra specular, added in linear light
++};
++
++MineralDetail mineralDetailDefaults(int profile) {
++  if (profile == PATINA) {
++    return MineralDetail(vec4(.58, .5, .5, .45), vec4(.55, 2.6, 120., .72),
++      vec4(.7, .55, .6, .7), vec4(.9, 1., 0., 0.), vec4(0.));
++  }
++  return MineralDetail(vec4(.5, .5, .5, .42), vec4(.5, .5, .6, .62),
++    vec4(.5, .6, .55, .5), vec4(.88, 1., 0., 0.), vec4(1., .6, 0., 0.));
++}
++
++// Four octaves of value noise, each rotated so the lattice never lines up.
++float mineralFbm(vec2 p) {
++  float sum = 0., weight = .5;
++  for (int octave = 0; octave < 4; octave++) {
++    sum += weight * mineralGrain(p);
++    p = mat2(1.6, 1.2, -1.2, 1.6) * p + vec2(17.3, 5.1);
++    weight *= .5;
++  }
++  return sum / .9375;
++}
++
++// Thin bright ridges where a noise field crosses its midpoint: veins, cracks.
++float mineralRidge(vec2 p) {
++  return 1. - abs(2. * mineralFbm(p) - 1.);
++}
++
++// Scattered round particles: one candidate per cell, with a random radius.
++float mineralSpecks(vec2 p, float amount, float softness) {
++  vec2 cell = floor(p);
++  vec2 f = fract(p);
++  float present = step(1. - amount, mineralHash(cell + 3.7));
++  vec2 centre = .25 + .5 * vec2(mineralHash(cell + 11.3), mineralHash(cell + 29.1));
++  float radius = .10 + .22 * mineralHash(cell + 41.9);
++  return present * (1. - smoothstep(radius - softness, radius + softness, length(f - centre)));
++}
++
++// High-frequency grain that fades out before it can alias: two octaves at a
++// chosen pixel size, attenuated as that size approaches the pixel footprint.
++float mineralFineGrain(vec2 local, float size, float pixelWidth) {
++  float visible = smoothstep(1.2, 2.6, size / max(pixelWidth, .0001));
++  float grain = .62 * mineralGrain(local / size + 91.7) + .38 * mineralGrain(local / (size * .47) + 13.1);
++  return (grain - .5) * visible;
++}
++
++MineralBody patinaBody(vec2 local, float pixelWidth, float seed, MineralDetail s) {
++  float coverage = clamp(s.a.x, 0., 1.);
++  float sharp = clamp(s.b.w, 0., 1.);
++  float complexity = clamp(s.c.x, 0., 1.);
++  vec2 p = local / clamp(s.b.z, 40., 260.) + vec2(seed * 1.37, seed * .71);
++
++  // Oxidation field: warped fbm for the big interconnected regions, ridges
++  // for branching fingers, a finer octave for eroded edges.
++  vec2 warp = vec2(mineralFbm(p * 1.3 + 4.1), mineralFbm(p * 1.3 + vec2(31.7, 12.9))) - .5;
++  vec2 q = p + warp * (.35 + 1.1 * complexity);
++  float broad = mineralFbm(q);
++  float branches = mineralRidge(q * 2.3 + 7.7);
++  float erosion = mineralFbm(q * 6.1 + 2.9);
++  float field = broad + complexity * (.20 * (branches - .62) + .16 * (erosion - .5));
++  float threshold = mix(.84, .22, coverage);
++  float width = mix(.20, .012, sharp);
++  float oxide = smoothstep(threshold - width, threshold + width, field);
++  // Small isolated deposits on bare metal and small islands of copper in the patina.
++  // Irregular blots rather than discs: a fine noise field cut near its peaks,
++  // more common close to the main boundary than far from it.
++  float near = 1. - smoothstep(0., .30, abs(field - threshold));
++  float blots = mineralFbm(q * 9.5 + 5.);
++  float cut = mix(.80, .66, complexity) - .10 * near;
++  float island = smoothstep(cut, cut + .02 + .10 * (1. - sharp), blots);
++  oxide = max(oxide, island * coverage);
++  float pits = mineralFbm(q * 8.3 + 37.);
++  float bare = smoothstep(cut + .03, cut + .05 + .10 * (1. - sharp), pits);
++  oxide *= 1. - bare * (1. - .55 * coverage);
++  float thickness = smoothstep(threshold, threshold + .30, field) * oxide;
++  float edgeBand = 4. * oxide * (1. - oxide);
++
++  // Exposed copper: reddish-brown to bright salmon, brushed scratches, and a
++  // dark tarnish halo where oxidation is starting.
++  float tone = mineralFbm(p * 3.7 + 19.);
++  float hue = clamp(s.a.y, 0., 1.);
++  vec3 copperDark = mix(vec3(.36, .13, .075), vec3(.34, .19, .09), hue);
++  vec3 copperBright = mix(vec3(.80, .36, .23), vec3(.84, .50, .22), hue);
++  vec3 copper = mix(copperDark, copperBright, smoothstep(.2, .85, tone));
++  float scratch = mineralGrain(vec2(dot(local, vec2(.94, .34)) / 1.7, dot(local, vec2(-.34, .94)) / 46.) + seed);
++  float scratches = smoothstep(.86, .97, scratch) * smoothstep(1.2, 2.4, 1.7 / max(pixelWidth, .0001))
++    * smoothstep(.35, .7, mineralGrain(p * 5.1 + 61.));
++  copper = mix(copper, copperBright * 1.08, scratches * .28);
++  float tarnish = smoothstep(threshold - .22, threshold, field) * (1. - oxide);
++  copper = mix(copper, vec3(.16, .085, .06), tarnish * .62);
++
++  // Verdigris: teal body, turquoise where it is thick, pale chalky deposits,
++  // dark crevices, and mineral grain.
++  float patinaHue = clamp(s.a.z, 0., 1.);
++  vec3 teal = mix(vec3(.12, .46, .34), vec3(.09, .42, .50), patinaHue);
++  vec3 turquoise = mix(vec3(.42, .86, .64), vec3(.34, .84, .86), patinaHue);
++  float mottle = mineralFbm(q * 4.3 + 53.);
++  vec3 verdigris = mix(teal, turquoise, smoothstep(.25, .8, .55 * mottle + .45 * thickness));
++  float pale = smoothstep(.50, .70, mineralFbm(q * 7.9 + 71.)) * clamp(s.a.w, 0., 1.);
++  verdigris = mix(verdigris, vec3(.86, .97, .90), pale * (.45 + .5 * thickness));
++  float crevice = smoothstep(.55, .9, mineralRidge(q * 5.3 + 23.)) * thickness;
++  verdigris *= 1. - .42 * crevice;
++  float grain = mineralFineGrain(local, clamp(s.b.y, 1., 8.), pixelWidth);
++  verdigris *= 1. + 1.25 * clamp(s.b.x, 0., 1.) * grain;
++  copper *= 1. + .28 * clamp(s.b.x, 0., 1.) * grain;
++
++  vec3 body = mix(copper, verdigris, oxide);
++  body *= 1. - .30 * edgeBand * (1. - thickness);
++
++  // Relief: the deposit stands proud of the metal. Light it from the top left
++  // using the slope of the oxidation height.
++  float height = oxide * (.6 + .4 * thickness) + .18 * grain * oxide;
++  vec2 slope = vec2(dFdx(height), dFdy(height)) / max(pixelWidth, .0001);
++  float light = 1. + clamp(s.c.y, 0., 1.) * clamp(dot(slope, vec2(.54, .84)) * 2.6, -.45, .55);
++
++  float reflect = clamp(s.c.z, 0., 1.);
++  float rough = clamp(s.c.w, 0., 1.);
++  vec3 sheen = mix(vec3(1., .52, .30) * (.35 + 1.1 * reflect), vec3(.45, .82, .70) * (1. - .85 * rough), oxide);
++  // A soft metallic glow on bare copper, broken up by the scratches.
++  float gloss = (1. - oxide) * reflect * (.030 + .075 * scratches + .04 * smoothstep(.55, .9, tone));
++  return MineralBody(body, sheen, mix(.90, .84, oxide), mix(.10, .30, oxide), light, gloss);
++}
++
++MineralBody jadeBody(vec2 local, float pixelWidth, float seed, vec2 parallax, MineralDetail s) {
++  float sharp = clamp(s.b.w, 0., 1.);
++  float complexity = clamp(s.b.z, 0., 1.);
++  float depth = clamp(s.c.y, 0., 1.);
++  vec2 p = local / 120. + vec2(seed * .93, seed * 1.61);
++  vec2 warp = vec2(mineralFbm(p * 1.1 + 9.3), mineralFbm(p * 1.1 + vec2(27.1, 3.3))) - .5;
++  vec2 q = p + warp * (.5 + .7 * complexity);
++
++  // Green body: mint where thin, emerald, then forest where the stone is dense.
++  float density = mineralFbm(q * .9 + 3.);
++  float hue = clamp(s.a.x, 0., 1.);
++  vec3 mint = mix(vec3(.74, .92, .70), vec3(.68, .92, .80), hue);
++  vec3 emerald = mix(vec3(.30, .68, .30), vec3(.16, .64, .44), hue);
++  vec3 forest = mix(vec3(.11, .40, .15), vec3(.05, .36, .25), hue);
++  vec3 green = mix(mint, emerald, smoothstep(.30, .56, density));
++  green = mix(green, forest, smoothstep(.56, .80, density));
++
++  // Milky regions: a crisp core with a soft diffused halo, so the boundary is
++  // defined in places and melts into the green in others.
++  float milkField = mineralFbm(q * 1.5 + vec2(41., 17.)) + .10 * (mineralFbm(q * 5.5 + 7.) - .5);
++  float milkAt = mix(.80, .30, clamp(s.a.w, 0., 1.));
++  float core = smoothstep(milkAt, milkAt + mix(.16, .012, sharp), milkField);
++  float halo = smoothstep(milkAt - .20, milkAt + .06, milkField);
++  float milk = max(core, .42 * halo);
++  vec3 milkColour = mix(vec3(.95, .96, .88), vec3(.90, .97, .93), clamp(s.a.y, 0., 1.));
++  milkColour *= 1. - .07 * (mineralFbm(q * 6.3 + 59.) - .5) * 2.;
++
++  // Veins: pale threads through the green, branching along ridges.
++  float veinField = mineralRidge(q * 2.1 + vec2(13., 67.));
++  float veinWidth = mix(.05, .012, sharp);
++  float veins = smoothstep(1. - veinWidth * 2.2, 1. - veinWidth * .4, veinField)
++    * smoothstep(.3, .6, mineralFbm(q * .8 + 23.)) * clamp(s.c.x, 0., 1.);
++
++  // Inclusions at two depths. The far layer is larger, softer and shifted by
++  // the view, which is what makes them read as inside the stone.
++  float amount = clamp(s.b.x, 0., 1.);
++  float size = mix(1.7, .65, clamp(s.b.y, 0., 1.));
++  float soft = mix(.10, .02, sharp);
++  vec2 nearP = q * size;
++  vec2 farP = (q + parallax * (.05 + .22 * depth)) * size * .72 + 31.;
++  float clusterAt = mix(.80, .50, amount);
++  float nearCluster = smoothstep(clusterAt, clusterAt + soft + .03, mineralFbm(nearP * 1.9 + 5.));
++  float farCluster = smoothstep(clusterAt - .02, clusterAt + .14 + soft, mineralFbm(farP * 1.9 + 77.));
++  float branching = smoothstep(.90, .97, mineralRidge(nearP * 3.1 + 19.)) * complexity
++    * smoothstep(clusterAt - .25, clusterAt, mineralFbm(nearP * 1.9 + 5.));
++  float specks = mineralSpecks(nearP * 9. + 3., (.05 + .25 * amount) * (.4 + .6 * complexity), soft * 1.5 + .03);
++  float farSpecks = mineralSpecks(farP * 6. + 47., .04 + .2 * amount, .14);
++  float mottled = smoothstep(.55, .75, mineralFbm(nearP * 7.3 + 91.)) * complexity * .35;
++  float nearInk = clamp(nearCluster + branching + specks + mottled * nearCluster, 0., 1.);
++  float farInk = clamp(farCluster + farSpecks, 0., 1.) * (.35 + .4 * depth);
++  float ink = clamp(nearInk + farInk * (1. - nearInk), 0., 1.) * (1. - .85 * core);
++  vec3 inkColour = mix(vec3(.10, .34, .10), vec3(.05, .30, .20), clamp(s.a.z, 0., 1.));
++  // Clusters are denser at their heart and thin toward the edge.
++  inkColour *= 1. - .28 * smoothstep(.2, .8, mineralFbm(nearP * 4.7 + 9.));
++
++  vec3 body = mix(green, milkColour, milk);
++  body = mix(body, mix(milkColour, mint, .35), veins * (1. - core) * .8);
++  body = mix(body, inkColour, ink);
++  float speckle = mineralFineGrain(local, 2.2, pixelWidth);
++  body *= 1. + .10 * speckle * (1. - milk);
++  float grey = dot(body, vec3(.2126, .7152, .0722));
++  body = clamp(mix(vec3(grey), body, clamp(s.e.x, 0., 2.)), 0., 1.);
++
++  // Milk and inclusions are dense; clear green lets the backdrop through.
++  float translucency = clamp(s.c.z, 0., 1.);
++  float fill = mix(.86 - .42 * translucency, .95, max(milk * .85, ink));
++  float scatter = clamp(.15 + .75 * clamp(s.c.w, 0., 1.) + .2 * milk, 0., 1.);
++  float polish = clamp(s.e.y, 0., 1.);
++  // A broad soft highlight across the polished face.
++  float band = dot(local / 120., vec2(.50, .86)) + .35 * (density - .5);
++  float gloss = polish * .055 * pow(.5 + .5 * sin(band * 2.4 + seed), 6.) * (1. - .5 * ink);
++  return MineralBody(body, vec3(.80, 1., .88) * (.45 + .9 * polish), fill, scatter, 1., gloss);
++}
++// --- end of JadeGL and PatinaGL detail -------------------------------------
++
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Shared by MineralGL and the geological stones. Distances are in cell space.
++struct GeoCell {
++  float f1;     // distance to the nearest site
++  float f2;     // distance to the second nearest site
++  vec2 id;      // lattice cell of the nearest site
++  vec2 offset;  // from the point to the nearest site
++};
++
++// Cellular noise on a jittered lattice: grains, crystals, bubbles, clasts.
++GeoCell geoCells(vec2 p, float jitter) {
++  vec2 cell = floor(p);
++  GeoCell result = GeoCell(8., 8., vec2(0.), vec2(0.));
++  for (int j = -1; j <= 1; j++) {
++    for (int i = -1; i <= 1; i++) {
++      vec2 id = cell + vec2(float(i), float(j));
++      vec2 site = id + .5 + jitter * (vec2(mineralHash(id + 1.7), mineralHash(id + 9.3)) - .5);
++      vec2 offset = site - p;
++      float distance = length(offset);
++      if (distance < result.f1) {
++        result.f2 = result.f1;
++        result.f1 = distance;
++        result.id = id;
++        result.offset = offset;
++      } else if (distance < result.f2) {
++        result.f2 = distance;
++      }
++    }
++  }
++  return result;
++}
++
++// Labradorite: the graphite matrix and cleavage planes stay put. Only the
++// light returned by each stack of feldspar lamellae changes with the view.
++vec3 labradoriteFlash(vec2 local, float pixelWidth, float seed, float view, float spectralOffset,
++                      out vec3 body, out float fill) {
++  vec2 p = mat2(.857, .515, -.515, .857) * local + vec2(107., 127.) * seed;
++  float cloud = mineralFbm(p / 92. + 4.6);
++  float chips = mineralFbm(p / 17. + 31.7);
++  float grain = mineralFineGrain(p, 2.7, pixelWidth);
++  vec2 drift = vec2(mineralGrain(p / 59. + 51.), cloud) - .5;
++  vec2 fault = p + drift * vec2(40., 21.) + vec2(3., 6.) * (chips - .5);
++  GeoCell plate = geoCells(fault / vec2(193., 97.), .95);
++  float tilt = mineralHash(plate.id + 7.3);
++  float habit = mineralHash(plate.id + 32.4);
++  float tint = mineralHash(plate.id + 19.1);
++
++  // Parallel twins in one crystal, interrupted at the next fracture. Fine
++  // striae follow the same axis; taper them out below the pixel footprint.
++  float rotation = .45 * (habit - .36) - 1.34 * step(.72, habit);
++  vec2 axis = vec2(cos(rotation), sin(rotation));
++  vec2 uv = mat2(axis.x, axis.y, -axis.y, axis.x) * p;
++  uv.y += 2.1 * (cloud - .5) + .65 * (chips - .5);
++  float pitch = 7. + 15. * tint;
++  float bundle = uv.y / pitch + 8. * habit;
++  float aa = max(.32, .72 * pixelWidth);
++  vec2 group = plate.id + vec2(floor(bundle + .5), .71);
++  float twin = mix(mineralHash(group - vec2(1.,0.)), mineralHash(group),
++    smoothstep(-aa, aa, pitch * (fract(bundle + .5) - .5)));
++  float fibres = mineralGrain(uv / vec2(36., 1.6) + 6.1);
++  float streak = (fibres - .5) * smoothstep(1., 1.7, 1.6 / pixelWidth);
++  float zoning = mineralGrain(uv / vec2(74., 16.) + 7.5);
++  float band = .57 * zoning + .22 * twin + .21 * chips;
++
++  // A chipped dark core with a glint on the surviving lip. A second set
++  // of hairline splits cuts across the twins, not through the whole slab.
++  float seam = (plate.f2 - plate.f1) * 50.;
++  float ragged = (chips - .5) * 2.4 + grain;
++  float joint = seam - max(0., ragged + .42);
++  float crack = 1. - smoothstep(-aa, aa, joint);
++  float lip = (1. - smoothstep(.15, .85 + aa, abs(joint - 1.1))) * smoothstep(.36, .68, chips);
++  float plane = (p.x + .24 * p.y + 12. * cloud + ragged) / 65.;
++  float shift = mineralHash(vec2(floor(plane), 14.3));
++  float split = (fract(plane) - .16 - .68 * shift) * 65.;
++  float lengthMask = smoothstep(.34, .62, cloud + .19 * ragged + .28 * (shift - .5));
++  float fissure = (1. - smoothstep(.11, .53 + aa, abs(split))) * lengthMask;
++  float pits = smoothstep(.69, .83, chips + .25 * grain + .18 * streak);
++  float broken = max(crack, max(fissure, pits));
++
++  // Patches of smoky matrix interrupt the planes, with fine shreds of
++  // unaltered feldspar left in the transition zone.
++  float density = mineralFbm((uv + drift * 33.) / vec2(68., 34.) + 29.);
++  float field = .61 * density + .39 * cloud + .24 * (chips - .5) + .085 * (streak + grain);
++  float clear = smoothstep(.37, .42, field);
++  float slate = clamp(.49 * cloud + .27 * density + .24 * band + .29 * grain + .22 * streak, 0., 1.);
++  body = mix(vec3(.027,.038,.060), vec3(.33,.34,.35), slate * slate);
++  float veil = smoothstep(.6, .77, chips + .1 * grain) * (1. - clear * .8);
++  body += vec3(.11,.12,.12) * veil;
++  body *= 1. - .72 * broken;
++  fill = mix(.88, .99, broken);
++
++  // The interference peak travels across a plate; neighbouring twins have
++  // different normals. The same boundary clips both the core and its halo.
++  float angle = .63 * view - 1.49 * (tilt - .5) + .37 * (twin - .5)
++    + dot(plate.offset, vec2(.43,-.24)) + .16 * (zoning - .5);
++  float flash = 1. - smoothstep(.01, .48, abs(angle));
++  float halo = 1. - smoothstep(.14, .66, abs(angle));
++  float strength = (.85 * flash + .15 * halo) * (.07 + .93 * clear)
++    * max(0., .64 + .96 * (band - .42) + .47 * streak + .33 * grain);
++  float hue = .32 * tint + .42 * zoning + .26 * density + .58 * angle + .14 * streak;
++  vec3 blue = mix(vec3(.030,.060,.59), vec3(.014,.27,1.18), smoothstep(.21, .48, hue));
++  blue = mix(blue, vec3(.042,.56,.74), smoothstep(.45, .76, hue));
++  float gold = smoothstep(.77, .86, .34 * tint + .41 * twin + .25 * density + .16 * streak + .21 * angle);
++  // One shared, piecewise spectral ramp. Move only the colour lookup,
++  // leaving the angular envelope, striae and original blue endpoint intact.
++  float phase = clamp(spectralOffset + .32 * (hue - .5) * spectralOffset, 0., 1.);
++  vec3 fire = mix(blue, vec3(.014,.79,.59), smoothstep(0., .30, phase));
++  fire = mix(fire, vec3(.11,.85,.13), smoothstep(.30, .52, phase));
++  fire = mix(fire, vec3(1.08,.58,.028), smoothstep(.52, .76, phase));
++  fire = mix(fire, vec3(1.28,.055,.012), smoothstep(.76, 1., phase));
++  fire = mix(fire, vec3(.76,.36,.060), gold);
++  float fleck = smoothstep(.70, .92, chips + .73 * grain + .36 * streak);
++  float glint = lip * (.13 + flash) + .41 * fleck
++    + .21 * (1. - smoothstep(0., .84 + aa, abs(split - 1.))) * lengthMask;
++  return (fire * strength + vec3(.21,.26,.29) * glint) * (1. - broken);
++}
++
++// Conchoidal fracture: shell-shaped ripple fronts spreading from scattered
++// impact points, as on a broken face of glass. Returns the relief's effect on
++// light (x, a multiplier around 1) and gloss (y), and how far the ripples
++// bend the transmitted backdrop (bend, px).
++vec2 mineralConchoidal(vec2 p, float amount, out vec2 bend) {
++  vec2 q = p * .55 + 41.;
++  vec2 cell = floor(q);
++  float nearest = 8.;
++  vec2 offset = vec2(0.), id = vec2(0.);
++  for (int j = -1; j <= 1; j++) {
++    for (int i = -1; i <= 1; i++) {
++      vec2 c = cell + vec2(float(i), float(j));
++      vec2 site = c + .5 + .9 * (vec2(mineralHash(c + 1.7), mineralHash(c + 9.3)) - .5);
++      float distance = length(site - q);
++      if (distance < nearest) { nearest = distance; offset = q - site; id = c; }
++    }
++  }
++  float h = mineralHash(id + 6.);
++  vec2 away = normalize(offset + vec2(.001));
++  float sector = smoothstep(-.2, .5, dot(away, vec2(cos(6.2831853 * h), sin(6.2831853 * h))));
++  float ripple = sin(nearest * 28. - 4. * h) * sector * (1. - smoothstep(.4, .9, nearest));
++  bend = away * ripple * amount * 7.;
++  return vec2(1. + .22 * ripple * amount * dot(away, vec2(.54, .84)),
++              .04 * amount * sector * pow(max(0., ripple), 6.));
++}
++
++vec3 mineralLinearSample(vec2 point, vec2 size) {
++  return lgOpticalBackdropLinear(clamp(point / size, 0., 1.));
++}
++
++vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
++                  vec2 screen, vec2 backdropSize, int profile, float bevel,
++                  float refractionBand, float bezel, vec2 chromaticOffset,
++                  float refraction, float viewAngle, vec3 amberSettings, vec4 flecks,
++                  vec4 gemstone,
++                  float seed, MineralDetail detail) {
++  MineralOptics optics = mineralOptics(profile);
++  bool ruby = profile == RUBY;
++  float edge = bevel > 0. ? 1. - smoothstep(0., bevel, -edgeDistance) : 0.;
++  float rim = bezel > 0. ? 1. - smoothstep(.022 * bezel, .1125 * bezel, -edgeDistance) : 0.;
++  vec2 p = local / 72.;
++  vec2 broadScale = profile == AMBER ? vec2(.66,.86) : vec2(1.);
++  float broad = mineralGrain(p * broadScale + vec2(8.,19.));
++  float fine = mineralGrain(p * 2.6 + vec2(31.,6.));
++  float depth = .76 + .49 * (.68 * broad + .32 * fine);
++  vec2 flow = vec2(broad - .5, fine - .5);
++  AmberInclusion inclusions = AmberInclusion(vec3(1.), vec3(0.), vec2(0.));
++  if (profile == AMBER && amberSettings.x > 0.) {
++    vec3 settings = clamp(amberSettings, vec3(0.,.5,0.), vec3(2.,1.55,1.));
++    float angle = clamp(viewAngle, -1., 1.);
++    AmberInclusion near = amberLayer(local, pixelWidth, angle, settings, false);
++    AmberInclusion far = amberLayer(local, pixelWidth, angle, settings, true);
++    inclusions = AmberInclusion(near.transmission * far.transmission,
++      near.scatter + near.transmission * far.scatter, near.bend + far.bend);
++  }
++  float incidence = 1.44 * refractionBand * (.75 + .25 * refractionBand);
++  float refractedAngle = asin(sin(incidence) / optics.ior);
++  vec2 offset = normal * tan(incidence - refractedAngle) * (16. + 8. * depth) + flow * 5.;
++  // ObsidianGL keeps its geology settings in the second and third groups:
++  // b = (variant, scale, banding, translucency), c = (polish, fracture).
++  vec2 shell = vec2(1., 0.);
++  if (profile == OBSIDIAN && detail.c.y > 0.) {
++    vec2 shellBend;
++    shell = mineralConchoidal(p, clamp(detail.c.y, 0., 1.), shellBend);
++    offset += shellBend;
++  }
++  bool detailed = profile == JADE || profile == PATINA;
++  if (detailed) refraction *= clamp(detail.d.y, 0., 2.);
++  vec2 displaced = screen + max(0., refraction) * (offset + inclusions.bend);
++  vec2 overhang = max(-displaced, displaced - backdropSize);
++  vec2 lookup = mix(displaced, screen, smoothstep(0., 8., max(overhang.x, overhang.y)));
++  vec2 uv = lookup / backdropSize;
++  vec3 direct = max(lgOpticalDecode(lgSplitOpticalBackdrop(lgOpticalBackdrop(uv), uv, chromaticOffset)), 0.);
++  vec3 rear = direct;
++  if (optics.scatter > 0.) {
++    vec2 d = vec2(4.2, 2.8) * depth;
++    vec3 diffuse = .5 * (mineralLinearSample(lookup + d, backdropSize)
++      + mineralLinearSample(lookup - d, backdropSize));
++    rear = mix(direct, diffuse, optics.scatter);
++  }
++  float frost = detailed ? clamp(detail.d.z, 0., 12.) : 0.;
++  if (frost > 0.) {
++    // Frost: four more taps on a rotated cross, wide enough to blur detail.
++    vec2 fx = vec2(frost, frost * .38), fy = vec2(-frost * .38, frost);
++    vec3 blurred = .25 * (mineralLinearSample(lookup + fx, backdropSize) + mineralLinearSample(lookup - fx, backdropSize)
++      + mineralLinearSample(lookup + fy, backdropSize) + mineralLinearSample(lookup - fy, backdropSize));
++    rear = mix(rear, blurred, .8);
++  }
++
++  vec3 body = optics.body;
++  vec3 internal = vec3(0.);
++  float fill = optics.fill;
++  float surfaceLight = 1.;
++  float gloss = 0.;
++  if (profile == JADE) {
++      MineralBody stone = jadeBody(local, pixelWidth, seed, normal * edge + vec2(viewAngle, 0.), detail);
++      body = stone.body;
++      fill = stone.fill;
++      optics.sheen = stone.sheen;
++      surfaceLight = stone.light;
++      gloss = stone.gloss;
++      if (stone.scatter > 0.) {
++        vec2 d = vec2(5.5, 3.6) * depth * (.4 + stone.scatter);
++        rear = mix(rear, .5 * (mineralLinearSample(lookup + d, backdropSize)
++          + mineralLinearSample(lookup - d, backdropSize)), stone.scatter * .7);
++      }
++  } else if (profile == PATINA) {
++      MineralBody metal = patinaBody(local, pixelWidth, seed, detail);
++      body = metal.body;
++      fill = metal.fill;
++      optics.sheen = metal.sheen;
++      surfaceLight = metal.light;
++      gloss = metal.gloss;
++  } else if (profile == SAPPHIRE || profile == RUBY) {
++      vec2 lattice = mat2(.94,.34,-.34,.94) * p * 1.52 + .85 * flow;
++      vec2 cell = floor(lattice);
++      vec2 seed = vec2(mineralHash(cell), mineralHash(cell + 23.));
++      vec2 localCut = fract(lattice) - .5 - (seed - .5) * .25;
++      vec2 cut = abs(localCut * vec2(1.09,.88));
++      float facet = max(cut.x, .64 * cut.x + .82 * cut.y);
++      float grain = gemGrainSize(seed.y, gemstone);
++      float reach = min(.37, .31 * grain);
++      float inclusion = (1. - smoothstep(.14 * grain, reach, facet)) * smoothstep(.25,.77,seed.x);
++      float zoning = .5 + .5 * cos(9. * dot(p,vec2(.54,-.61)) + 1.5 * broad);
++      body = mix(ruby ? vec3(.23,.018,.060) : vec3(.055,.14,.36),
++                 ruby ? vec3(.68,.068,.13) : vec3(.12,.31,.64),
++                 .38 * zoning + .62 * inclusion);
++      float backdropLight = dot(direct, vec3(.2126,.7152,.0722));
++      internal = lgFleckColor(ruby ? vec3(.36,.013,.042) : vec3(.018,.064,.39), lattice, localCut, 2. * reach,
++        seed.y, inclusion, backdropLight, flecks, true) * inclusion * fine;
++      if (gemstone.z > 0.) {
++        float view = viewAngle + .33 * normal.x * edge;
++        internal += gemFleckFlash(view, seed.y, ruby) * inclusion * gemstone.z * .28;
++      }
++  } else if (profile == AMBER) {
++      float ribbons = mineralGrain(vec2(.72 * p.x + .36 * fine, 1.35 * p.y + .25 * p.x));
++      float swirls = smoothstep(.12,.88,.72 * broad + .28 * ribbons);
++      body = mix(vec3(.60,.28,.075), vec3(.92,.60,.16), swirls);
++      body = mix(body, vec3(1.,.78,.28), .54 * smoothstep(.49,.90,swirls));
++      optics.absorption = mix(vec3(.34,.95,2.45), vec3(.12,.54,1.71), swirls);
++      fill -= .12 * swirls;
++  } else if (profile == LABRADORITE) {
++      internal = labradoriteFlash(local, pixelWidth, seed, viewAngle + .41 * normal.x * edge, detail.a.w, body, fill);
++  } else if (profile == OBSIDIAN) {
++      float banding = 2. * clamp(detail.b.z, 0., 1.);
++      float flowLine = pow(.5 + .5 * sin(5. * p.y + 3.3 * broad + 1.7 * p.x), 6.);
++      body += vec3(.08,.075,.07) * flowLine * fine * banding;
++      // Thin regions, at the bevel and where the flow thins out, let a smoky
++      // brown light through.
++      float thin = clamp(detail.b.w, 0., 1.) * max(edge, .7 * smoothstep(.62, .92, broad));
++      depth *= 1. - .6 * thin;
++      fill -= .3 * thin;
++      optics.absorption = mix(optics.absorption, vec3(1.15, 1.35, 1.7), thin);
++      surfaceLight = shell.x;
++      gloss = shell.y + .05 * pow(clamp(detail.c.x, 0., 1.), 3.) * flowLine;
++  } else if (profile == FLUORITE) {
++      float layers = fract(.61 * p.x - 1.4 * p.y + .24 * broad);
++      float stratum = smoothstep(.12,.29,layers) * (1. - smoothstep(.63,.87,layers));
++      vec3 pale = mix(vec3(.69,.84,.96), vec3(.86,.96,.76), fine);
++      body = mix(pale, vec3(.81,.69,.93), stratum * .88);
++      fill -= .14 * (1. - stratum);
++  } else if (profile == AGATE) {
++      vec2 origin = vec2(1.7,-.75);
++      float ring = length((p - origin) * vec2(.72,1.12)) + .19 * broad + .07 * fine;
++      float rings = .5 + .5 * cos(23. * ring);
++      float hairline = pow(.5 + .5 * cos(46. * ring + .54), 9.);
++      body = mix(vec3(.76,.57,.38), vec3(.94,.89,.82), smoothstep(.19,.83,rings));
++      body += .05 * hairline;
++      fill -= .20 * (1. - rings);
++  }
++
++  vec3 lightWeights = vec3(.2126,.7152,.0722);
++  float illumination = dot(rear, lightWeights);
++  if (detailed) fill *= clamp(detail.d.x, 0., 1.);
++  vec3 color = body * body * surfaceLight * (fill + .19 * illumination) + gloss +
++    rear * exp(-optics.absorption * depth) * (1. - fill);
++  color += internal * (.61 + .39 * illumination);
++  if (profile == SAPPHIRE || ruby) {
++    color = gemEmbeddedInclusions(color, local, pixelWidth, viewAngle + .33 * normal.x * edge,
++      gemstone.w, ruby ? vec3(.85,.15,.31) : vec3(.14,.37,.87));
++  }
++  if (profile == AMBER) {
++    color = color * inclusions.transmission + inclusions.scatter * (.59 + .41 * illumination);
++  }
++  float f0 = (optics.ior - 1.) / (optics.ior + 1.);
++  float fresnel = mix(f0 * f0, 1., pow(1. - cos(incidence), 5.));
++  float key = max(0., dot(normal, vec2(-.54,-.84)));
++  color += optics.sheen * (.22 + .78 * key * key)
++    * (.35 * fresnel * edge + (.34 + .50 * fresnel) * rim);
++
++  bool pale = profile == JADE || profile == FLUORITE || profile == AGATE;
++  float lum = dot(color, lightWeights);
++  // Jade keeps its dark inclusions: a lower floor than the other pale stones,
++  // lifted by scaling so they stay deep green and do not turn grey.
++  float floorLight = profile == JADE ? .17 : pale ? .36 : .008;
++  if (profile == JADE) {
++    color = max(color, vec3(.004, .016, .006)) * max(1., floorLight / max(lum, .0001));
++  } else {
++    color += max(0., floorLight - lum);
++  }
++  lum = max(lum, floorLight);
++  if (profile == AMBER) {
++    // Compress the resin's luminance gradually, preserving variation in the
++    // gold while keeping the interior dark enough for white UI text.
++    float excess = max(0., lum - .105);
++    float compressed = min(lum, .105) + (.096 + .34 * rim) * (1. - exp(-7.5 * excess));
++    color *= min(1., compressed / lum);
++  } else {
++    // Give verdigris and labradorescence room above the dark stone base.
++    float limit = profile == PATINA ? .27 : profile == LABRADORITE ? .23 : .155;
++    float ceiling = pale ? 1. : limit + .31 * rim;
++    color *= min(1., ceiling / lum);
++  }
++  return clamp(color, 0., 1.);
++}
+diff --git a/src/backend/render/shaders/materials/opal.glsl b/src/backend/render/shaders/materials/opal.glsl
+new file mode 100644
+index 000000000..b8b1695f5
+--- /dev/null
++++ b/src/backend/render/shaders/materials/opal.glsl
+@@ -0,0 +1,273 @@
++// Written by import.py from Mineral Glass (fleck-optics.glsl, gemstone-optics.glsl, opal-material.glsl, revision 5983116a). Do not edit.
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Refine the existing fleck color before its original coverage is applied.
++vec3 lgFleckColor(vec3 color, vec2 position, vec2 offset, float width, float seed,
++                  float coverage, float backdropLight, vec4 settings, bool crystalline)
++{
++    bool stripes = settings.x > 0.5 && settings.y > 0.0;
++    if (!stripes && settings.w <= 0.0) return color;
++
++    // Sample the continuous field before gating by subpixel fleck coverage.
++    vec2 pixelSpan = stripes ? fwidth(position) : vec2(0.0);
++    if (coverage <= 0.0) return color;
++    vec2 axis = normalize(1.0 - 4.0 * abs(fract(seed + vec2(0.0, 0.25)) - 0.5));
++    float across = dot(offset, axis) / width;
++    if (stripes) {
++        // Filter the projected phase in screen space. Use the continuous
++        // coordinates for derivatives so crossing a cell boundary is safe.
++        float footprint = dot(pixelSpan, abs(axis)) / width;
++        float resolved = 1.0 - smoothstep(0.19, 0.5, footprint / settings.z);
++        float triangle = 1.0 - 4.0 * abs(fract(across / settings.z + seed) - 0.5);
++        float band = triangle * (1.5 - 0.5 * triangle * triangle);
++        color *= 1.0 + 0.65 * settings.y * resolved * band;
++    }
++    if (settings.w > 0.0) {
++        float light = smoothstep(0.025, 0.90, backdropLight);
++        // Opal catches a broad pearly reflection; Sapphire has a narrow
++        // reflective facet. Neither shifts the fleck along a rainbow.
++        float facet = abs(across - 0.09);
++        float sheen = crystalline ? 1.0 - smoothstep(0.025, 0.17, facet)
++                                  : 1.0 - smoothstep(0.08, 0.56, facet);
++        float response = settings.w * light * (0.22 + 0.78 * sheen);
++        float peak = max(color.r, max(color.g, color.b));
++        color = mix(color, vec3(peak), (crystalline ? 0.075 : 0.12) * response);
++        color *= 1.0 + (crystalline ? 0.80 : 0.88) * response;
++    }
++    return color;
++}
++
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Shared gemstone optics. Keep this block in sync with OpalGL and Tahoe.
++// Settings: grain size (0.5–1.5), size randomness, iridescence, inclusions.
++float gemGrainSize(float seed, vec4 settings) {
++  return clamp(settings.x, .5, 1.5) * (1. + .30 * settings.y * (2. * seed - 1.));
++}
++
++vec3 gemFleckFlash(float view, float seed, bool ruby) {
++  float alignment = 1. - smoothstep(.035, .29, abs(view - (.79 * seed - .39)));
++  vec3 low = ruby ? vec3(.31,.012,.028) : vec3(.037,.04,.29);
++  vec3 high = ruby ? vec3(.57,.075,.18) : vec3(.036,.21,.44);
++  return mix(low, high, smoothstep(-.45, .45, view + .26 * seed)) * alignment;
++}
++
++vec3 gemSeed(vec2 cell) {
++  vec3 p = fract(mod(cell, 289.).xyx * vec3(.1031,.1030,.0973));
++  p += dot(p, p.yxz + 33.33);
++  return fract((p.xxy + p.yzz) * p.zyx);
++}
++
++vec4 gemInclusionPlane(vec2 point, float pixelWidth, float view, float amount,
++                       float depth, vec3 tint) {
++  vec2 grid = point / 38.;
++  vec3 seed = gemSeed(floor(grid));
++  if (seed.x >= amount * mix(.63, .38, depth)) return vec4(0.);
++  vec3 shape = gemSeed(floor(grid) + vec2(37., 91.));
++  vec2 offset = (fract(grid) - mix(vec2(.21), vec2(.79), seed.yz)) * 38.;
++  float size = mix(1.2, 3.05, shape.x) * mix(1., .69, depth);
++  float softness = .23 + .42 * depth + .54 * pixelWidth;
++  float extent = 1.34 * size + softness;
++  if (dot(offset, offset) > extent * extent) return vec4(0.);
++  float angle = 6.2831853 * shape.y;
++  vec2 axis = vec2(cos(angle), sin(angle));
++  vec2 p = vec2(dot(offset, axis), dot(offset, vec2(-axis.y, axis.x))) / size;
++  float distanceToChip;
++  if (shape.z < .23) {
++    distanceToChip = length(p) - .43; // mineral pinpoint
++  } else if (shape.z > .89) {
++    distanceToChip = max(abs(p.y) - .12 * (1. - .6 * p.x), abs(p.x) - 1.); // needle
++  } else {
++    distanceToChip = max(max(p.x - .62, -.85 - p.x),
++      max(abs(dot(p, vec2(.35,.94)) + .13 * shape.x) - .44,
++          abs(dot(p, vec2(.79,-.61))) - .62));
++  }
++  float coverage = 1. - smoothstep(-softness, softness, distanceToChip * size);
++  float plane = depth + .14 * (shape.x - .5);
++  float visibility = coverage * (1. - .49 * plane);
++  float facing = view + .32 * axis.x - .72 * (shape.x - .5);
++  float flash = (1. - smoothstep(.04, .27, abs(facing))) *
++    smoothstep(-.24, .26, dot(p, vec2(.63,-.78)));
++  return vec4(tint * visibility * (.083 + .47 * flash), .30 * visibility);
++}
++
++vec3 gemEmbeddedInclusions(vec3 color, vec2 local, float pixelWidth, float view,
++                           float amount, vec3 tint) {
++  if (amount <= 0.) return color;
++  vec2 parallax = vec2(5. + 9. * view, -3.);
++  vec4 near = gemInclusionPlane(local + .21 * parallax, pixelWidth, view, amount, .23, tint);
++  vec4 far = gemInclusionPlane(mat2(.94,.34,-.34,.94) * (local + .78 * parallax) +
++    vec2(41., 63.), pixelWidth, view, amount, .78, tint.zxy * .67 + tint * .33);
++  return (color * (1. - far.a) + far.rgb) * (1. - near.a) + near.rgb;
++}
++// End shared gemstone optics.
++
++// SPDX-License-Identifier: GPL-3.0-only
++// Adapted from LucipurrsDad/OpalGL, shaders/opal.glsl (66bd5c0).
++// Coordinates are logical pixels; the host supplies the compositor's SDF.
++struct OpalMaterial {
++  vec4 tintAndNight; // artist tint multiplier (RGB), day/night interpolation
++  vec4 optics;      // substrate density, IOR, refraction, scattering
++  vec4 mineral;     // optical depth, spectral intensity, scale (px), complexity
++  vec4 surface;     // internal parallax, reflectivity, edge width (px), highlight
++};
++
++float mineralNoise(vec2 p) {
++  vec2 cell = floor(p);
++  vec2 f = fract(p);
++  // Four lattice gradients and cubic interpolation, packed by corner.
++  vec4 x = mod(cell.x + vec4(0., 1., 0., 1.), 289.);
++  vec4 y = mod(cell.y + vec4(0., 0., 1., 1.), 289.);
++  vec4 hash = mod((34. * x + 10.) * x + y, 289.);
++  hash = mod((34. * hash + 10.) * hash, 289.);
++  vec4 gx = mix(vec4(-1.), vec4(1.), step(vec4(.5), fract(hash / 7.)));
++  vec4 gy = mix(vec4(-1.), vec4(1.), step(vec4(.5), fract(hash / 17.)));
++  vec4 n = gx * (f.x - vec4(0., 1., 0., 1.)) + gy * (f.y - vec4(0., 0., 1., 1.));
++  vec2 blend = f * f * (3. - 2. * f);
++  return clamp(.5 + .5 * mix(mix(n.x, n.y, blend.x), mix(n.z, n.w, blend.x), blend.y), 0., 1.);
++}
++
++vec3 spectralBands(float wavelength) {
++  // Overlapping bands in linear RGB: violet, electric blue, cyan, emerald, amber.
++  float violet = 1. - smoothstep(.06, .24, wavelength);
++  float amber = smoothstep(.68, .91, wavelength);
++  float green = smoothstep(.24, .53, wavelength) * (1. - .60 * smoothstep(.72, 1., wavelength));
++  float blue = 1. - smoothstep(.35, .69, wavelength);
++  return vec3(.55 * violet + amber, .86 * green, blue + .06 * amber);
++}
++
++vec3 mineralPocket(vec2 position, float footprint, float formation, float angle,
++                   float night, float illumination, float backdropLight, vec4 flecks, vec4 gemstone) {
++  // Jitter each pocket's center, proportions and hue. Its silhouette stays
++  // inside the cell; staggering the layers hides the underlying lattice.
++  vec2 cell = mod(floor(position), 289.);
++  vec3 seed = fract(cell.xyx * vec3(.1031, .1030, .0973));
++  seed += dot(seed, seed.yxz + 33.33);
++  seed = fract((seed.xxy + seed.yzz) * seed.zyx);
++  vec2 offset = fract(position) - .5 - (seed.xy - .5) * .17;
++  offset.x += offset.y * (.32 * seed.z - .16);
++  vec2 facet = abs(offset * mix(vec2(.86), vec2(1.37), seed.yx));
++  float distanceToCore = max(facet.x, .55 * facet.x + .89 * facet.y);
++
++  float reach = mix(.15, .28, seed.x) * gemGrainSize(seed.y, gemstone);
++  float body = 1. - smoothstep(.41 * reach, reach, distanceToCore);
++  float core = 1. - smoothstep(.12 * reach, .49 * reach, distanceToCore);
++  float bodyLight = smoothstep(.32, .73, formation) * mix(.47, .78, illumination);
++  float coreLight = smoothstep(.53, .79, formation + .23 * (seed.y - .5))
++    * mix(.49, .84, night) * (1. - .30 * illumination);
++
++  float hue = mix(.04 + .70 * seed.z, .04 + .63 * seed.z, night) + angle * gemstone.z;
++  hue = mix(hue, .94, smoothstep(.91, .98, seed.z));
++  // Let the fine layers fade out when they no longer resolve on the display.
++  float detail = (1. - smoothstep(.20, .58, footprint)) *
++    smoothstep(0., .075, .5 - max(abs(fract(position.x) - .5), abs(fract(position.y) - .5)));
++  float coverage = body * bodyLight + core * coreLight;
++  vec3 color = lgFleckColor(spectralBands(hue), position, offset, 2. * reach,
++    seed.z, coverage * detail, backdropLight, flecks, false);
++  return color * coverage * detail;
++}
++
++vec3 linearBackdrop(vec2 position, vec2 size) {
++  return lgOpticalBackdropLinear(clamp(position / size, vec2(0.), vec2(1.)));
++}
++
++vec3 shadeOpal(vec2 local, float distanceToEdge, vec2 normal, float pixelWidth,
++               vec2 screen, vec2 backdropSize, OpalMaterial material,
++               float refractionBand, float bezel, vec2 chromaticOffset, vec4 flecks, vec4 gemstone) {
++  float bevel = material.surface.z;
++  float edge = bevel > 0. ? 1. - smoothstep(0., bevel, -distanceToEdge) : 0.;
++  float rim = edge * edge;
++  float night = material.tintAndNight.w;
++
++  // Use the larger gradient fields for refraction and density. Their
++  // variations also change which of the smaller pockets catch the light.
++  float scale = max(material.mineral.z, 1.);
++  vec2 p = local / scale;
++  vec2 warp = vec2(mineralNoise(p * .61), mineralNoise(p * .77 + vec2(19., 43.))) - .5;
++  vec2 parallax = material.surface.x * (.15 * vec2(-.53, -.85) + .34 * normal * edge + .39 * warp);
++  vec2 mineralPoint = p * 1.45 + 1.8 * warp;
++  float shallow = mineralNoise(mineralPoint * vec2(1.28, .94) + parallax);
++  mat2 rotateLayer = mat2(.81, .59, -.59, .81);
++  float middle = mineralNoise(rotateLayer * (mineralPoint * 1.63 + 2.2 * parallax) + vec2(41., 11.));
++  float deep = mineralNoise(mineralPoint * vec2(2.95, 2.35) + 3.7 * parallax + vec2(4., 17.));
++  float complexity = material.mineral.w;
++  float structure = clamp(mix(shallow, .52 * shallow + .32 * middle + .16 * deep, complexity), 0., 1.);
++  float depth = material.mineral.x * mix(.74, 1.40, structure);
++  float density = material.optics.x;
++  float ior = max(1., material.optics.y);
++
++  // Match LiquidGL's rounded-box Snell refraction, with a weaker refractive
++  // field through the body driven by the same density formations.
++  float incidence = mix(refractionBand, rim * rim * refractionBand, .26) * mix(1.38, 1.51, structure);
++  float transmittedAngle = asin(sin(incidence) / ior);
++  vec2 bend = normal * tan(incidence - transmittedAngle);
++  bend += (1. - 1. / ior) * (warp * 1.8 + vec2(shallow - .5, middle - .5) * .43);
++  vec2 displaced = screen + bend * material.optics.z * (13. + 12. * depth);
++  vec2 outside = max(-displaced, displaced - backdropSize);
++  vec2 samplePoint = mix(displaced, screen, smoothstep(0., 8., max(outside.x, outside.y)));
++  vec2 uv = samplePoint / backdropSize;
++  vec3 direct = max(lgOpticalDecode(lgSplitOpticalBackdrop(lgOpticalBackdrop(uv), uv, chromaticOffset)), 0.);
++
++  float scatter = clamp(material.optics.w * mix(.96, .64, night) *
++    mix(.65, 1.12, structure) * (.80 + .20 * density), 0., 1.);
++  vec3 light = direct;
++  if (scatter > 0.) {
++    vec2 spread = (1.5 + 5. * depth) * vec2(.81, .59);
++    vec3 scattered = .5 * (linearBackdrop(samplePoint + spread, backdropSize)
++      + linearBackdrop(samplePoint - spread, backdropSize));
++    light = mix(direct, scattered, .45 * scatter);
++  }
++
++  vec3 absorption = mix(vec3(.54, .39, .30), vec3(2.44, 1.91, 1.58), night);
++  vec3 transmission = exp(-absorption * depth * density);
++  vec3 tint = material.tintAndNight.rgb;
++  vec3 substrate = mix(vec3(.91, .94, .96), vec3(.073, .084, .12), night) * tint;
++  substrate *= substrate;
++  float illumination = dot(light, vec3(.2126, .7152, .0722));
++  float filling = mix(.71 + .18 * scatter, .56 + .30 * scatter, night);
++  vec3 color = light * transmission * (1. - filling);
++  color += substrate * (filling + .12 * illumination - .11 * structure * density);
++
++  // Each projected layer has its own footprint and parallax. Smaller, more
++  // attenuated pockets appear underneath the brighter near-surface ones.
++  vec2 lightDirection = vec2(-.53, -.85);
++  float angle = .185 * rim * dot(normal, lightDirection);
++  vec2 pocketPoint = 2.18 * p + 1.5 * warp;
++  float footprint = 2.18 * pixelWidth / scale;
++  float backdropLight = dot(direct, vec3(.2126, .7152, .0722));
++  vec3 shallowPocket = mineralPocket(pocketPoint + .55 * parallax + vec2(7., 13.), footprint,
++    shallow + .14 * (deep - .5), angle, night, illumination, backdropLight, flecks, gemstone);
++  vec3 middlePocket = mineralPocket(rotateLayer * (1.34 * pocketPoint + 1.8 * parallax) + vec2(31., 19.), 1.34 * footprint,
++    middle + .17 * (shallow - .5), -.64 * angle, night, illumination, backdropLight, flecks, gemstone) * (.69 + .31 * transmission);
++  vec3 deepPocket = mineralPocket(1.92 * pocketPoint + 3.65 * parallax + vec2(13., 61.), 1.92 * footprint,
++    deep + .20 * (middle - .5), -1.3 * angle, night, illumination, backdropLight, flecks, gemstone) * (.44 + .56 * transmission);
++  float spectralDepth = material.mineral.y * (1. - exp(-1.5 * depth));
++  // A faint, coherent scattering bed connects nearby pockets to the stone.
++  float mineralCloud = smoothstep(.35, .76, structure);
++  vec3 cloudColor = mix(vec3(.074, .24, .41), vec3(.24, .11, .37), clamp(warp.x + .5, 0., 1.));
++  color += cloudColor * mineralCloud * spectralDepth * mix(.15, .11, night);
++  color += (shallowPocket + complexity * (.78 * middlePocket + .54 * deepPocket))
++    * spectralDepth * mix(.68, .72, night);
++  color = gemEmbeddedInclusions(color, local, pixelWidth, .36 * rim * dot(normal, lightDirection), gemstone.w,
++    mix(vec3(.15,.42,.50), vec3(.26,.63,.51), night));
++
++  float f0 = (ior - 1.) / (ior + 1.);
++  float fresnel = mix(f0 * f0, 1., pow(1. - cos(incidence), 5.));
++  float key = max(0., dot(normal, lightDirection));
++  float polishedRim = bezel > 0. ? 1. - smoothstep(.03 * bezel, .36 * bezel, -distanceToEdge) : 0.;
++  float edgeLight = (.14 + .86 * key * key) * .49 * fresnel * rim;
++  float glint = (.24 + .76 * key * key) * (.54 + .50 * fresnel) * polishedRim;
++  color += material.surface.y * material.surface.w * mix(1., .76, night)
++    * (edgeLight + glint) * mix(vec3(.86, .93, 1.), direct, .13);
++
++  // Keep the surface usable behind text even with an all-white or all-black
++  // source. The bounds converge briefly where the foreground palette flips.
++  vec3 luminanceWeights = vec3(.2126, .7152, .0722);
++  float luminance = dot(color, luminanceWeights);
++  float dayMix = min(2. * night, 1.);
++  float nightMix = max(2. * night - 1., 0.);
++  float floorLight = mix(mix(.44, .203, dayMix), .012, nightMix);
++  float ceiling = mix(mix(.96 + .04 * polishedRim, .23, dayMix),
++    .12 + .04 * rim + .32 * polishedRim, nightMix);
++  color += max(0., floorLight - luminance);
++  color *= min(1., ceiling / max(max(luminance, floorLight), .001));
++  return clamp(color, 0., 1.);
++}
+diff --git a/src/backend/render/shaders/materials/shade.glsl b/src/backend/render/shaders/materials/shade.glsl
+new file mode 100644
+index 000000000..4b1a8ccb2
+--- /dev/null
++++ b/src/backend/render/shaders/materials/shade.glsl
+@@ -0,0 +1,46 @@
++// One pixel of glass. `d` is negative inside; `screen` is the pixel's place in the blurred copy, `extent` its size.
++vec3 mat_shade(vec2 local, vec2 size, float d, vec2 normal, vec2 screen, vec2 extent) {
++    float reference = min(size.x, size.y);
++    float bevel = 0.10 * reference;
++    float bezel = 0.025 * reference;
++    float band = 0.10 * reference;
++    float inside = max(-d, 0.0);
++    float falloff = lgRefractionFalloff(inside, bevel, band);
++    vec2 fringe = normal * (0.0125 * reference * mat.y * falloff) / extent;
++    float refraction_band = 1.0 - smoothstep(0.0, band, inside);
++    float px = mat.w;
++    vec3 c;
++#if MATERIAL == 0
++    // Acrylic: a clear pane whose circular rim bends the backdrop.
++    float rim = 1.0 - clamp(inside / bevel, 0.0, 1.0);
++    float crown = 1.0 - sqrt(max(0.0, 1.0 - rim * rim));
++    vec2 uv = (screen - normal * 0.032 * mat.x * falloff * (3.5 * band + 16.0 * bezel * crown)) / extent;
++    c = lgOpticalDecode(lgSplitOpticalBackdrop(lgOpticalBackdrop(uv), uv, fringe));
++#elif MATERIAL == 2 || MATERIAL == 3
++    OpalMaterial preset = OpalMaterial(vec4(1.0, 1.0, 1.0, MATERIAL == 3 ? 1.0 : 0.0), P_OPTICS, P_DETAIL,
++        vec4(P_SURFACE.xy, bevel, P_SURFACE.w));
++    preset.optics.z *= mat.x;
++    c = shadeOpal(local, d, normal, px, screen, extent, preset, refraction_band, bezel, fringe, P_FLECKS, P_GEMSTONE);
++#elif MATERIAL >= 16
++    c = shadeGeological(local, size, d, normal, px, screen, extent, MATERIAL - 16, bevel, refraction_band, bezel,
++        fringe, mat.x, 0.0, P_SURFACE, P_FLECKS.xy, 0.0);
++#else
++    c = shadeMineral(local, d, normal, px, screen, extent, MATERIAL - 4, bevel, refraction_band, bezel, fringe,
++        mat.x, 0.0, P_DETAIL.xyz, P_FLECKS, P_GEMSTONE, 7.0,
++        MineralDetail(P_DETAIL, P_SURFACE, P_FLECKS, P_GEMSTONE, P_EXTRA));
++#endif
++    c = lgOpticalInkContrast(c);
++    if (inside < bezel) c = lgHighlight(c, inside, normal, bezel, 0.1);
++    return lgOpticalEncode(c);
++}
++
++// Distance to the rounded box (negative inside) and the outward normal. radii: top left, top right, bottom right, bottom left.
++vec3 mat_box(vec2 p, vec2 b, vec4 radii) {
++    float r = p.x > 0.0 ? (p.y > 0.0 ? radii.z : radii.y) : (p.y > 0.0 ? radii.w : radii.x);
++    r = min(r, min(b.x, b.y));
++    vec2 q = abs(p) - b + r;
++    vec2 corner = max(q, 0.0);
++    float len = length(corner);
++    vec2 n = len > 0.001 ? corner / len : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
++    return vec3(min(max(q.x, q.y), 0.0) + len - r, n * vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0));
++}
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index 0b63be975..c01d52380 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -1,5 +1,7 @@
+ use std::{
+     borrow::{Borrow, BorrowMut},
++    cell::RefCell,
++    collections::HashMap,
+     sync::{LazyLock, Mutex},
+ };
+ 
+@@ -24,11 +26,12 @@ use smithay::{
+     },
+     wayland::compositor::SurfaceData,
+ };
+-use tracing::trace;
++use cosmic_comp_color::primaries::{BT709, rgb_to_rgb};
++use tracing::{info, trace, warn};
+ 
+ use crate::{
+     backend::render::{
+-        color, element::AsGlowRenderer, glass,
++        color, element::AsGlowRenderer, glass, materials::Material,
+         wayland::clipped_surface::CLIPPING_SHADER,
+     },
+     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
+@@ -109,19 +112,7 @@ impl BlurShaders {
+ 
+         let lens = renderer.compile_custom_texture_shader(
+             glass::lens_shader(CLIPPING_SHADER),
+-            &[
+-                UniformName::new("geo_size", UniformType::_2f),
+-                UniformName::new("corner_radius", UniformType::_4f),
+-                UniformName::new("input_to_geo", UniformType::Matrix3x3),
+-                UniformName::new("noise", UniformType::_1f),
+-                UniformName::new("lens", UniformType::_4f),
+-                UniformName::new("lens2", UniformType::_4f),
+-                UniformName::new("lens3", UniformType::_4f),
+-                UniformName::new("lens4", UniformType::_4f),
+-            ]
+-            .into_iter()
+-            .chain(color::uniform_names())
+-            .collect::<Vec<_>>(),
++            &draw_uniform_names(),
+         )?;
+ 
+         Ok(BlurShaders { up, down, lens })
+@@ -137,6 +128,64 @@ impl BlurShaders {
+     }
+ }
+ 
++/// The uniforms of the draw shaders, the lens and the materials alike.
++fn draw_uniform_names() -> Vec<UniformName<'static>> {
++    [
++        ("geo_size", UniformType::_2f),
++        ("corner_radius", UniformType::_4f),
++        ("input_to_geo", UniformType::Matrix3x3),
++        ("noise", UniformType::_1f),
++        ("lens", UniformType::_4f),
++        ("lens2", UniformType::_4f),
++        ("lens3", UniformType::_4f),
++        ("lens4", UniformType::_4f),
++        ("mat", UniformType::_4f),
++        ("mat_to_srgb", UniformType::Matrix3x3),
++        ("mat_from_srgb", UniformType::Matrix3x3),
++    ]
++    .into_iter()
++    .map(|(name, ty)| UniformName::new(name, ty))
++    .chain(color::uniform_names())
++    .collect()
++}
++
++/// The materials' draw shaders, each compiled when it is first needed. `None`: it does not compile here.
++#[derive(Default)]
++pub struct MaterialShaders(RefCell<HashMap<Material, Option<GlesTexProgram>>>);
++
++impl MaterialShaders {
++    /// The shader of `material`, or `None` if this driver refuses it (the lens is drawn instead).
++    fn get<R: AsGlowRenderer>(renderer: &mut R, material: Material) -> Option<GlesTexProgram> {
++        let gles = BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut());
++        let known = gles
++            .egl_context()
++            .user_data()
++            .get::<MaterialShaders>()?
++            .0
++            .borrow()
++            .get(&material)
++            .cloned();
++        if let Some(program) = known {
++            return program;
++        }
++        let started = std::time::Instant::now();
++        let source = material.shader(CLIPPING_SHADER, glass::LENS_UNIFORMS);
++        let program = match gles.compile_custom_texture_shader(source, &draw_uniform_names()) {
++            Ok(program) => {
++                info!("Glass material {} compiled in {:?}", material.key(), started.elapsed());
++                Some(program)
++            }
++            Err(err) => {
++                warn!("Glass material {} does not compile, drawing the lens: {err}", material.key());
++                None
++            }
++        };
++        let shaders = gles.egl_context().user_data().get::<MaterialShaders>()?;
++        shaders.0.borrow_mut().insert(material, program.clone());
++        program
++    }
++}
++
+ type BlurTexture<T> = Mutex<Option<T>>;
+ 
+ #[derive(Debug)]
+@@ -148,7 +197,8 @@ pub struct BlurState {
+     pub passes: usize,
+     pub region: Vec<Rectangle<i32, Logical>>,
+     /// The lens uniforms last drawn with: a change is damage.
+-    pub lens: ([f32; 4], [f32; 4], [f32; 4], [f32; 4]),
++    pub lens: [[f32; 4]; 5],
++    pub material: Option<Material>,
+     pub commit: CommitCounter,
+ }
+ 
+@@ -164,7 +214,8 @@ impl Default for BlurState {
+             offset: 0.,
+             passes: 0,
+             region: Vec::new(),
+-            lens: ([0.; 4], [0.; 4], [0.; 4], [0.; 4]),
++            lens: [[0.; 4]; 5],
++            material: None,
+             commit: CommitCounter::default(),
+         }
+     }
+@@ -347,14 +398,25 @@ impl BlurElement {
+         };
+         let input_to_geo = Mat3::from(geo_scale * geo_translation);
+ 
+-        let glass = glass::current();
++        let mut glass = glass::current().for_look(look);
++        let mut render_shader = BlurShaders::get(renderer).lens;
++        if let Some(material) = glass.material {
++            match MaterialShaders::get(renderer, material) {
++                Some(program) => render_shader = program,
++                None => {
++                    glass.lens = true;
++                    glass.material = None;
++                }
++            }
++        }
+         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
+-        let lens = (lens1, lens2, glass.uniforms3(look), look.tint);
++        let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(output_scale)];
+         let uniforms = vec![
+-            Uniform::new("lens", lens.0),
+-            Uniform::new("lens2", lens.1),
+-            Uniform::new("lens3", lens.2),
+-            Uniform::new("lens4", lens.3),
++            Uniform::new("lens", lens[0]),
++            Uniform::new("lens2", lens[1]),
++            Uniform::new("lens3", lens[2]),
++            Uniform::new("lens4", lens[3]),
++            Uniform::new("mat", lens[4]),
+             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
+             Uniform::new(
+                 "corner_radius",
+@@ -394,6 +456,7 @@ impl BlurElement {
+             && state.passes == params.passes
+             && &state.region == region
+             && state.lens == lens
++            && state.material == glass.material
+             && state.src == src);
+ 
+         state.renderer_id = Some(renderer_id);
+@@ -401,6 +464,7 @@ impl BlurElement {
+         state.passes = params.passes;
+         state.region = region.clone();
+         state.lens = lens;
++        state.material = glass.material;
+         state.src = src;
+         if dirty {
+             state.commit.increment();
+@@ -413,7 +477,7 @@ impl BlurElement {
+             geometry,
+             extended_offset,
+             scaling_shaders: BlurShaders::get(renderer),
+-            render_shader: BlurShaders::get(renderer).lens,
++            render_shader,
+             offset: state.offset,
+             passes: state.passes,
+             region: region
+@@ -579,8 +643,20 @@ where
+         let texture_ref = texture.lock().unwrap();
+ 
+         if let Some(tex) = texture_ref.as_ref() {
++            // the primaries belong to the target of the frame, which is only certain while drawing
++            let primaries = color::target().primaries;
++            let matrix = |name, from, to| {
++                let value = UniformValue::Matrix3x3 {
++                    matrices: vec![rgb_to_rgb(from, to).to_cols_f32()],
++                    transpose: false,
++                };
++                Uniform::new(name, value)
++            };
++            let mut uniforms = self.uniforms.clone();
++            uniforms.push(matrix("mat_to_srgb", &primaries, &BT709));
++            uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
+             BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+-                .override_default_tex_program(self.render_shader.clone(), self.uniforms.clone());
++                .override_default_tex_program(self.render_shader.clone(), uniforms);
+             frame.render_texture_from_to(
+                 tex,
+                 src,
+-- 
+2.98.0
+
