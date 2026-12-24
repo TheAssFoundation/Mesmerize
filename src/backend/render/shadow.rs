@@ -27,6 +27,8 @@ pub struct ShadowParameters {
     alpha: f32,
     radius: [u8; 4],
     dark_mode: bool,
+    /// Mesmerize: the deeper shadow under a glass surface.
+    glass: bool,
 }
 type ShadowCache = RefCell<HashMap<CosmicMappedKey, (ShadowParameters, PixelShaderElement)>>;
 
@@ -56,6 +58,7 @@ impl ShadowShader {
             alpha,
             radius,
             dark_mode,
+            glass: false,
         };
         let user_data = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer())
             .egl_context()
@@ -77,7 +80,7 @@ impl ShadowShader {
         cache.get(&key).unwrap().1.clone()
     }
 
-    /// Mesmerize: the shadow under a glass widget (a layer surface), kept with the surface.
+    /// Mesmerize: the shadow under a glass surface (panel, dock, popup, widget), kept with the surface.
     pub fn widget_element<R: AsGlowRenderer>(
         renderer: &R,
         states: &smithay::wayland::compositor::SurfaceData,
@@ -94,6 +97,7 @@ impl ShadowShader {
             alpha,
             radius,
             dark_mode,
+            glass: true,
         };
         let kept = states.data_map.get_or_insert::<Kept, _>(|| RefCell::new(None));
         let mut kept = kept.borrow_mut();
@@ -111,6 +115,7 @@ impl ShadowShader {
             alpha,
             radius,
             dark_mode,
+            glass,
         } = *params;
         let ceil = |logical: f64| (logical * scale).ceil() / scale;
 
@@ -123,10 +128,19 @@ impl ShadowShader {
 
         let shader = Self::get(renderer);
 
-        let softness = 25.;
+        let softness = if glass { 36. } else { 25. };
         let spread = 5.;
-        let offset = [0., 5.];
-        let color = [0., 0., 0., if dark_mode { 0.45 } else { 0.35 }];
+        let offset = [0., if glass { 12. } else { 5. }];
+        let color = [
+            0.,
+            0.,
+            0.,
+            match (glass, dark_mode) {
+                (true, _) => 0.75,
+                (false, true) => 0.45,
+                (false, false) => 0.35,
+            },
+        ];
         let radius = radius.map(|r| ceil(r as f64));
 
         let width = softness;
@@ -220,5 +234,70 @@ impl ShadowShader {
         );
 
         element
+    }
+}
+
+/// Mesmerize: the shadow of a glass surface as one of a surface's own render elements.
+#[derive(Debug, Clone)]
+pub struct GlassShadow(pub PixelShaderElement);
+
+impl smithay::backend::renderer::element::Element for GlassShadow {
+    fn id(&self) -> &smithay::backend::renderer::element::Id {
+        self.0.id()
+    }
+    fn current_commit(&self) -> smithay::backend::renderer::utils::CommitCounter {
+        self.0.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
+        self.0.src()
+    }
+    fn geometry(&self, scale: smithay::utils::Scale<f64>) -> Rectangle<i32, smithay::utils::Physical> {
+        self.0.geometry(scale)
+    }
+    fn alpha(&self) -> f32 {
+        self.0.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.0.kind()
+    }
+    fn damage_since(
+        &self,
+        scale: smithay::utils::Scale<f64>,
+        commit: Option<smithay::backend::renderer::utils::CommitCounter>,
+    ) -> smithay::backend::renderer::utils::DamageSet<i32, smithay::utils::Physical> {
+        self.0.damage_since(scale, commit)
+    }
+    fn opaque_regions(
+        &self,
+        scale: smithay::utils::Scale<f64>,
+    ) -> smithay::backend::renderer::utils::OpaqueRegions<i32, smithay::utils::Physical> {
+        self.0.opaque_regions(scale)
+    }
+}
+
+impl<R> smithay::backend::renderer::element::RenderElement<R> for GlassShadow
+where
+    R: smithay::backend::renderer::Renderer + AsGlowRenderer,
+    R::TextureId: Send + 'static,
+{
+    fn draw(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        src: Rectangle<f64, smithay::utils::Buffer>,
+        dst: Rectangle<i32, smithay::utils::Physical>,
+        damage: &[Rectangle<i32, smithay::utils::Physical>],
+        opaque_regions: &[Rectangle<i32, smithay::utils::Physical>],
+        cache: Option<&smithay::utils::user_data::UserDataMap>,
+    ) -> Result<(), R::Error> {
+        smithay::backend::renderer::element::RenderElement::<smithay::backend::renderer::glow::GlowRenderer>::draw(
+            &self.0,
+            R::glow_frame_mut(frame),
+            src,
+            dst,
+            damage,
+            opaque_regions,
+            cache,
+        )
+        .map_err(R::from_gles_error)
     }
 }

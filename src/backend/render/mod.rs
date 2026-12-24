@@ -1045,7 +1045,7 @@ where
                                 states,
                                 padded.as_local(),
                                 widget_radii,
-                                glass.shadow,
+                                glass.shadow * glass.reveal,
                                 scale,
                                 theme.cosmic().is_dark,
                             )
