@@ -2,11 +2,12 @@
 # now playing, Next video, Pause/Play, Shuffle videos, Start at login, Restart shuffle, Open video folder.
 # It drives the kron-shuffle systemd user service (systemctl --user, SIGUSR1 for next) and Flux
 # (cosmic-ext-flux, io.github.franz_net.CosmicExtFlux1 Play/Pause, GPL-3.0-only by franz-net). The flyout is
-# hidden when kron-shuffle is not installed, so the menu is then the same as stock.
+# hidden when kron-shuffle is not installed.
+# "Copy path" is always in the right-click menu (stock: only while Shift is held); on empty space it copies the open folder.
 #
 # cosmic-files is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
 pkgname=mesmerize-cosmic-files
-pkgver=1.12.0.mz2
+pkgver=1.12.0.mz3
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC file manager (Mesmerize: live wallpaper controls in the desktop menu)'
@@ -24,16 +25,20 @@ _commit=f120c0cc6f994b577e88943f7cd98dd561561400
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-files.git#tag=${_tag}"
         0001-live-wallpaper-menu.patch
-        0002-iced-tiny-skia-no-panic-on-resize.patch)
+        0002-iced-tiny-skia-no-panic-on-resize.patch
+        0003-copy-path-in-menu.patch)
 b2sums=('SKIP'
         'a0963b5b70652e80b64b99ad44be3eaf3edeca1be20f576658f1f3222c2d2014033cd606c9ccb7b3f4201fe856fd70074c0e423683ea6fcf269f439f2229b086'
-        '19b81bdf1a413ab559858dc2615453606dd9486cf605b82557638d234264e266941c8cf5d0904cbc5d872667beedf48090b32dae19ef87b69750e321c19cacc5')
+        '19b81bdf1a413ab559858dc2615453606dd9486cf605b82557638d234264e266941c8cf5d0904cbc5d872667beedf48090b32dae19ef87b69750e321c19cacc5'
+        '06f2c9bae22825eb9d2990364ca3b198a64349916a67b2dec3a83150012bbecbe043c62991bcf4d0fd9dfb1221cd544f5b81d4b06033f3545c36aca2c6dd718c')
 
 prepare() {
   cd cosmic-files
   [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
   git apply --check ../0001-live-wallpaper-menu.patch
   git apply ../0001-live-wallpaper-menu.patch
+  git apply --check ../0003-copy-path-in-menu.patch
+  git apply ../0003-copy-path-in-menu.patch
   cargo fetch --locked
   # The desktop (cosmic-files-applet) crashed with "Create pixel map" when the display scale changed:
   # libcosmic's software renderer panicked on a buffer of the old size. Patch the fetched libcosmic
