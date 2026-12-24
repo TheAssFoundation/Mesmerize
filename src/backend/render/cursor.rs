@@ -841,12 +841,14 @@ pub fn draw_cursor<R>(
         }
 
         // Mesmerize: the kite pointer has a glass body while it is drawn into the frame.
-        let kite = crate::backend::render::glass::current().kite(&state.cursor_theme_name);
-        if kite != state.glass_images {
-            state.glass_images = kite;
+        // Only the arrow: the lens is cut to its outline. Other shapes keep the theme's look.
+        let kite_theme = crate::backend::render::glass::current().kite(&state.cursor_theme_name);
+        if kite_theme != state.glass_images {
+            state.glass_images = kite_theme;
             state.image_cache.clear();
             state.current_image = None;
         }
+        let kite = kite_theme && current_cursor == CursorIcon::Default;
 
         let output_scale = scale.x.max(scale.y);
         let integer_scale = (output_scale * buffer_scale).ceil() as u32;
@@ -932,6 +934,7 @@ pub fn draw_cursor<R>(
 
         // below the image: the backdrop, bent by the lens and cut to the pointer's outline
         if kite
+            && blur_strength > 0
             && let Ok(Some(body)) = BlurElement::kite(
                 renderer,
                 &mut state.glass_blur,

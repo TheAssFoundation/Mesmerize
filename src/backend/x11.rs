@@ -231,7 +231,13 @@ impl Surface {
             &state.shell,
             state.clock.now(),
             &self.output,
-            render::CursorMode::NotDefault,
+            // Mesmerize test aid: COSMIC_X11_DRAW_POINTER=1 draws the default pointer too (nested
+            // tests of the pointer; normally the host X server shows it).
+            if crate::utils::env::bool_var("COSMIC_X11_DRAW_POINTER").unwrap_or(false) {
+                render::CursorMode::All
+            } else {
+                render::CursorMode::NotDefault
+            },
             &mut self.screen_filter_state,
             &state.event_loop_handle,
         ) {
