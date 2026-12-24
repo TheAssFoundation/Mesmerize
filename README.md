@@ -169,6 +169,10 @@ Complete installation documentation will accompany qualified public builds.
 
 Starting points: [source preparation](scripts/prepare-rustoleum.sh), [upstream build notes](README.upstream.md), [component pins](docs/epoch-1.12.0-pins.txt), [process recovery policy](docs/architecture/process-recovery.md) and [packaging](packaging/).
 
+## History
+
+Mesmerize started on 17 December 2026 from COSMIC Epoch 1.12.0 and has been an independent repository under The Ass Foundation since. The full upstream commit history and its authors are preserved in this repository. A summary of both, with contributor credit, is in [HISTORY.md](HISTORY.md).
+
 ## Upstream acknowledgments
 
 Mesmerize builds upon the work of System76 and the COSMIC desktop project, alongside the wider Rust, Wayland, Mesa and Linux open-source communities.
