@@ -291,9 +291,7 @@ where
         // the colour uniforms depend on the target of the frame, which is only
         // certain while drawing
         let mut uniforms = self.uniforms.clone();
-        uniforms.extend(color::uniforms(
-            self.color.as_ref().and_then(|color| color.decode.as_ref()),
-        ));
+        uniforms.extend(color::uniforms(self.color.as_ref()));
         BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
             .override_default_tex_program(self.program.clone(), uniforms);
         self.inner

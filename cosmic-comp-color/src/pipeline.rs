@@ -4,6 +4,7 @@
 //! caller), gamma-2.2 encoded (sign-preserving), with `1.0` = SDR reference white.
 
 use crate::Rgb;
+use crate::expand::Expansion;
 use crate::icc::IccProfile;
 use crate::matrix::Mat3;
 use crate::primaries::{BT709, BT2020, Chromaticities, rgb_to_rgb};
@@ -66,6 +67,16 @@ impl SurfaceDecode {
         }
     }
 
+    /// Whether this is HDR content, which Auto HDR leaves alone: a PQ or HLG
+    /// signal, linear light (scRGB, where 1.0 is a scale and not a ceiling),
+    /// or anything that says it goes above its own reference white.
+    pub fn is_hdr(&self) -> bool {
+        matches!(
+            self.tf,
+            TransferFunction::St2084Pq | TransferFunction::Hlg | TransferFunction::Linear
+        ) || self.headroom() > 1.0 + 1e-6
+    }
+
     /// How far the content goes above its reference white: its peak as a
     /// multiple of it, black taken off both. Above 1.0 the content is shown
     /// brighter than SDR white on an output that has the room.
@@ -105,9 +116,26 @@ pub fn decode_surface(
     dst_peak_nits: f64,
     target: &Chromaticities,
 ) -> [f64; 3] {
+    decode_surface_expanded(e, s, None, dst_sdr_nits, dst_peak_nits, target)
+}
+
+/// [`decode_surface`] with Auto HDR: SDR content `s` expanded by `expand`
+/// (see [`crate::expand`]) on its way into the intermediate space.
+pub fn decode_surface_expanded(
+    e: [f64; 3],
+    s: &SurfaceDecode,
+    expand: Option<&Expansion>,
+    dst_sdr_nits: f64,
+    dst_peak_nits: f64,
+    target: &Chromaticities,
+) -> [f64; 3] {
     let nits = s.tf.decode_nits(e, s.max_nits);
     let span = s.ref_nits - s.black_nits;
     let rel = nits.map(|n| (n - s.black_nits) / span);
+    if let Some(expand) = expand {
+        let v = decode_matrix(s, target).mul_vec(expand.apply(rel));
+        return v.map(|c| power_inv_eotf(c / dst_sdr_nits, 2.2));
+    }
     // The roll-off goes by the largest channel, so it is done in the content's
     // own primaries: what it does must not depend on the frame's primaries.
     let v = tonemap_bt2390(

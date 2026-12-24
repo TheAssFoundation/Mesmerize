@@ -880,6 +880,12 @@ impl CosmicSurface {
         self.0.user_data()
     }
 
+    /// Mesmerize Auto HDR: the surfaces made while this lives are this window's.
+    fn auto_hdr_owner(&self) -> crate::backend::render::auto_hdr::OwnerGuard {
+        let app_id = self.app_id();
+        crate::backend::render::auto_hdr::OwnerGuard::window(&app_id, self.is_fullscreen(false))
+    }
+
     pub fn push_popup_render_elements<R>(
         &self,
         renderer: &mut R,
@@ -893,6 +899,7 @@ impl CosmicSurface {
         R: Renderer + ImportAll + AsGlowRenderer,
         R::TextureId: Clone + 'static,
     {
+        let _auto_hdr = self.auto_hdr_owner();
         match self.0.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 let surface = toplevel.wl_surface();
@@ -944,6 +951,7 @@ impl CosmicSurface {
         R: Renderer + ImportAll + AsGlowRenderer,
         R::TextureId: Clone + 'static,
     {
+        let _auto_hdr = self.auto_hdr_owner();
         let mut geometry = self.0.geometry().to_f64();
         geometry.loc += location.to_f64().to_logical(scale);
 

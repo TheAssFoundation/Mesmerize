@@ -38,6 +38,10 @@ uniform float color_dst_sdr;  // nits of the output's SDR white
 uniform float color_src_peak; // content peak in output nits
 uniform float color_dst_peak; // output peak in nits
 uniform float color_black;    // the content's black, in the unit color_scale produces
+// Auto HDR (cosmic_comp_color::expand): intensity (0.0 switches it off), rho of the
+// reference white, rho of the peak, peak / reference white.
+uniform vec4 color_expand;
+uniform float color_expand_ref; // reference white / the output's SDR white
 
 // SMPTE ST 2084 (PQ), as in offscreen.frag.
 const float CS_PQ_M1 = 0.1593017578125;
@@ -82,6 +86,34 @@ float cs_hlg_inv_oetf(float x) {
     return (exp((x - CS_HLG_C) / CS_HLG_A) + CS_HLG_B) / 12.0;
 }
 
+// What Auto HDR multiplies SDR content by: the inverse of the tone mapping of
+// Report ITU-R BT.2446-1, Method A, for what it adds above a signal level of
+// one half. rel: linear, 1.0 = the content's white. Mirrors
+// cosmic_comp_color::expand::Expansion::gain, where the numbers are explained.
+float cs_expand_gain(vec3 rel) {
+    float luma = dot(rel, vec3(0.2126, 0.7152, 0.0722));
+    float v = clamp(mix(luma, max(rel.r, max(rel.g, rel.b)), 0.5), 0.0, 1.0);
+    float s = pow(v, 1.0 / 2.4);
+    float t = (s - 0.5) / 0.5;
+    if (t <= 0.0) {
+        return 1.0;
+    }
+    float yc = log(s * (color_expand.y - 1.0) + 1.0) / log(color_expand.y);
+    float yp;
+    if (yc <= 0.7968723) {
+        yp = yc / 1.0770;
+    } else if (yc < 0.99545) {
+        float root = (2.7811 - sqrt(max(7.73451721 - 4.604 * (0.6302 + yc), 0.0))) / 2.302;
+        float f = (yc - 0.7968723) / 0.1985777;
+        yp = root + 0.0005066 * (1.0 - f) - 0.0000102 * f;
+    } else {
+        yp = (yc - 0.5) / 0.5;
+    }
+    float y = pow((pow(color_expand.z, yp) - 1.0) / (color_expand.z - 1.0), 2.4);
+    float gain_a = max(y * color_expand.w / v, 1.0);
+    return pow(gain_a, color_expand.x * t * sqrt(t));
+}
+
 // Client-encoded texel -> compositor space. Mirrors
 // cosmic_comp_color::pipeline::decode_surface.
 vec3 color_decode(vec3 e) {
@@ -106,6 +138,10 @@ vec3 color_decode(vec3 e) {
     }
 
     vec3 nits = (lin * color_scale - color_black) * color_dst_sdr;
+
+    if (color_expand.x > 0.0) {
+        nits *= color_expand_ref * cs_expand_gain(nits / color_dst_sdr);
+    }
 
     // BT.2390 roll-off, as tonemap_bt2390. In the content's own primaries, so
     // that it does not depend on the frame's primaries.

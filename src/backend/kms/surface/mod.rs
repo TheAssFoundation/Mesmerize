@@ -1589,7 +1589,10 @@ impl SurfaceThreadState {
             vrr = has_active_fullscreen;
         }
 
-        color::watch_hdr_content(self.hdr.params.map_or(1.0, |p| p.headroom() as f64));
+        color::watch_hdr_content(
+            self.hdr.params.map_or(1.0, |p| p.headroom() as f64),
+            self.hdr.params.map(|p| (p.sdr_nits as f64, p.peak_nits as f64)),
+        );
         let mut elements = output_elements(
             Some(&render_node),
             &mut renderer,
