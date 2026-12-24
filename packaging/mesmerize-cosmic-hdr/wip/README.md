@@ -5,8 +5,7 @@ not part of the installed package.** They are plain `git diff` output and apply 
 
 | File | Applies on | What |
 |---|---|---|
-| `cosmic-comp-stash-implicit-pointer-grab.patch` | cosmic-comp series, after patch 0014 | A stash: implicit pointer grab while a button is held (`src/input/mod.rs`, `src/shell/focus/mod.rs`) |
-| `cosmic-comp-uncommitted.patch` | cosmic-comp series, after patch 0014 | Uncommitted edits to the widget shadow and the render path (`shadow.rs`, `render/wayland/mod.rs`) |
-| `top-uncommitted.patch` | top series, after patch 0020 | Packaging edits for two login entries (since replaced by one entry) and a pointer trace script |
+| `cosmic-comp-uncommitted.patch` | cosmic-comp series, after patch 0015 | Implicit pointer grab while a button is held (`src/input/mod.rs`, `src/shell/focus/mod.rs`) |
+| `top-uncommitted.patch` | top series, after patch 0021 | Packaging edits for two login entries (since replaced by one entry) and a pointer trace script |
 
 See `BACKLOG.md` for what should happen to each.

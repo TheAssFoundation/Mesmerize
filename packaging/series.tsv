@@ -1,14 +1,14 @@
 # name	upstream URL	base revision	patch folder	local checkout	resulting tree (git write-tree)
-hdr-top	https://github.com/FisiFla/cosmic-hdr.git	8a5313f8c9be75dc9e5911827ca28b734c1dad9a	packaging/mesmerize-cosmic-hdr/top	upstream/cosmic-hdr	0cd552e81661f2402a53e418a13fdd749fa3fec6
-hdr-cosmic-comp	https://github.com/FisiFla/cosmic-hdr.git	c2cba4adca85b30d92df02ca4b47c9aabe15064e	packaging/mesmerize-cosmic-hdr/cosmic-comp	upstream/cosmic-hdr	fe1087251f4326e8dd18e310dd4f84dea2f01a5f
-hdr-cosmic-settings	https://github.com/FisiFla/cosmic-hdr.git	7946b8b1c7049793f2476a5ac1b4bb35e8d841cf	packaging/mesmerize-cosmic-hdr/cosmic-settings	upstream/cosmic-hdr	b94e67b0c556cc706d2b3d982eca0f9d0e52ddfc
-hdr-smithay	https://github.com/FisiFla/cosmic-hdr.git	4180cb02c8e6b96fc25a6b2d5a919152f4c3b297	packaging/mesmerize-cosmic-hdr/smithay	upstream/cosmic-hdr	6095382ca676b36279b56eff7747e4d2b91b71df
+hdr-top	https://github.com/FisiFla/cosmic-hdr.git	8a5313f8c9be75dc9e5911827ca28b734c1dad9a	packaging/mesmerize-cosmic-hdr/top	upstream/cosmic-hdr	359a12ec8090ffbcf9e0772b7454275cd169b2d9
+hdr-cosmic-comp	https://github.com/FisiFla/cosmic-hdr.git	c2cba4adca85b30d92df02ca4b47c9aabe15064e	packaging/mesmerize-cosmic-hdr/cosmic-comp	upstream/cosmic-hdr/cosmic-comp	ff49ea65895c880668d3b97f2673f4a83fa5d758
+hdr-cosmic-settings	https://github.com/FisiFla/cosmic-hdr.git	7946b8b1c7049793f2476a5ac1b4bb35e8d841cf	packaging/mesmerize-cosmic-hdr/cosmic-settings	upstream/cosmic-hdr/cosmic-settings	b94e67b0c556cc706d2b3d982eca0f9d0e52ddfc
+hdr-smithay	https://github.com/FisiFla/cosmic-hdr.git	4180cb02c8e6b96fc25a6b2d5a919152f4c3b297	packaging/mesmerize-cosmic-hdr/smithay	upstream/cosmic-hdr/smithay	6095382ca676b36279b56eff7747e4d2b91b71df
 flux	https://github.com/franz-net/cosmic-ext-flux.git	cc9897d28e07bca59195a7e4e903c0618c7a3fcd	packaging/mesmerize-cosmic-ext-flux	upstream/cosmic-ext-flux	3ae25ffb8bd9fe0e6f254b40b14f5d03e984a00c
 cosmic-applets	https://github.com/pop-os/cosmic-applets	c0fca14c85d3f0f2c32065dbc5b3c6382afe89d8	packaging/mesmerize-cosmic-applets	cosmic-applets	7eddfe4cbedf26af1420e4bf396b6bc84ed932f9
 cosmic-session	https://github.com/pop-os/cosmic-session	3eaaa04844de1f5d8b1327471fd6fa8dd6cc3444	packaging/mesmerize-cosmic-session	cosmic-session	8dd0902f92fa0e3b92a433479f8ad3b4297e97c6
 cosmic-files	https://github.com/pop-os/cosmic-files	f120c0cc6f994b577e88943f7cd98dd561561400	packaging/mesmerize-cosmic-files::0001-live-wallpaper-menu.patch	cosmic-files	956d6e9c76829e168e80bc2d9d357a23d854ed88
 cosmic-settings-daemon	https://github.com/pop-os/cosmic-settings-daemon	03ea96f3fa0e118491b9186a9a2df94cb6cadbee	packaging/mesmerize-cosmic-settings-daemon/mz4-local::0001-settings-daemon-epoch-1.12.0-to-6aa4411.patch	cosmic-settings-daemon	47ab8387b759c9cbe00722876b337e87b6887bc5
-cosmic-term	https://github.com/pop-os/cosmic-term	92b3fb5451e28d27059c2adc5379b6aee420b8c9	packaging/mesmerize-cosmic-terminal	cosmic-term	ccc6c6d1c0f5178b5cd3d9f91f538d78dc3824dd
+cosmic-term	https://github.com/pop-os/cosmic-term	92b3fb5451e28d27059c2adc5379b6aee420b8c9	packaging/mesmerize-cosmic-terminal::0001-desktop-clipboard-defaults.patch	cosmic-term	ccc6c6d1c0f5178b5cd3d9f91f538d78dc3824dd
 cosmic-comp	https://github.com/pop-os/cosmic-comp	0681eaf68324d2afd8cac175d1e10a22b7d34cdf	packaging/mesmerize-cosmic-comp	cosmic-comp	544539c0debdc086eae0931a7746358607c79fe6
 libcosmic	https://github.com/pop-os/libcosmic	3479b2fdd44c91d573628afd28888beefbb62ddc	packaging/mesmerize-cosmic-settings-daemon/mz4-local::0001-cosmic-theme-write-the-COSMIC-palette-as-a-KDE-colou.patch	upstream/libcosmic	db27c8aa60583b7f9204e85ed3459ab64e3cca02
 iced	https://github.com/pop-os/iced.git	25ad1b4fbd81c6d65758846da819f3ba0d8ead59	packaging/mesmerize-iced	upstream/libcosmic/iced	253e57315eeae52f7653213b57cab22792e2f0e4

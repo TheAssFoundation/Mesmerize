@@ -1,220 +1,133 @@
-diff --git a/src/backend/render/shadow.rs b/src/backend/render/shadow.rs
-index e7b6ea3af..fb0b4a250 100644
---- a/src/backend/render/shadow.rs
-+++ b/src/backend/render/shadow.rs
-@@ -27,6 +27,8 @@ pub struct ShadowParameters {
-     alpha: f32,
-     radius: [u8; 4],
-     dark_mode: bool,
-+    /// Mesmerize: the deeper shadow under a glass surface.
-+    glass: bool,
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index d6c4c30c2..bf1b2aecc 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -110,6 +110,32 @@ pub enum InputBackendId {
+     VirtualKeyboard,
  }
- type ShadowCache = RefCell<HashMap<CosmicMappedKey, (ShadowParameters, PixelShaderElement)>>;
  
-@@ -56,6 +58,7 @@ impl ShadowShader {
-             alpha,
-             radius,
-             dark_mode,
-+            glass: false,
-         };
-         let user_data = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer())
-             .egl_context()
-@@ -77,7 +80,7 @@ impl ShadowShader {
-         cache.get(&key).unwrap().1.clone()
-     }
- 
--    /// Mesmerize: the shadow under a glass widget (a layer surface), kept with the surface.
-+    /// Mesmerize: the shadow under a glass surface (panel, dock, popup, widget), kept with the surface.
-     pub fn widget_element<R: AsGlowRenderer>(
-         renderer: &R,
-         states: &smithay::wayland::compositor::SurfaceData,
-@@ -94,6 +97,7 @@ impl ShadowShader {
-             alpha,
-             radius,
-             dark_mode,
-+            glass: true,
-         };
-         let kept = states.data_map.get_or_insert::<Kept, _>(|| RefCell::new(None));
-         let mut kept = kept.borrow_mut();
-@@ -111,6 +115,7 @@ impl ShadowShader {
-             alpha,
-             radius,
-             dark_mode,
-+            glass,
-         } = *params;
-         let ceil = |logical: f64| (logical * scale).ceil() / scale;
- 
-@@ -123,10 +128,19 @@ impl ShadowShader {
- 
-         let shader = Self::get(renderer);
- 
--        let softness = 25.;
-+        let softness = if glass { 36. } else { 25. };
-         let spread = 5.;
--        let offset = [0., 5.];
--        let color = [0., 0., 0., if dark_mode { 0.45 } else { 0.35 }];
-+        let offset = [0., if glass { 12. } else { 5. }];
-+        let color = [
-+            0.,
-+            0.,
-+            0.,
-+            match (glass, dark_mode) {
-+                (true, _) => 0.75,
-+                (false, true) => 0.45,
-+                (false, false) => 0.35,
-+            },
-+        ];
-         let radius = radius.map(|r| ceil(r as f64));
- 
-         let width = softness;
-@@ -222,3 +236,68 @@ impl ShadowShader {
-         element
-     }
- }
++/// Implicit pointer grab, per seat: while a button is held, the pointer keeps the surface (and its origin)
++/// that received the press, so motion and the release still reach it when the cursor leaves that surface.
++/// Wayland clients expect this; without it a drag started in a popup loses its release when the cursor
++/// crosses into another surface.
++#[derive(Default)]
++pub struct HeldPointerFocus(std::sync::Mutex<HeldPointerState>);
 +
-+/// Mesmerize: the shadow of a glass surface as one of a surface's own render elements.
-+#[derive(Debug, Clone)]
-+pub struct GlassShadow(pub PixelShaderElement);
++#[derive(Default)]
++struct HeldPointerState {
++    /// Buttons currently down, by evdev code. A set, not a count: a duplicated press or a
++    /// missed release must not leave the grab stuck on after the button is let go.
++    buttons: Vec<u32>,
++    focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
++}
 +
-+impl smithay::backend::renderer::element::Element for GlassShadow {
-+    fn id(&self) -> &smithay::backend::renderer::element::Id {
-+        self.0.id()
-+    }
-+    fn current_commit(&self) -> smithay::backend::renderer::utils::CommitCounter {
-+        self.0.current_commit()
-+    }
-+    fn src(&self) -> Rectangle<f64, smithay::utils::Buffer> {
-+        self.0.src()
-+    }
-+    fn geometry(&self, scale: smithay::utils::Scale<f64>) -> Rectangle<i32, smithay::utils::Physical> {
-+        self.0.geometry(scale)
-+    }
-+    fn alpha(&self) -> f32 {
-+        self.0.alpha()
-+    }
-+    fn kind(&self) -> Kind {
-+        self.0.kind()
-+    }
-+    fn damage_since(
-+        &self,
-+        scale: smithay::utils::Scale<f64>,
-+        commit: Option<smithay::backend::renderer::utils::CommitCounter>,
-+    ) -> smithay::backend::renderer::utils::DamageSet<i32, smithay::utils::Physical> {
-+        self.0.damage_since(scale, commit)
-+    }
-+    fn opaque_regions(
-+        &self,
-+        scale: smithay::utils::Scale<f64>,
-+    ) -> smithay::backend::renderer::utils::OpaqueRegions<i32, smithay::utils::Physical> {
-+        self.0.opaque_regions(scale)
++/// The press target while at least one button is held, if any.
++pub(crate) fn held_pointer_focus(seat: &Seat<State>) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
++    let held = seat.user_data().get::<HeldPointerFocus>()?;
++    let state = held.0.lock().ok()?;
++    if !state.buttons.is_empty() {
++        state.focus.clone()
++    } else {
++        None
 +    }
 +}
 +
-+impl<R> smithay::backend::renderer::element::RenderElement<R> for GlassShadow
-+where
-+    R: smithay::backend::renderer::Renderer + AsGlowRenderer,
-+    R::TextureId: Send + 'static,
-+{
-+    fn draw(
-+        &self,
-+        frame: &mut R::Frame<'_, '_>,
-+        src: Rectangle<f64, smithay::utils::Buffer>,
-+        dst: Rectangle<i32, smithay::utils::Physical>,
-+        damage: &[Rectangle<i32, smithay::utils::Physical>],
-+        opaque_regions: &[Rectangle<i32, smithay::utils::Physical>],
-+        cache: Option<&smithay::utils::user_data::UserDataMap>,
-+    ) -> Result<(), R::Error> {
-+        smithay::backend::renderer::element::RenderElement::<smithay::backend::renderer::glow::GlowRenderer>::draw(
-+            &self.0,
-+            R::glow_frame_mut(frame),
-+            src,
-+            dst,
-+            damage,
-+            opaque_regions,
-+            cache,
-+        )
-+        .map_err(R::from_gles_error)
-+    }
-+}
-diff --git a/src/backend/render/wayland/mod.rs b/src/backend/render/wayland/mod.rs
-index 268e68abe..ba9081b71 100644
---- a/src/backend/render/wayland/mod.rs
-+++ b/src/backend/render/wayland/mod.rs
-@@ -26,6 +26,7 @@ pub mod clipped_surface;
- render_elements! {
-     pub SurfaceRenderElement<R> where R: AsGlowRenderer + ImportAll, R::TextureId: Send;
-     Blur=BlurElement,
-+    Shadow=crate::backend::render::shadow::GlassShadow,
-     Clipped=ClippedSurfaceRenderElement<R>,
-     Wayland=WaylandSurfaceRenderElement<R>,
- }
-@@ -54,6 +55,11 @@ pub fn push_render_elements_from_surface_tree<R>(
-     let scale = scale.into();
-     let kind = kind.into();
-     let mut passed_main = false;
-+    // Mesmerize: asked here, the role cannot be read while the surface's state is held below
-+    let casts_shadow = matches!(
-+        compositor::get_role(main_surface),
-+        Some("zwlr_layer_surface_v1") | Some("xdg_popup")
-+    );
+ /// Used for debouncing focus updates due to pointer motion, if after the focus change is
+ /// triggered the event will cancel if the pointer moves to the original target
+ #[derive(Debug)]
+@@ -690,6 +716,8 @@ impl State {
+                             .map(|(target, pos)| (target, pos.as_logical()))
+                     };
  
-     compositor::with_surface_tree_downward(
-         main_surface,
-@@ -78,6 +84,8 @@ pub fn push_render_elements_from_surface_tree<R>(
-             let kind = kind.eval(states);
-             let data = states.data_map.get::<RendererSurfaceStateUserData>();
-             let mut blur = Ok(None);
-+            let mut shadow = None;
-+            let surface_is_main = surface == main_surface;
++                    // Implicit grab: while a button is held, motion stays with the press target.
++                    let new_under = held_pointer_focus(&seat).or(new_under);
+                     drop(shell);
+                     if pointer_confined && new_under.is_none() {
+                         ptr.relative_motion(self, under, &rel_event);
+@@ -814,6 +842,8 @@ impl State {
+                     let serial = SERIAL_COUNTER.next_serial();
+                     let under = State::surface_under(position, &output, &self.common.shell.write())
+                         .map(|(target, pos)| (target, pos.as_logical()));
++                    // Implicit grab, absolute devices (EI, tablets): motion stays with the press target.
++                    let under = held_pointer_focus(&seat).or(under);
  
-             if let Some(data) = data {
-                 let has_view = if let Some(view) = data.lock().unwrap().view() {
-@@ -107,6 +115,31 @@ pub fn push_render_elements_from_surface_tree<R>(
-                                 radii,
-                                 blur_strength,
-                             );
-+                            // Mesmerize: glass panels, docks and popups cast a shadow (windows have their own)
-+                            let shadow_strength = crate::backend::render::glass::current().shadow;
-+                            if surface_is_main
-+                                && shadow_strength > 0.0
-+                                && matches!(blur, Ok(Some(_)))
-+                                && casts_shadow
-+                            {
-+                                shadow = Some(
-+                                    crate::backend::render::shadow::ShadowShader::widget_element(
-+                                        renderer,
-+                                        states,
-+                                        {
-+                                            let g = blur_geo.to_i32_round::<i32>();
-+                                            Rectangle::<i32, crate::utils::prelude::Local>::new(
-+                                                (g.loc.x, g.loc.y).into(),
-+                                                (g.size.w, g.size.h).into(),
-+                                            )
-+                                        },
-+                                        radii,
-+                                        shadow_strength,
-+                                        scale.x,
-+                                        true,
-+                                    ),
-+                                );
-+                            }
-                             let clip = radii.iter().any(|r| *r != 0)
-                                 && should_clip
-                                 && ClippedSurfaceRenderElement::will_clip(
-@@ -153,6 +186,16 @@ pub fn push_render_elements_from_surface_tree<R>(
-                     push_above(elem.into());
+                     let ptr = seat.get_pointer().unwrap();
+                     ptr.motion(
+@@ -1107,6 +1137,55 @@ impl State {
                  }
-             }
-+            if let Some(shadow) = shadow {
-+                let elem = crate::backend::render::shadow::GlassShadow(shadow);
-+                if let Some(push_below) = push_below.as_mut()
-+                    && passed_main
-+                {
-+                    push_below(elem.into());
+ 
+                 let ptr = seat.get_pointer().unwrap();
++                // The press target while this button is still held (read before a release clears it).
++                let release_target = if event.state() == ButtonState::Released {
++                    held_pointer_focus(&seat)
 +                } else {
-+                    push_above(elem.into());
++                    None
++                };
++                // Implicit grab bookkeeping: remember where the first press landed, track held buttons.
++                seat.user_data().insert_if_missing(HeldPointerFocus::default);
++                if let Some(held) = seat.user_data().get::<HeldPointerFocus>()
++                    && let Ok(mut held) = held.0.lock()
++                {
++                    match event.state() {
++                        ButtonState::Pressed => {
++                            if held.buttons.is_empty() {
++                                let shell = self.common.shell.read();
++                                held.focus = State::surface_under(
++                                    ptr.current_location().as_global(),
++                                    &seat.active_output(),
++                                    &shell,
++                                )
++                                .map(|(target, pos)| (target, pos.as_logical()));
++                            }
++                            if !held.buttons.contains(&button) {
++                                held.buttons.push(button);
++                            }
++                        }
++                        ButtonState::Released => {
++                            held.buttons.retain(|b| *b != button);
++                            if held.buttons.is_empty() {
++                                held.focus = None;
++                            }
++                        }
++                    }
 +                }
-+            }
-         },
-         |_, _, _| true,
-     );
++                // A release always goes to the press target: if focus drifted meanwhile (popup moved,
++                // focus refreshed), move it back first so the client that got the press gets the release.
++                if let Some((target, loc)) = release_target
++                    && ptr.current_focus().as_ref() != Some(&target)
++                {
++                    ptr.motion(
++                        self,
++                        Some((target, loc)),
++                        &smithay::input::pointer::MotionEvent {
++                            location: ptr.current_location(),
++                            serial,
++                            time: event.time(),
++                        },
++                    );
++                }
+                 if pass_event {
+                     ptr.button(
+                         self,
+diff --git a/src/shell/focus/mod.rs b/src/shell/focus/mod.rs
+index 12768873a..f3403d8c2 100644
+--- a/src/shell/focus/mod.rs
++++ b/src/shell/focus/mod.rs
+@@ -467,6 +467,8 @@ fn update_focus_state(
+ 
+                 let focus = State::surface_under(new_pos, &output, &shell)
+                     .map(|(focus, loc)| (focus, loc.as_logical()));
++                // Implicit grab: a focus refresh while a button is held keeps the press target.
++                let focus = crate::input::held_pointer_focus(seat).or(focus);
+                 //drop here to avoid multiple borrows
+                 mem::drop(shell);
+                 seat.get_pointer().unwrap().motion(
+@@ -889,6 +891,8 @@ fn update_pointer_focus(state: &mut State, seat: &Seat<State>) {
+         let under = State::surface_under(position, &output, &shell)
+             .map(|(target, pos)| (target, pos.as_logical()));
+         drop(shell);
++        // Implicit grab: while a button is held, the press target keeps the pointer focus.
++        let under = crate::input::held_pointer_focus(seat).or(under);
+ 
+         if pointer.current_focus().as_ref() != under.as_ref().map(|(target, _)| target) {
+             pointer.motion(

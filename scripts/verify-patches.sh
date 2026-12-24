@@ -7,13 +7,15 @@
 #   scripts/verify-patches.sh NAME...    only these series
 #   scripts/verify-patches.sh --fetch    clone each upstream from its URL instead (proves a fresh machine can rebuild)
 #   scripts/verify-patches.sh --apply NAME DIR   write the patched source of one series into the new folder DIR
+#   scripts/verify-patches.sh --record NAME...   after adding a patch: store the new resulting tree in series.tsv, but only
+#                                                if it equals the committed source of the local checkout (HEAD)
 #
 # Exit status 0 only if every selected series passes. A missing, misnumbered or failing patch is an error, never skipped.
 set -euo pipefail
 M=$(cd "$(dirname "$0")/.." && pwd); T=$M/packaging/series.tsv
-fetch=0; apply_to=''; want=()
+fetch=0; apply_to=''; want=(); record=0
 while [ $# -gt 0 ]; do case $1 in
-  --fetch) fetch=1;; --apply) want=("$2"); apply_to=$3; shift 2;; -h|--help) sed -n '2,12p' "$0"; exit 0;;
+  --fetch) fetch=1;; --record) record=1;; --apply) want=("$2"); apply_to=$3; shift 2;; -h|--help) sed -n '2,14p' "$0"; exit 0;;
   -*) echo "unknown option $1" >&2; exit 2;; *) want+=("$1");; esac; shift; done
 mkdir -p /tmp/opencode; W=$(mktemp -d /dev/shm/mz-series.XXXXXX 2>/dev/null || mktemp -d /tmp/opencode/mz-series.XXXXXX)
 trap 'rm -rf -- "$W"' EXIT
@@ -53,6 +55,11 @@ while IFS=$'\t' read -r name url base dir local tree; do
   [ $ok = 1 ] || continue
   got=$(git -C "$c" write-tree)
   if [ "$tree" = - ]; then printf 'APPLY %-22s %d patch(es) on %.9s, tree %s (no tree recorded)\n' "$name" "$n" "$base" "$got"
+  elif [ "$got" != "$tree" ] && [ $record = 1 ]; then
+    have=$(git -C "$M/$local" rev-parse 'HEAD^{tree}' 2>/dev/null || true)
+    [ "$got" = "$have" ] || { fail "not recorded: the patches give tree $got, the checkout $local has ${have:-nothing}"; continue; }
+    awk -F'\t' -v OFS='\t' -v n="$name" -v t="$got" '$1==n{$6=t}1' "$T" > "$T.new" && mv "$T.new" "$T"
+    printf 'RECORD %-21s %d patch(es) on %.9s = tree %.12s (was %.12s)\n' "$name" "$n" "$base" "$got" "$tree"
   elif [ "$got" != "$tree" ]; then fail "applies, but the result is tree $got, recorded $tree"; continue
   else printf 'PASS  %-22s %d patch(es) on %.9s = tree %.12s\n' "$name" "$n" "$base" "$tree"; fi
   if [ -n "$apply_to" ]; then test ! -e "$apply_to"; mkdir -p "$apply_to"; git -C "$c" archive "$got" | tar -x -C "$apply_to"; echo "source written to $apply_to"; fi
