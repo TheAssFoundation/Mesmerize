@@ -24,7 +24,7 @@ matters), **blocked** (waiting on something named), **decision** (needs the main
 | CI on GitHub | open | No workflow runs. `scripts/verify-patches.sh --fetch` and `scripts/test-maintenance.sh` are the candidates. Upstream's workflows are kept, inactive, in `docs/upstream-github/`. |
 | `iced-glass-tester`, `Documents/MesmerWidget`, `Documents/MesmerPaper` | decision | Untracked folders in the maintainer's checkout (a shader test app with a 941 MB build folder; two near-empty folders). Track the tester's source, move it to its own repository, or leave local? |
 | `FILETREE.md`, `SESSION.md` | by design | Kept local (they hold machine-specific notes). The public equivalents are this file, `HISTORY.md` and the README. |
-| Flux patches offered upstream | open | Two patches under `packaging/mesmerize-cosmic-ext-flux`; not yet reported to franz-net/cosmic-ext-flux. |
+| Flux patches offered upstream | waiting | Both patches reported on 24 December 2026: [franz-net/cosmic-ext-flux#28](https://github.com/franz-net/cosmic-ext-flux/issues/28). Waiting for the author. |
 
 ## Desktop
 

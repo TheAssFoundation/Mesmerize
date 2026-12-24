@@ -3,7 +3,7 @@
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
 Built from upstream commit cc9897d with two patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
 
-`0001-…patch` (written with AI assistance; offered upstream, see the issue linked in SESSION.md when filed):
+`0001-…patch` (written with AI assistance; offered upstream: https://github.com/franz-net/cosmic-ext-flux/issues/28):
 
 - The daemon crashed on every display scale change: the decode size changes while a frame of the old size
   is still in the shared buffer and in the cross-fade snapshot, and the fade stretched it with the new size
@@ -13,7 +13,7 @@ Built from upstream commit cc9897d with two patches of ours (cross-fade at upstr
   blended the old picture with itself and then jumped. Now the old picture is held until the first frame
   of the new source and the fade (eased) runs from there.
 
-`0002-…patch` (pkgrel 5, written with AI assistance, not yet offered upstream):
+`0002-…patch` (pkgrel 5, written with AI assistance, offered upstream in the same issue):
 
 - During a cross-fade every frame callback (120 a second on a 120 Hz display) blended a full picture with
   a scalar loop and committed a full-size buffer, which the compositor then uploaded: the desktop slowed
