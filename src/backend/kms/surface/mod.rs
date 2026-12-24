@@ -188,6 +188,8 @@ pub struct SurfaceThreadState {
     sustained_damage: vrr_glide::SustainedDamage,
     /// A fullscreen client has driven the refresh rate since it went fullscreen.
     fullscreen_drove: bool,
+    /// The frame that is due for the glass sweep.
+    sweep: Option<RegistrationToken>,
     /// Why the output is or is not paced, as last logged.
     pace_reason: &'static str,
     frame_callback_seq: usize,
@@ -732,6 +734,7 @@ fn surface_thread(
         timings: Timings::new(None, None, false, target_node),
         sustained_damage: vrr_glide::SustainedDamage::new(6, Duration::from_millis(400)),
         fullscreen_drove: false,
+        sweep: None,
         pace_reason: "",
         frame_callback_seq: 0,
         thread_sender,
@@ -1633,6 +1636,21 @@ impl SurfaceThreadState {
         // Mirroring gets no presentation feedback here, so it is not paced.
         self.fullscreen_drove =
             has_active_fullscreen && (self.fullscreen_drove || fullscreen_drives_refresh_rate);
+        // Glass that moves by itself needs its next step drawn. A game that sets the pace is not given
+        // extra frames for it: the glass moves along with the game's own.
+        if let Some(wait) = crate::backend::render::glass::take_sweep()
+            && !self.fullscreen_drove
+            && self.sweep.is_none()
+        {
+            self.sweep = self
+                .loop_handle
+                .insert_source(Timer::from_duration(wait), |_, _, state| {
+                    state.sweep = None;
+                    state.queue_redraw(false);
+                    TimeoutAction::Drop
+                })
+                .ok();
+        }
         let pace_reason = if !vrr {
             "vrr off"
         } else if self.mirroring.is_some() {

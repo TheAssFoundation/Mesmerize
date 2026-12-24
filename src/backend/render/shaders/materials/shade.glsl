@@ -26,7 +26,7 @@ vec3 mat_shade(vec2 local, vec2 size, float d, vec2 normal, vec2 screen, vec2 ex
         fringe, mat.x, 0.0, P_SURFACE, P_FLECKS.xy, 0.0);
 #else
     c = shadeMineral(local, d, normal, px, screen, extent, MATERIAL - 4, bevel, refraction_band, bezel, fringe,
-        mat.x, 0.0, P_DETAIL.xyz, P_FLECKS, P_GEMSTONE, 7.0,
+        mat.x, lens3.z, P_DETAIL.xyz, P_FLECKS, P_GEMSTONE, 7.0,
         MineralDetail(P_DETAIL, P_SURFACE, P_FLECKS, P_GEMSTONE, P_EXTRA));
 #endif
     c = lgOpticalInkContrast(c);

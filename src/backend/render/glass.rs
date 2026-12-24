@@ -8,11 +8,14 @@
 use std::{
     cell::Cell,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
+use calloop::LoopHandle;
+
 use super::materials::Material;
+use crate::state::State;
 
 /// As in Mesmer Glass (`src/glass.rs`).
 const BEVEL_DEPTH: f32 = 0.03;
@@ -27,6 +30,10 @@ const WIDGET_RADIUS: u8 = 24;
 const WIDGETS: &[&str] = &["gtk-layer-shell", "eww", "mesmer-glass"];
 /// The layer-shell namespaces of cosmic-panel, which are also the names of its settings.
 const PANELS: [&str; 2] = ["Panel", "Dock"];
+/// Labradorite's live sweep, as in Mineral Glass at speed 1: the angle the stone is seen from swings once
+/// to both sides and back in this time, in steps of `SWEEP_STEP`.
+const SWEEP_PERIOD: Duration = Duration::from_secs(9);
+const SWEEP_STEP: Duration = Duration::from_millis(33);
 /// The store is looked at again this long after the last look, at most.
 const REFRESH: Duration = Duration::from_millis(200);
 
@@ -36,6 +43,8 @@ pub struct Glass {
     pub lens: bool,
     /// One of the still materials of Mineral Glass. Neither this nor `lens`: plain blur (animated ones).
     pub material: Option<Material>,
+    /// Play labradorite's sweep (store key `sweep`, default on; a switch in the applet).
+    pub sweep: bool,
     /// The desktop's theme is dark, so text on the glass is light.
     pub dark: bool,
     /// The same for the panel and the dock, where their own setting differs from the desktop's.
@@ -109,6 +118,7 @@ impl Default for Glass {
         Glass {
             lens: true,
             material: None,
+            sweep: true,
             dark: true,
             panels_dark: [None; 2],
             refraction: REFRACTION,
@@ -144,9 +154,15 @@ impl Glass {
         self.shadow * self.reveal
     }
 
-    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), two unused.
+    /// Whether this glass moves by itself.
+    pub fn sweeping(&self) -> bool {
+        self.sweep && self.material.is_some_and(|material| material.key() == "labradorite")
+    }
+
+    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, one unused.
     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
-        [self.reveal, if look.kite { 1.0 } else { 0.0 }, 0.0, 0.0]
+        let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
+        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, 0.0]
     }
 
     /// Whether the pointer of cursor theme `theme` gets a glass body now.
@@ -206,6 +222,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
     Glass {
         lens: material.as_deref().is_none_or(|name| name == "liquid"),
         material: material.as_deref().and_then(Material::from_key),
+        sweep: read("sweep").is_none_or(|text| text.trim() != "false"),
         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
         panels_dark: PANELS.map(panel_dark),
         refraction: number("refraction", 0.0, 0.3, d.refraction),
@@ -229,9 +246,27 @@ fn store() -> Option<PathBuf> {
     Some(config.join("cosmic/net.mesmerize.Glass/v1"))
 }
 
+static CACHE: Mutex<Option<(Instant, Glass)>> = Mutex::new(None);
+
+/// Draw every output again when the store changes, so that a setting shows at once on a desktop where
+/// nothing else moves.
+pub fn watch(handle: LoopHandle<'_, State>) -> anyhow::Result<()> {
+    let config = cosmic_config::Config::new("net.mesmerize.Glass", 1)?;
+    let source = cosmic_config::calloop::ConfigWatchSource::new(&config)?;
+    handle
+        .insert_source(source, |_, (), state| {
+            *CACHE.lock().unwrap() = None;
+            let outputs: Vec<_> = state.common.shell.read().outputs().cloned().collect();
+            for output in outputs {
+                state.backend.schedule_render(&output);
+            }
+        })
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    Ok(())
+}
+
 /// The values as they are now. Cheap: the files are read at most every `REFRESH`.
 pub fn current() -> Glass {
-    static CACHE: Mutex<Option<(Instant, Glass)>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap();
     if let Some((at, glass)) = *cache
         && at.elapsed() < REFRESH
@@ -244,6 +279,39 @@ pub fn current() -> Glass {
     };
     *cache = Some((Instant::now(), glass));
     glass
+}
+
+/// Time on the sweep's clock. One clock for all glass, so every surface shows the same angle.
+fn sweep_time() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// The angle (-1 to 1) at `time`, which stays the same within a step: only a new step is damage.
+fn view_angle(time: Duration) -> f32 {
+    let steps = time.as_nanos() / SWEEP_STEP.as_nanos();
+    let turns = steps as f64 * SWEEP_STEP.as_secs_f64() / SWEEP_PERIOD.as_secs_f64();
+    (turns.fract() * std::f64::consts::TAU).sin() as f32
+}
+
+fn until_next_step(time: Duration) -> Duration {
+    let step = SWEEP_STEP.as_nanos() as u64;
+    Duration::from_nanos(step - (time.as_nanos() % u128::from(step)) as u64)
+}
+
+thread_local! {
+    static SWEPT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sweeping glass is part of the frame that this thread is putting together.
+pub fn note_sweep() {
+    SWEPT.set(true);
+}
+
+/// When that frame has to be drawn again for the sweep: `None` without sweeping glass in it. So nothing
+/// is scheduled once the glass is hidden, another material is chosen or the display is off.
+pub fn take_sweep() -> Option<Duration> {
+    SWEPT.replace(false).then(|| until_next_step(sweep_time()))
 }
 
 thread_local! {
@@ -285,7 +353,7 @@ pub const LENS_UNIFORMS: &str = r"
 // aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
 uniform vec4 lens;
 uniform vec4 lens2;
-// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), two unused.
+// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), view angle of the stone, one unused.
 uniform vec4 lens3;
 // lens4: tint over the blurred backdrop, premultiplied.
 uniform vec4 lens4;
@@ -441,6 +509,38 @@ mod tests {
         assert_eq!(neutral.uniforms(50.0).1[3], 0.0);
         assert_eq!(Glass::default().uniforms(50.0).1[3], 50.0);
         assert_eq!(Glass::default().uniforms(50.0).0, [0.12, 0.03, 0.12, 0.2]);
+    }
+
+    #[test]
+    fn only_labradorite_sweeps_and_only_when_switched_on() {
+        assert!(from(&[("material", "\"labradorite\"")]).sweeping());
+        assert!(!from(&[("material", "\"labradorite\""), ("sweep", "false\n")]).sweeping());
+        assert!(!from(&[("material", "\"alexandrite\"")]).sweeping());
+        assert!(!from(&[]).sweeping());
+        assert!(!from(&[("material", "\"labradorite\"")]).for_look(Look::KITE).sweeping());
+        let still = from(&[("material", "\"labradorite\""), ("sweep", "false")]);
+        assert_eq!(still.uniforms3(Look::default())[2], 0.0);
+    }
+
+    #[test]
+    fn the_sweep_swings_to_both_sides_in_nine_seconds() {
+        let at = |s: f64| view_angle(Duration::from_secs_f64(s));
+        assert_eq!(at(0.0), 0.0);
+        assert!(at(2.25) > 0.999 && at(6.75) < -0.999);
+        assert!(at(4.5).abs() < 0.03 && at(9.0).abs() < 0.03 && at(900.0).abs() < 0.03);
+        // the same within a step, and no visible jump from one to the next, also over the end of the period
+        assert_eq!(at(1.0), at(1.0 + 0.005));
+        for i in 0..600 {
+            assert!((at(i as f64 * 0.033) - at((i + 1) as f64 * 0.033)).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn a_frame_is_asked_for_only_after_sweeping_glass() {
+        assert_eq!(take_sweep(), None);
+        note_sweep();
+        assert!(take_sweep().is_some_and(|wait| !wait.is_zero() && wait <= SWEEP_STEP));
+        assert_eq!(take_sweep(), None);
     }
 
     #[test]

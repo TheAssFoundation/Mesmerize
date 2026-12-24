@@ -20,6 +20,8 @@ struct Pane {
     margin: i32,
     dark: bool,
     refraction: f32,
+    /// The angle the stone is seen from, -1 to 1.
+    view: f32,
     frame: &'static Chromaticities,
     material: Option<Material>,
 }
@@ -30,7 +32,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
 
 impl Pane {
     fn new(material: Option<Material>) -> Self {
-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, frame: &BT709, material }
+        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material }
     }
 
     /// The pane over `backdrop`, which reaches `margin` px further on every side.
@@ -48,7 +50,7 @@ impl Pane {
             ("noise", UniformValue::_1f(0.0)),
             ("lens", UniformValue::_4f(0.12, 0.03, 0.12, 0.2)),
             ("lens2", UniformValue::_4f(1.0, 0.0, 0.0, m)),
-            ("lens3", UniformValue::_4f(1.0, 0.0, 0.0, 0.0)),
+            ("lens3", UniformValue::_4f(1.0, 0.0, self.view, 0.0)),
             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
             ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, 1.0)),
             ("mat_to_srgb", matrix(rgb_to_rgb(self.frame, &BT709).to_cols_f32())),
@@ -207,6 +209,43 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
             assert!(mean < 0.02, "{key}: BT.2020 differs from sRGB by {mean}");
         }
     });
+}
+
+/// The sweep: labradorite's flash travels with the view angle, a little at each step, and its stone stays put.
+/// `SWEEP_PICTURES=DIR` writes one whole sweep, 270 pictures, as DIR/NNN.ppm.
+#[test]
+#[ignore = "requires EGL"]
+fn labradorite_flashes_with_the_view_angle() {
+    let _guard = common::lock();
+    Gpu::on_every_node(|node, gpu| {
+        let draw = |gpu: &mut Gpu, key: &str, view: f32| {
+            let pane = Pane { view, ..Pane::new(Material::from_key(key)) };
+            let wallpaper = pane.wallpaper();
+            let picture = pane.draw(gpu, &wallpaper, 1).0;
+            pane.inside(&picture).collect::<Vec<_>>()
+        };
+        let [left, middle, next, right] = [-1.0, 0.0, 0.023, 1.0].map(|view| draw(gpu, "labradorite", view));
+        let (far, step) = (mean_difference(&left, &right), mean_difference(&middle, &next));
+        println!("{node} labradorite: end to end {far:.4}, one step {step:.5}");
+        assert!(far > 0.02 && mean_difference(&left, &middle) > 0.01 && mean_difference(&middle, &right) > 0.01);
+        assert!(step > 0.0 && step < far / 10.0, "one step is a jump: {step}");
+        // most of the stone does not flash at all, so it must not move
+        let still = left.iter().zip(&right).filter(|(a, b)| (0..3).all(|i| (a[i] - b[i]).abs() < 0.01)).count();
+        assert!(still > left.len() / 10, "the whole stone moves: {still} of {}", left.len());
+    });
+    let Ok(dir) = std::env::var("SWEEP_PICTURES") else { return };
+    let mut gpu = Gpu::new();
+    for i in 0..270 {
+        let view = (i as f32 / 270.0 * std::f32::consts::TAU).sin();
+        let pane = Pane { view, ..Pane::new(Material::from_key("labradorite")) };
+        let (picture, ..) = pane.draw(&mut gpu, &pane.wallpaper(), 1);
+        let (w, h) = (pane.size.0 + 2 * pane.margin, pane.size.1 + 2 * pane.margin);
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for (p, b) in picture.iter().zip(pane.wallpaper()) {
+            out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+        std::fs::write(format!("{dir}/{i:03}.ppm"), out).unwrap();
+    }
 }
 
 /// `MATERIAL_TIMES=1`: the GPU time of a whole 4K screen of each material (the worst case there is).

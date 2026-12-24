@@ -409,6 +409,9 @@ impl BlurElement {
                 }
             }
         }
+        if glass.sweeping() {
+            glass::note_sweep();
+        }
         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
         let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(output_scale)];
         let uniforms = vec![

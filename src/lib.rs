@@ -197,6 +197,9 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
     if let Err(err) = theme::watch_theme(event_loop.handle()) {
         warn!(?err, "Failed to watch theme");
     }
+    if let Err(err) = backend::render::glass::watch(event_loop.handle()) {
+        warn!(?err, "Failed to watch the glass settings");
+    }
     if let Err(err) = utils::term_signal::watch(&event_loop.handle()) {
         warn!(?err, "Failed to watch termination signals");
     }

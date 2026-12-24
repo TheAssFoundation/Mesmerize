@@ -31,7 +31,10 @@ use smithay::{
     desktop::layer_map_for_output,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        calloop::{EventLoop, LoopHandle, ping},
+        calloop::{
+            EventLoop, LoopHandle, ping,
+            timer::{TimeoutAction, Timer},
+        },
         gbm::Device as GbmDevice,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::DisplayHandle,
@@ -150,6 +153,7 @@ impl X11State {
             dirty: false,
             pending: true,
             screen_filter_state: ScreenFilterStorage::default(),
+            sweep: false,
         });
 
         // schedule first render
@@ -211,6 +215,8 @@ pub struct Surface {
     dirty: bool,
     pending: bool,
     screen_filter_state: ScreenFilterStorage,
+    /// A frame for the glass sweep is due.
+    sweep: bool,
 }
 
 impl Surface {
@@ -273,6 +279,23 @@ impl Surface {
                 anyhow::bail!("Rendering failed: {}", err);
             }
         };
+
+        if let Some(wait) = render::glass::take_sweep()
+            && !self.sweep
+        {
+            let output = self.output.clone();
+            self.sweep = state
+                .event_loop_handle
+                .insert_source(Timer::from_duration(wait), move |_, _, state| {
+                    let x11_state = state.backend.x11();
+                    if let Some(surface) = x11_state.surfaces.iter_mut().find(|s| s.output == output) {
+                        surface.sweep = false;
+                    }
+                    x11_state.schedule_render(&output);
+                    TimeoutAction::Drop
+                })
+                .is_ok();
+        }
 
         Ok(())
     }
