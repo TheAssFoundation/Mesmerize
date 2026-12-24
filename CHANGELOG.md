@@ -15,6 +15,10 @@ For example, `1.12.0+hdr1` is the first build of this fork on COSMIC 1.12.0.
 - An environment variable, `COSMIC_HDR_SOFTWARE_CURSOR=1`, for a mouse pointer that looks wrong on an HDR display.
 - Screenshots and screen recordings of a display with HDR content on it keep the detail in the highlights: the picture is rolled off into the SDR range, not cut off at white.
 
+### Auto HDR (Mesmerize)
+
+- Optional, off by default: brighter highlights for SDR games and video on an HDR display, in Settings → Displays → Auto HDR. Shadows and midtones stay the SDR picture; HDR content is never touched. Fullscreen windows, known games and players, and windows that say they show a game or a video get it; **All SDR surfaces**, a choice per application and a wallpaper switch widen or narrow that. See `docs/AUTO-HDR.md`.
+
 ### Applications
 
 - HDR video in Chrome, and in mpv with `--vo=gpu-next`.

@@ -24,13 +24,33 @@ case ${1:-} in
         cd cosmic-comp
         EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
             HDR_TESTS_SURFACELESS=1 cargo test --locked -p cosmic-comp-color \
-            --test capture_shader --test output_shader --test surface_shader --test material_shaders -- --include-ignored
+            --test capture_shader --test output_shader --test surface_shader --test material_shaders \
+            --test auto_hdr_shader -- --include-ignored
         ;;
     gpu)
         cd cosmic-comp
         HDR_TESTS_REQUIRE_GPU=1 cargo test --locked -p cosmic-comp-color \
             --test capture_shader --test output_shader --test surface_shader --test material_shaders --test yuv_import \
+            --test auto_hdr_shader \
             -- --include-ignored --nocapture
+        ;;
+    auto-hdr)
+        # Auto HDR qualification on this machine's GPU: a test pattern through the surface shader, the
+        # HDR frame and the PQ encoding, every pixel compared with the reference and with ports of
+        # Gamescope's and libplacebo's BT.2446 Method A. Results in OUT (default dist-local/auto-hdr).
+        out=$(readlink -m "${2:-dist-local/auto-hdr/patterns}"); work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        python3 -B packaging/ci/auto-hdr-patterns.py make "$work"
+        (cd cosmic-comp
+         HDR_TESTS_REQUIRE_GPU=1 AUTO_HDR_PIPELINE_DIR="$work" cargo test --locked -p cosmic-comp-color \
+             --test auto_hdr_pipeline -- --include-ignored --nocapture)
+        python3 -B packaging/ci/auto-hdr-patterns.py check "$work" "$out"
+        ;;
+    auto-hdr-e2e)
+        # The real compositor (debug build, or the binary given) and real clients, nested: which
+        # surfaces are expanded, live settings, HDR bypass. Opens a window for about two minutes.
+        shift
+        tools/e2e-auto-hdr.sh "$@"
         ;;
     vrr-live)
         # In the running Mesmerize session, at the display: all three
@@ -39,5 +59,5 @@ case ${1:-} in
         shift
         python3 -B packaging/ci/vrr-modes-live.py "$@"
         ;;
-    *) echo "usage: $0 cpu|mesa|gpu|vrr-live [vrr-modes-live.py options]" >&2; exit 2 ;;
+    *) echo "usage: $0 cpu|mesa|gpu|auto-hdr [OUT]|auto-hdr-e2e [compositor]|vrr-live [vrr-modes-live.py options]" >&2; exit 2 ;;
 esac
