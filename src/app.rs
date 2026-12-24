@@ -2946,7 +2946,19 @@ impl Application for App {
                 return clipboard::write_data(contents);
             }
             Message::CopyPath(entity_opt) => {
-                let paths = self.selected_paths(entity_opt);
+                let mut paths: Vec<PathBuf> = self.selected_paths(entity_opt).collect();
+                if paths.is_empty() {
+                    // Mesmerize: nothing selected means the folder that is open.
+                    let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                    paths.extend(
+                        self.tab_model
+                            .data::<Tab>(entity)
+                            .and_then(|tab| tab.location.path_opt().cloned()),
+                    );
+                    if paths.is_empty() {
+                        return Task::none();
+                    }
+                }
                 let path_strings: Vec<String> =
                     paths.into_iter().map(|p| p.display().to_string()).collect();
                 let text = path_strings.join("\n");

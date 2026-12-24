@@ -218,11 +218,9 @@ pub fn context_menu(
                 children.push(menu::Item::Divider);
                 children.push(menu_item(fl!("rename"), Action::Rename));
                 children.push(menu_item(fl!("cut"), Action::Cut));
-                if modifiers.shift() && !modifiers.control() {
-                    children.push(menu_item(fl!("copy-path"), Action::CopyPath));
-                } else {
-                    children.push(menu_item(fl!("copy"), Action::Copy));
-                }
+                children.push(menu_item(fl!("copy"), Action::Copy));
+                // Mesmerize: always listed, not only while Shift is held.
+                children.push(menu_item(fl!("copy-path"), Action::CopyPath));
                 // Should this simply bypass trash and remove the shortcut?
                 children.push(menu_item(fl!("move-to-trash"), Action::Delete));
                 let action_items = context_action_items(selected, selected_dir);
@@ -264,11 +262,9 @@ pub fn context_menu(
                     children.push(menu_item(fl!("rename"), Action::Rename));
                     children.push(menu_item(fl!("cut"), Action::Cut));
                 }
-                if modifiers.shift() && !modifiers.control() {
-                    children.push(menu_item(fl!("copy-path"), Action::CopyPath));
-                } else {
-                    children.push(menu_item(fl!("copy"), Action::Copy));
-                }
+                children.push(menu_item(fl!("copy"), Action::Copy));
+                // Mesmerize: always listed, not only while Shift is held.
+                children.push(menu_item(fl!("copy-path"), Action::CopyPath));
                 if selected_mount_point == 0 {
                     children.push(menu_item(fl!("move-to"), Action::MoveTo));
                 }
@@ -337,6 +333,10 @@ pub fn context_menu(
                     children.push(menu_item(fl!("paste"), Action::Paste));
                 } else {
                     children.push(menu_item_disabled(fl!("paste"), Action::Paste));
+                }
+                // Mesmerize: nothing is selected, so this copies the path of the open folder.
+                if tab.location.path_opt().is_some() {
+                    children.push(menu_item(fl!("copy-path"), Action::CopyPath));
                 }
 
                 //TODO: only show if cosmic-settings is found?
