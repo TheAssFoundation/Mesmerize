@@ -24,12 +24,12 @@ case ${1:-} in
         cd cosmic-comp
         EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
             HDR_TESTS_SURFACELESS=1 cargo test --locked -p cosmic-comp-color \
-            --test capture_shader --test output_shader --test surface_shader -- --include-ignored
+            --test capture_shader --test output_shader --test surface_shader --test material_shaders -- --include-ignored
         ;;
     gpu)
         cd cosmic-comp
         HDR_TESTS_REQUIRE_GPU=1 cargo test --locked -p cosmic-comp-color \
-            --test capture_shader --test output_shader --test surface_shader --test yuv_import \
+            --test capture_shader --test output_shader --test surface_shader --test material_shaders --test yuv_import \
             -- --include-ignored --nocapture
         ;;
     vrr-live)
