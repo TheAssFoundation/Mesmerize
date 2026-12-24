@@ -1,0 +1,1842 @@
+From 78746e071177266619502d0c016484255b25a680 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:16:15 -0500
+Subject: [PATCH] auto hdr: brighter highlights for SDR games and video on an
+ HDR output
+
+Optional, off by default. The surface shader gets one more step for SDR content
+that the policy picks: a gain per pixel from the inverse of BT.2446-1 Method A,
+applied from a knee at signal 0.5, the same on R, G and B in linear light.
+Black through middle grey is the SDR picture; white goes to
+ref * (peak/ref)^intensity. HDR content never gets it, nor anything on an SDR
+output, in a capture, or drawn from the frame (blur, glass).
+
+- cosmic-comp-color/src/expand.rs: the reference in f64, and the uniforms.
+- shaders/clipped_surface.frag: cs_expand_gain, uniforms color_expand(_ref).
+- render/auto_hdr.rs: settings store net.mesmerize.AutoHdr v1, read live;
+  scope "media" (fullscreen, known games and players, wp_content_type_v1 game
+  or video) or "all"; per-application always/never; wallpaper switch; the list
+  of open applications and what they get, for Settings.
+- wp_content_type_v1 is offered.
+- MESMERIZE_AUTO_HDR_TEST_TARGET=SDR:PEAK, for nested tests only.
+
+Tests: expand.rs and auto_hdr.rs units; tests/auto_hdr_shader.rs (GPU against
+the reference, cost at 4K: +0.09 ms per full-screen surface on an RX 9070 XT);
+tests/auto_hdr_pipeline.rs (a pattern through the frame and the PQ encoding).
+
+The curve is implemented from the ITU report. Gamescope (BSD-2-Clause) and
+libplacebo (LGPL-2.1+) were read and compared numerically; no code is copied.
+
+Written with AI assistance.
+---
+ cosmic-comp-color/src/expand.rs               | 317 ++++++++++++
+ cosmic-comp-color/src/lib.rs                  |   1 +
+ cosmic-comp-color/src/pipeline.rs             |  28 ++
+ cosmic-comp-color/tests/auto_hdr_pipeline.rs  | 131 +++++
+ cosmic-comp-color/tests/auto_hdr_shader.rs    | 324 +++++++++++++
+ src/backend/kms/surface/mod.rs                |   5 +-
+ src/backend/render/auto_hdr.rs                | 459 ++++++++++++++++++
+ src/backend/render/color.rs                   | 192 +++++++-
+ src/backend/render/mod.rs                     |   8 +
+ .../render/shaders/clipped_surface.frag       |  36 ++
+ src/backend/render/wayland/clipped_surface.rs |   4 +-
+ src/shell/element/surface.rs                  |   8 +
+ src/state.rs                                  |   2 +
+ 13 files changed, 1495 insertions(+), 20 deletions(-)
+ create mode 100644 cosmic-comp-color/src/expand.rs
+ create mode 100644 cosmic-comp-color/tests/auto_hdr_pipeline.rs
+ create mode 100644 cosmic-comp-color/tests/auto_hdr_shader.rs
+ create mode 100644 src/backend/render/auto_hdr.rs
+
+diff --git a/cosmic-comp-color/src/expand.rs b/cosmic-comp-color/src/expand.rs
+new file mode 100644
+index 000000000..740f82047
+--- /dev/null
++++ b/cosmic-comp-color/src/expand.rs
+@@ -0,0 +1,317 @@
++//! Auto HDR: SDR content expanded into the headroom of an HDR output.
++//!
++//! The highlight curve is the inverse of the tone mapping of Report ITU-R
++//! BT.2446-1, Method A (the method Gamescope's `--hdr-itm-enabled` uses,
++//! `src/shaders/colorimetry.h`, BSD-2-Clause, Valve Corporation; and
++//! libplacebo's `bt2446a`, LGPL-2.1+). Nothing of either is copied: the steps
++//! are the report's (section 4, tables 2 to 4), inverted analytically here and
++//! checked against the forward direction in the tests.
++//!
++//! Method A alone maps all of SDR to all of HDR: with SDR white at 100 cd/m²
++//! and a 1000 cd/m² target it shows middle grey four times as bright as an
++//! SDR display does. A desktop already shows SDR at a white the user chose,
++//! so here the curve is used for what it adds *above* the plain SDR picture:
++//!
++//! ```text
++//! gain_a(v) = method_a(v) / (v * reference white)      what Method A multiplies v by
++//! gain(v)   = gain_a(v) ^ (intensity * knee(v))        what Auto HDR multiplies v by
++//! ```
++//!
++//! `knee` is 0 up to a signal level of [`KNEE`] (just above middle grey) and
++//! rises to 1 at white, so black, shadows and middle grey are shown exactly as
++//! without Auto HDR, skin tones move by a few percent, and white reaches the
++//! target peak (with intensity 1). All three channels get the same gain, in
++//! linear light: hue and chromaticity do not change, and nothing clips.
++
++use crate::Rgb;
++
++/// Exponent of the gamma domain the report works in.
++const GAMMA: f64 = 2.4;
++
++/// Signal level (gamma 2.4 domain, 1.0 = reference white) below which Auto
++/// HDR changes nothing. Middle grey (18 %) is at 0.49.
++pub const KNEE: f64 = 0.5;
++/// How the expansion comes in above the knee: `t^KNEE_POWER`, t from 0 at the
++/// knee to 1 at white. Above 1 the curve leaves the SDR line without a corner.
++pub const KNEE_POWER: f64 = 1.5;
++/// Share of the largest channel in the level the gain goes by; the rest is
++/// luminance. Luminance alone leaves a saturated light (a red lamp, fire)
++/// where it is while white beside it doubles; the largest channel alone
++/// treats saturated blue like white.
++pub const MAX_WEIGHT: f64 = 0.5;
++/// Where the pieces of the report's step 2 meet, as values of Y'c: 1.0770 * 0.7399 and 0.5 * 0.9909 + 0.5.
++pub const JOIN_LOW: f64 = 0.796_872_3;
++pub const JOIN_HIGH: f64 = 0.995_45;
++/// What the middle piece's inverse is off by at each of the two (see `itm`).
++pub const FIT_LOW: f64 = 0.000_506_6;
++pub const FIT_HIGH: f64 = -0.000_010_2;
++/// BT.709 luminance of linear RGB.
++pub const LUMA: Rgb = [0.2126, 0.7152, 0.0722];
++
++/// The report's ρ for a peak luminance: `1 + 32 (L / 10000)^(1/2.4)`.
++pub fn rho(nits: f64) -> f64 {
++    1.0 + 32.0 * (nits / 10000.0).powf(1.0 / GAMMA)
++}
++
++/// BT.2446-1 Method A tone mapping of luminance, forward: linear HDR
++/// luminance (1.0 = `hdr_nits`) -> SDR signal in the gamma 2.4 domain
++/// (1.0 = `sdr_nits`). Steps 1 to 3 of the report's table 2.
++pub fn bt2446a_tmo(y: f64, hdr_nits: f64, sdr_nits: f64) -> f64 {
++    let (rho_hdr, rho_sdr) = (rho(hdr_nits), rho(sdr_nits));
++    let y = y.clamp(0.0, 1.0).powf(1.0 / GAMMA);
++    let yp = (1.0 + (rho_hdr - 1.0) * y).ln() / rho_hdr.ln();
++    let yc = if yp <= 0.7399 {
++        1.0770 * yp
++    } else if yp < 0.9909 {
++        (-1.1510 * yp + 2.7811) * yp - 0.6302
++    } else {
++        0.5 * yp + 0.5
++    };
++    (rho_sdr.powf(yc) - 1.0) / (rho_sdr - 1.0)
++}
++
++/// The same backwards: SDR signal in the gamma 2.4 domain -> linear HDR
++/// luminance (1.0 = `hdr_nits`).
++pub fn bt2446a_itm(signal: f64, sdr_nits: f64, hdr_nits: f64) -> f64 {
++    itm(signal, rho(sdr_nits), rho(hdr_nits))
++}
++
++fn itm(signal: f64, rho_sdr: f64, rho_hdr: f64) -> f64 {
++    let s = signal.clamp(0.0, 1.0);
++    let yc = (s * (rho_sdr - 1.0) + 1.0).ln() / rho_sdr.ln();
++    let yp = if yc <= JOIN_LOW {
++        yc / 1.0770
++    } else if yc < JOIN_HIGH {
++        // The root of -1.1510 yp² + 2.7811 yp - 0.6302 = yc that lies in the piece. The report rounds
++        // its numbers to four places, which leaves the pieces 0.0005 apart where they meet: a step of
++        // 0.3 % in luminance. The difference is spread over the piece so that there is none.
++        let root = (2.7811 - (2.7811f64 * 2.7811 - 4.0 * 1.1510 * (0.6302 + yc)).max(0.0).sqrt()) / (2.0 * 1.1510);
++        let t = (yc - JOIN_LOW) / (JOIN_HIGH - JOIN_LOW);
++        root + FIT_LOW * (1.0 - t) + FIT_HIGH * t
++    } else {
++        (yc - 0.5) / 0.5
++    };
++    ((rho_hdr.powf(yp) - 1.0) / (rho_hdr - 1.0)).powf(GAMMA)
++}
++
++/// Auto HDR for one surface on one output.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Expansion {
++    /// Luminance the content's white is shown at before expansion: the
++    /// output's SDR white, or the user's own value.
++    pub ref_nits: f64,
++    /// Luminance white is expanded to with intensity 1.
++    pub peak_nits: f64,
++    /// 0 (no expansion) to 1.
++    pub intensity: f64,
++}
++
++impl Expansion {
++    /// The expansion as it can be shown on an output with this peak, `None`
++    /// when nothing would change.
++    pub fn on_output(self, output_peak_nits: f64) -> Option<Expansion> {
++        let peak_nits = self.peak_nits.min(output_peak_nits);
++        let ref_nits = self.ref_nits.min(peak_nits);
++        (self.intensity > 0.0 && ref_nits > 0.0 && peak_nits > ref_nits * 1.001).then_some(Expansion {
++            ref_nits,
++            peak_nits,
++            intensity: self.intensity.min(1.0),
++        })
++    }
++
++    /// The level of a linear colour (1.0 = reference white) the gain goes by.
++    pub fn level(rel: Rgb) -> f64 {
++        let luma = LUMA[0] * rel[0] + LUMA[1] * rel[1] + LUMA[2] * rel[2];
++        let max = rel[0].max(rel[1]).max(rel[2]);
++        (luma + (max - luma) * MAX_WEIGHT).clamp(0.0, 1.0)
++    }
++
++    /// What a linear level (1.0 = reference white) is multiplied by.
++    pub fn gain(&self, level: f64) -> f64 {
++        let v = level.clamp(0.0, 1.0);
++        let signal = v.powf(1.0 / GAMMA);
++        let t = ((signal - KNEE) / (1.0 - KNEE)).clamp(0.0, 1.0);
++        if t <= 0.0 {
++            return 1.0;
++        }
++        let gain_a =
++            itm(signal, rho(self.ref_nits), rho(self.peak_nits)) * self.peak_nits / (v * self.ref_nits);
++        gain_a.max(1.0).powf(self.intensity * t.powf(KNEE_POWER))
++    }
++
++    /// Linear colour, 1.0 = the content's reference white -> cd/m².
++    pub fn apply(&self, rel: Rgb) -> Rgb {
++        let gain = self.gain(Self::level(rel));
++        rel.map(|c| c * self.ref_nits * gain)
++    }
++
++    /// The brightest this shows, as a multiple of `sdr_nits`.
++    pub fn headroom(&self, sdr_nits: f64) -> f64 {
++        self.ref_nits * self.gain(1.0) / sdr_nits
++    }
++}
++
++/// Values of the Auto HDR uniforms of `clipped_surface.frag`.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct ExpandUniforms {
++    /// `color_expand`: intensity (0 switches the stage off), ρ of the
++    /// reference white, ρ of the peak, peak / reference white.
++    pub expand: [f32; 4],
++    /// `color_expand_ref`: reference white / the output's SDR white.
++    pub reference: f32,
++}
++
++impl ExpandUniforms {
++    pub const NAMES: [&'static str; 2] = ["color_expand", "color_expand_ref"];
++
++    pub const OFF: ExpandUniforms = ExpandUniforms { expand: [0.0, 2.0, 2.0, 1.0], reference: 1.0 };
++
++    /// `dst_sdr_nits`: what the output shows SDR white at.
++    pub fn new(expansion: &Expansion, dst_sdr_nits: f64) -> Self {
++        ExpandUniforms {
++            expand: [
++                expansion.intensity as f32,
++                rho(expansion.ref_nits) as f32,
++                rho(expansion.peak_nits) as f32,
++                (expansion.peak_nits / expansion.ref_nits) as f32,
++            ],
++            reference: (expansion.ref_nits / dst_sdr_nits) as f32,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const CASES: [(f64, f64); 5] = [(100.0, 1000.0), (200.0, 1000.0), (500.0, 1000.0), (203.0, 400.0), (80.0, 4000.0)];
++
++    fn grey(e: &Expansion, signal: f64) -> f64 {
++        e.apply([signal.powf(GAMMA); 3])[0]
++    }
++
++    #[test]
++    fn inverse_undoes_the_reports_tone_mapping() {
++        for (sdr, hdr) in CASES {
++            for i in 0..=1000 {
++                let signal = i as f64 / 1000.0;
++                let back = bt2446a_tmo(bt2446a_itm(signal, sdr, hdr), hdr, sdr);
++                // the report rounds the pieces of step 2 to four places: they meet within 1e-3
++                assert!((back - signal).abs() < 1.5e-3, "{sdr}->{hdr} at {signal}: {back}");
++            }
++        }
++    }
++
++    /// Table 4 of the report: the closed form for 100 -> 1000 cd/m² (Y'' = 255 Y', exponent a Y''² + b Y'' + c,
++    /// result in the gamma domain of a 1000 cd/m² display). With c2 = 1.2528 the two halves meet at Y'' = 70.
++    #[test]
++    fn agrees_with_the_reports_closed_form_for_100_to_1000() {
++        for i in 1..=255 {
++            let y = i as f64;
++            let e = if y <= 70.0 {
++                (1.8712e-5 * y - 2.7334e-3) * y + 1.3141
++            } else {
++                (2.8305e-6 * y - 7.4622e-4) * y + 1.2528
++            };
++            let table = (y.powf(e) / 1000.0).powf(GAMMA) * 1000.0;
++            let exact = bt2446a_itm(y / 255.0, 100.0, 1000.0) * 1000.0;
++            assert!((table - exact).abs() <= 0.07 * exact + 0.05, "Y''={y}: table {table}, exact {exact}");
++        }
++    }
++
++    #[test]
++    fn the_pieces_of_step_2_meet() {
++        let root = |yc: f64| (2.7811 - (2.7811f64 * 2.7811 - 4.0 * 1.1510 * (0.6302 + yc)).sqrt()) / (2.0 * 1.1510);
++        assert!((JOIN_LOW - 1.0770 * 0.7399).abs() < 1e-7 && (JOIN_HIGH - (0.5 * 0.9909 + 0.5)).abs() < 1e-7);
++        assert!((root(JOIN_LOW) + FIT_LOW - 0.7399).abs() < 2e-6, "{}", 0.7399 - root(JOIN_LOW));
++        assert!((root(JOIN_HIGH) + FIT_HIGH - 0.9909).abs() < 2e-6, "{}", 0.9909 - root(JOIN_HIGH));
++    }
++
++    #[test]
++    fn black_shadows_and_middle_grey_are_untouched() {
++        for (r, p) in CASES {
++            let e = Expansion { ref_nits: r, peak_nits: p, intensity: 1.0 };
++            assert_eq!(e.apply([0.0; 3]), [0.0; 3]);
++            for i in 0..=50 {
++                let signal = i as f64 / 100.0;
++                let plain = signal.powf(GAMMA) * r;
++                assert!((grey(&e, signal) - plain).abs() <= 1e-12 * r, "{r}->{p} at {signal}");
++            }
++            // 18 % grey exactly, whatever the headroom
++            assert_eq!(e.gain(0.18), 1.0, "{r}->{p}");
++        }
++    }
++
++    #[test]
++    fn white_reaches_the_peak_and_nothing_goes_above() {
++        for (r, p) in CASES {
++            let e = Expansion { ref_nits: r, peak_nits: p, intensity: 1.0 };
++            assert!((grey(&e, 1.0) - p).abs() < 1e-6 * p);
++            for rgb in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.5, 0.2], [0.3, 1.0, 0.9]] {
++                let out = e.apply(rgb);
++                assert!(out.iter().all(|c| *c <= p * (1.0 + 1e-9)), "{rgb:?} -> {out:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn monotonic_and_smooth() {
++        for (r, p) in CASES {
++            for intensity in [0.25, 0.75, 1.0] {
++                let e = Expansion { ref_nits: r, peak_nits: p, intensity };
++                let mut last = -1.0;
++                let mut last_slope: Option<f64> = None;
++                for i in 1..=4000 {
++                    let signal = i as f64 / 4000.0;
++                    let out = grey(&e, signal);
++                    assert!(out > last, "{r}->{p} x{intensity}: not increasing at {signal}");
++                    if last > 0.0 {
++                        // slope in log-log: local contrast. No step in it anywhere (a step is a visible band edge)
++                        let slope = (out.ln() - last.ln()) / (signal.ln() - (signal - 1.0 / 4000.0).ln());
++                        if let Some(before) = last_slope {
++                            assert!((slope - before).abs() < 0.05 * before.max(1.0), "{r}->{p}: kink at {signal}: {before} -> {slope}");
++                        }
++                        last_slope = Some(slope);
++                    }
++                    last = out;
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn chromaticity_is_kept() {
++        let e = Expansion { ref_nits: 200.0, peak_nits: 1000.0, intensity: 1.0 };
++        for rgb in [[0.9, 0.6, 0.5], [0.2, 0.7, 0.95], [1.0, 0.85, 0.1], [0.75, 0.55, 0.45]] {
++            let out = e.apply(rgb);
++            for c in 1..3 {
++                assert!((out[c] / out[0] - rgb[c] / rgb[0]).abs() < 1e-12);
++            }
++        }
++    }
++
++    #[test]
++    fn intensity_scales_between_sdr_and_the_peak() {
++        let at = |intensity| grey(&Expansion { ref_nits: 200.0, peak_nits: 1000.0, intensity }, 1.0);
++        assert!((at(0.0) - 200.0).abs() < 1e-9);
++        assert!((at(0.5) - (200.0f64 * 1000.0).sqrt()).abs() < 1e-6);
++        assert!(at(0.25) < at(0.5) && at(0.5) < at(0.75) && at(0.75) < at(1.0));
++    }
++
++    #[test]
++    fn nothing_to_do_without_headroom() {
++        let e = Expansion { ref_nits: 200.0, peak_nits: 1000.0, intensity: 0.75 };
++        assert_eq!(e.on_output(200.0), None);
++        assert_eq!(e.on_output(80.0), None);
++        assert_eq!(Expansion { intensity: 0.0, ..e }.on_output(1000.0), None);
++        assert_eq!(e.on_output(600.0), Some(Expansion { peak_nits: 600.0, ..e }));
++        // a reference white above the output's peak is the peak: no expansion
++        assert_eq!(Expansion { ref_nits: 900.0, ..e }.on_output(600.0), None);
++    }
++
++    #[test]
++    fn headroom_is_what_white_gets() {
++        let e = Expansion { ref_nits: 250.0, peak_nits: 1000.0, intensity: 1.0 };
++        assert!((e.headroom(500.0) - 2.0).abs() < 1e-9);
++    }
++}
+diff --git a/cosmic-comp-color/src/lib.rs b/cosmic-comp-color/src/lib.rs
+index d3ba33a6d..38c04c203 100644
+--- a/cosmic-comp-color/src/lib.rs
++++ b/cosmic-comp-color/src/lib.rs
+@@ -7,6 +7,7 @@
+ 
+ pub mod description;
+ pub mod edid;
++pub mod expand;
+ pub mod icc;
+ pub mod matrix;
+ pub mod pipeline;
+diff --git a/cosmic-comp-color/src/pipeline.rs b/cosmic-comp-color/src/pipeline.rs
+index 42f9d6117..dcd430207 100644
+--- a/cosmic-comp-color/src/pipeline.rs
++++ b/cosmic-comp-color/src/pipeline.rs
+@@ -4,6 +4,7 @@
+ //! caller), gamma-2.2 encoded (sign-preserving), with `1.0` = SDR reference white.
+ 
+ use crate::Rgb;
++use crate::expand::Expansion;
+ use crate::icc::IccProfile;
+ use crate::matrix::Mat3;
+ use crate::primaries::{BT709, BT2020, Chromaticities, rgb_to_rgb};
+@@ -66,6 +67,16 @@ impl SurfaceDecode {
+         }
+     }
+ 
++    /// Whether this is HDR content, which Auto HDR leaves alone: a PQ or HLG
++    /// signal, linear light (scRGB, where 1.0 is a scale and not a ceiling),
++    /// or anything that says it goes above its own reference white.
++    pub fn is_hdr(&self) -> bool {
++        matches!(
++            self.tf,
++            TransferFunction::St2084Pq | TransferFunction::Hlg | TransferFunction::Linear
++        ) || self.headroom() > 1.0 + 1e-6
++    }
++
+     /// How far the content goes above its reference white: its peak as a
+     /// multiple of it, black taken off both. Above 1.0 the content is shown
+     /// brighter than SDR white on an output that has the room.
+@@ -104,10 +115,27 @@ pub fn decode_surface(
+     dst_sdr_nits: f64,
+     dst_peak_nits: f64,
+     target: &Chromaticities,
++) -> [f64; 3] {
++    decode_surface_expanded(e, s, None, dst_sdr_nits, dst_peak_nits, target)
++}
++
++/// [`decode_surface`] with Auto HDR: SDR content `s` expanded by `expand`
++/// (see [`crate::expand`]) on its way into the intermediate space.
++pub fn decode_surface_expanded(
++    e: [f64; 3],
++    s: &SurfaceDecode,
++    expand: Option<&Expansion>,
++    dst_sdr_nits: f64,
++    dst_peak_nits: f64,
++    target: &Chromaticities,
+ ) -> [f64; 3] {
+     let nits = s.tf.decode_nits(e, s.max_nits);
+     let span = s.ref_nits - s.black_nits;
+     let rel = nits.map(|n| (n - s.black_nits) / span);
++    if let Some(expand) = expand {
++        let v = decode_matrix(s, target).mul_vec(expand.apply(rel));
++        return v.map(|c| power_inv_eotf(c / dst_sdr_nits, 2.2));
++    }
+     // The roll-off goes by the largest channel, so it is done in the content's
+     // own primaries: what it does must not depend on the frame's primaries.
+     let v = tonemap_bt2390(
+diff --git a/cosmic-comp-color/tests/auto_hdr_pipeline.rs b/cosmic-comp-color/tests/auto_hdr_pipeline.rs
+new file mode 100644
+index 000000000..7c425fcda
+--- /dev/null
++++ b/cosmic-comp-color/tests/auto_hdr_pipeline.rs
+@@ -0,0 +1,131 @@
++//! Auto HDR through the compositor's two shaders, as a picture: a test pattern is drawn with the surface
++//! shader (`clipped_surface.frag`) into a half-float frame and that frame with the output shader
++//! (`offscreen.frag`) as PQ in BT.2020, which is what the display is sent. The result is written out as
++//! raw floats for `packaging/ci/auto-hdr-patterns.py`, which checks it and makes the pictures.
++//!
++//! `AUTO_HDR_PIPELINE_DIR` names a folder with `pattern.rgba` (8-bit RGBA, SDR), `hdr10.rgba16`
++//! (16-bit little-endian RGBA, PQ code values in BT.2020: native HDR content), `size` ("W H") and
++//! `cases` (lines of `name sdr peak ref target intensity wideness`). Without it the test does nothing.
++
++mod common;
++
++use common::{Gpu, Uniform, UniformName, UniformType, UniformValue};
++use cosmic_comp_color::expand::{ExpandUniforms, Expansion};
++use cosmic_comp_color::pipeline::SurfaceDecode;
++use cosmic_comp_color::primaries::{BT709, BT2020, rgb_to_rgb};
++use cosmic_comp_color::shader::DecodeUniforms;
++use std::path::Path;
++
++const SURFACE: &str = include_str!("../../src/backend/render/shaders/clipped_surface.frag");
++const OUTPUT: &str = include_str!("../../src/backend/render/shaders/offscreen.frag");
++
++fn mat(m: [f32; 9]) -> UniformValue {
++    UniformValue::Matrix3x3 { matrices: vec![m], transpose: false }
++}
++
++fn lists(values: Vec<(&'static str, UniformValue)>) -> (Vec<UniformName<'static>>, Vec<Uniform<'static>>) {
++    let names = values
++        .iter()
++        .map(|(name, value)| {
++            let ty = match value {
++                UniformValue::_1f(_) => UniformType::_1f,
++                UniformValue::_2f(..) => UniformType::_2f,
++                UniformValue::_4f(..) => UniformType::_4f,
++                _ => UniformType::Matrix3x3,
++            };
++            UniformName::new(*name, ty)
++        })
++        .collect();
++    (names, values.into_iter().map(|(name, value)| Uniform::new(name, value)).collect())
++}
++
++fn surface(d: &DecodeUniforms, e: &ExpandUniforms, size: (i32, i32)) -> (Vec<UniformName<'static>>, Vec<Uniform<'static>>) {
++    let [e0, e1, e2, e3] = e.expand;
++    lists(vec![
++        ("geo_size", UniformValue::_2f(size.0 as f32, size.1 as f32)),
++        ("corner_radius", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
++        ("input_to_geo", mat([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0])),
++        ("noise", UniformValue::_1f(0.0)),
++        ("color_tf", UniformValue::_1f(d.tf)),
++        ("color_gamma", UniformValue::_1f(d.gamma)),
++        ("color_scale", UniformValue::_1f(d.scale)),
++        ("color_matrix", mat(d.matrix)),
++        ("color_dst_sdr", UniformValue::_1f(d.dst_sdr)),
++        ("color_src_peak", UniformValue::_1f(d.src_peak)),
++        ("color_dst_peak", UniformValue::_1f(d.dst_peak)),
++        ("color_black", UniformValue::_1f(d.black)),
++        ("color_expand", UniformValue::_4f(e0, e1, e2, e3)),
++        ("color_expand_ref", UniformValue::_1f(e.reference)),
++    ])
++}
++
++fn output(sdr: f64, peak: f64, gamut: [f32; 9]) -> (Vec<UniformName<'static>>, Vec<Uniform<'static>>) {
++    lists(vec![
++        ("invert", UniformValue::_1f(0.0)),
++        ("color_mode", UniformValue::_1f(0.0)),
++        ("hdr_mode", UniformValue::_1f(1.0)),
++        ("sdr_nits", UniformValue::_1f(sdr as f32)),
++        ("peak_nits", UniformValue::_1f(peak as f32)),
++        ("hlg_gamma", UniformValue::_1f(1.2)),
++        ("gamut_matrix", mat(gamut)),
++    ])
++}
++
++fn write(path: &Path, picture: &[[f32; 4]]) {
++    let bytes: Vec<u8> = picture.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
++    std::fs::write(path, bytes).expect("write result");
++}
++
++#[test]
++#[ignore = "makes the pictures for packaging/ci/auto-hdr-patterns.py"]
++fn pattern_through_the_pipeline() {
++    let Ok(dir) = std::env::var("AUTO_HDR_PIPELINE_DIR") else {
++        eprintln!("pattern_through_the_pipeline: AUTO_HDR_PIPELINE_DIR is not set, nothing to do");
++        return;
++    };
++    let dir = Path::new(&dir);
++    let _guard = common::lock();
++    let mut gpu = Gpu::new();
++    let size_text = std::fs::read_to_string(dir.join("size")).expect("size");
++    let mut numbers = size_text.split_whitespace().map(|n| n.parse::<i32>().unwrap());
++    let size = (numbers.next().unwrap(), numbers.next().unwrap());
++    let sdr: Vec<[f32; 4]> = std::fs::read(dir.join("pattern.rgba"))
++        .expect("pattern.rgba")
++        .chunks_exact(4)
++        .map(|p| [0, 1, 2, 3].map(|c| f32::from(p[c]) / 255.0))
++        .collect();
++    let hdr10: Vec<[f32; 4]> = std::fs::read(dir.join("hdr10.rgba16"))
++        .expect("hdr10.rgba16")
++        .chunks_exact(8)
++        .map(|p| [0, 1, 2, 3].map(|c| f32::from(u16::from_le_bytes([p[2 * c], p[2 * c + 1]])) / 65535.0))
++        .collect();
++    assert_eq!(sdr.len(), (size.0 * size.1) as usize);
++    assert_eq!(hdr10.len(), sdr.len());
++
++    for line in std::fs::read_to_string(dir.join("cases")).expect("cases").lines() {
++        let mut fields = line.split_whitespace();
++        let Some(name) = fields.next().filter(|name| !name.starts_with('#')) else { continue };
++        let v: Vec<f64> = fields.map(|f| f.parse().unwrap()).collect();
++        let (sdr_nits, peak, ref_nits, target, intensity, wideness) = (v[0], v[1], v[2], v[3], v[4], v[5]);
++        let primaries = BT709.interpolate(&BT2020, wideness / 100.0);
++        let gamut = rgb_to_rgb(&primaries, &BT2020).to_cols_f32();
++        let (out_names, out_values) = output(sdr_nits, peak, gamut);
++        let mut draw = |label: &str, input: &[[f32; 4]], d: &DecodeUniforms, e: &ExpandUniforms| {
++            let (names, values) = surface(d, e, size);
++            let (frame, _, _) = gpu.draw_picture(SURFACE, &names, &values, input, size, 1).expect("surface shader");
++            write(&dir.join(format!("{name}.{label}.frame.f32")), &frame);
++            let (pq, _, _) = gpu.draw_picture(OUTPUT, &out_names, &out_values, &frame, size, 1).expect("output shader");
++            write(&dir.join(format!("{name}.{label}.pq.f32")), &pq);
++        };
++        // SDR shown on the HDR output as it is without Auto HDR: no colour stage at all
++        draw("plain", &sdr, &DecodeUniforms::OFF, &ExpandUniforms::OFF);
++        // Auto HDR
++        let expansion = Expansion { ref_nits, peak_nits: target, intensity }.on_output(peak).expect("room to expand");
++        let srgb = DecodeUniforms::new(&SurfaceDecode::SRGB, sdr_nits, peak, &primaries);
++        draw("auto", &sdr, &srgb, &ExpandUniforms::new(&expansion, sdr_nits));
++        // native HDR10 content, which is never given the expansion
++        let hdr = DecodeUniforms::new(&SurfaceDecode::HDR10, sdr_nits, peak, &primaries);
++        draw("native", &hdr10, &hdr, &ExpandUniforms::OFF);
++        eprintln!("{name}: SDR white {sdr_nits}, peak {peak}, reference {ref_nits}, target {target}, intensity {intensity}, wide gamut {wideness} %");
++    }
++}
+diff --git a/cosmic-comp-color/tests/auto_hdr_shader.rs b/cosmic-comp-color/tests/auto_hdr_shader.rs
+new file mode 100644
+index 000000000..0fe622403
+--- /dev/null
++++ b/cosmic-comp-color/tests/auto_hdr_shader.rs
+@@ -0,0 +1,324 @@
++//! Auto HDR: the expansion stage of `clipped_surface.frag` against the reference
++//! `cosmic_comp_color::pipeline::decode_surface_expanded`, what it must leave
++//! alone, and what it costs on the GPU.
++//!
++//! These tests require EGL. Run with `--include-ignored` on a render node
++//! or with `HDR_TESTS_SURFACELESS=1` for the software renderer.
++
++mod common;
++
++use common::{Gpu, Uniform, UniformName, UniformType, UniformValue};
++use cosmic_comp_color::expand::{ExpandUniforms, Expansion};
++use cosmic_comp_color::pipeline::{
++    SurfaceDecode, decode_surface, decode_surface_expanded, encode_pq_output,
++};
++use cosmic_comp_color::primaries::{BT709, BT2020};
++use cosmic_comp_color::shader::DecodeUniforms;
++use cosmic_comp_color::tf::pq_eotf;
++use half::f16;
++
++const SHADER: &str = include_str!("../../src/backend/render/shaders/clipped_surface.frag");
++
++/// (the output's SDR white, its peak, reference white of the content, target peak, intensity)
++const CASES: [(f64, f64, f64, f64, f64); 7] = [
++    // the reference machine: SDR white at 500, 1000 cd/m² panel
++    (500.0, 1000.0, 500.0, 1000.0, 1.0),
++    (500.0, 1000.0, 500.0, 1000.0, 0.75),
++    // a game shown darker than the desktop, with four times the headroom
++    (500.0, 1000.0, 250.0, 1000.0, 1.0),
++    (200.0, 1000.0, 200.0, 1000.0, 0.75),
++    // BT.2446's own case
++    (100.0, 1000.0, 100.0, 1000.0, 1.0),
++    (203.0, 400.0, 203.0, 400.0, 0.5),
++    // a target below the panel's peak
++    (200.0, 1500.0, 200.0, 800.0, 1.0),
++];
++
++fn q(x: f32) -> f32 {
++    f16::from_f32(x).to_f32()
++}
++
++fn uniform_lists(
++    d: &DecodeUniforms,
++    e: &ExpandUniforms,
++    size: (usize, usize),
++) -> (Vec<UniformName<'static>>, Vec<Uniform<'static>>) {
++    let mat = |m: [f32; 9]| UniformValue::Matrix3x3 { matrices: vec![m], transpose: false };
++    // every texel lands on the centre of the geometry: nothing is clipped
++    let unclipped = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0];
++    let [e0, e1, e2, e3] = e.expand;
++    let values = vec![
++        ("geo_size", UniformValue::_2f(size.0 as f32, size.1 as f32)),
++        ("corner_radius", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
++        ("input_to_geo", mat(unclipped)),
++        ("noise", UniformValue::_1f(0.0)),
++        ("color_tf", UniformValue::_1f(d.tf)),
++        ("color_gamma", UniformValue::_1f(d.gamma)),
++        ("color_scale", UniformValue::_1f(d.scale)),
++        ("color_matrix", mat(d.matrix)),
++        ("color_dst_sdr", UniformValue::_1f(d.dst_sdr)),
++        ("color_src_peak", UniformValue::_1f(d.src_peak)),
++        ("color_dst_peak", UniformValue::_1f(d.dst_peak)),
++        ("color_black", UniformValue::_1f(d.black)),
++        ("color_expand", UniformValue::_4f(e0, e1, e2, e3)),
++        ("color_expand_ref", UniformValue::_1f(e.reference)),
++    ];
++    let names = values
++        .iter()
++        .map(|(name, value)| {
++            let ty = match value {
++                UniformValue::_1f(_) => UniformType::_1f,
++                UniformValue::_2f(..) => UniformType::_2f,
++                UniformValue::_4f(..) => UniformType::_4f,
++                _ => UniformType::Matrix3x3,
++            };
++            UniformName::new(*name, ty)
++        })
++        .collect();
++    (names, values.into_iter().map(|(name, value)| Uniform::new(name, value)).collect())
++}
++
++fn expansion(case: (f64, f64, f64, f64, f64)) -> Expansion {
++    let (_, peak, ref_nits, target, intensity) = case;
++    Expansion { ref_nits, peak_nits: target, intensity }.on_output(peak).expect("room to expand")
++}
++
++fn run(gpu: &mut Gpu, case: (f64, f64, f64, f64, f64), content: &SurfaceDecode, input: &[[f32; 4]]) -> Vec<[f32; 4]> {
++    let d = DecodeUniforms::new(content, case.0, case.1, &BT709);
++    let e = ExpandUniforms::new(&expansion(case), case.0);
++    let (names, values) = uniform_lists(&d, &e, (input.len(), 1));
++    gpu.run_texture_shader_with(SHADER, &names, &values, input)
++}
++
++/// SDR test colours: a cube of levels, a fine grey ramp, and the colours named in the brief
++/// (skin tones, saturated primaries, near black, reference white).
++fn colours() -> Vec<[f32; 3]> {
++    let levels = [0.0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0];
++    let mut v = Vec::new();
++    for r in levels {
++        for g in levels {
++            for b in levels {
++                v.push([r, g, b]);
++            }
++        }
++    }
++    v.extend((0..=1024).map(|i| [i as f32 / 1024.0; 3]));
++    // light, medium and dark skin (sRGB), sky, foliage, fire
++    v.extend([
++        [0.94, 0.78, 0.67],
++        [0.78, 0.57, 0.44],
++        [0.45, 0.31, 0.24],
++        [0.53, 0.72, 0.93],
++        [0.25, 0.42, 0.16],
++        [1.0, 0.63, 0.16],
++    ]);
++    v
++}
++
++#[test]
++#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
++fn expansion_matches_the_reference() {
++    let _guard = common::lock();
++    let tested = Gpu::on_every_node(|node, gpu| {
++        let input: Vec<[f32; 4]> = colours().iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
++        let mut worst = (0.0f64, String::new());
++        let mut failures = Vec::new();
++        for case in CASES {
++            let out = run(gpu, case, &SurfaceDecode::SRGB, &input);
++            let e = expansion(case);
++            for (t, o) in input.iter().zip(&out) {
++                let eq = [q(t[0]) as f64, q(t[1]) as f64, q(t[2]) as f64];
++                let want = decode_surface_expanded(eq, &SurfaceDecode::SRGB, Some(&e), case.0, case.1, &BT709);
++                for c in 0..3 {
++                    let diff = (o[c] as f64 - want[c]).abs();
++                    if diff > worst.0 {
++                        worst = (diff, format!("{case:?} input {t:?} channel {c}: shader {} reference {}", o[c], want[c]));
++                    }
++                    // the frame is half float: 0.002 of SDR white, and 0.2 % above it
++                    if !(diff <= 0.002 + 0.002 * want[c].abs()) {
++                        failures.push(format!("{case:?} {t:?}[{c}]: shader {} reference {}", o[c], want[c]));
++                    }
++                }
++                assert_eq!(o[3], 1.0, "alpha changed");
++            }
++        }
++        eprintln!("{node}: expansion, {} texels x {} cases, worst abs diff {:e} ({})", input.len(), CASES.len(), worst.0, worst.1);
++        assert!(failures.is_empty(), "{node}: {} out of tolerance, first:\n{}", failures.len(), failures[..failures.len().min(10)].join("\n"));
++    });
++    assert!(tested > 0);
++}
++
++/// Black, shadows and everything up to a signal level of one half (middle grey included) come out as
++/// without Auto HDR: the same numbers the plain SDR path gives.
++#[test]
++#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
++fn black_shadows_and_midtones_are_the_sdr_picture() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|node, gpu| {
++        // gamma 2.2 code values whose level (in the 2.4 domain) is at most one half: up to 0.469
++        let input: Vec<[f32; 4]> = (0..=240).map(|i| { let v = i as f32 / 512.0; [v, v * 0.8, v * 0.6, 1.0] }).collect();
++        for case in CASES {
++            let out = run(gpu, case, &SurfaceDecode::SRGB, &input);
++            let scale = (case.2 / case.0).powf(1.0 / 2.2);
++            for (t, o) in input.iter().zip(&out) {
++                for c in 0..3 {
++                    let plain = q(t[c]) as f64 * scale;
++                    assert!((o[c] as f64 - plain).abs() <= 1.5e-3, "{node} {case:?}: {t:?}[{c}] -> {}, SDR picture {plain}", o[c]);
++                }
++            }
++        }
++    });
++}
++
++/// White comes out at the target (scaled by intensity), and no channel of any colour above it: nothing
++/// for the output shader to clip.
++#[test]
++#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
++fn white_reaches_the_target_and_nothing_exceeds_it() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|node, gpu| {
++        let input: Vec<[f32; 4]> = colours().iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
++        for case in CASES {
++            let e = expansion(case);
++            let white_nits = e.apply([1.0; 3])[0];
++            let out = run(gpu, case, &SurfaceDecode::SRGB, &input);
++            let nits = |o: &[f32; 4]| {
++                // what the PQ output shader sends for it, read as light
++                encode_pq_output([o[0] as f64, o[1] as f64, o[2] as f64], case.0, case.1, &BT709).map(|c| pq_eotf(c))
++            };
++            let white = nits(&run(gpu, case, &SurfaceDecode::SRGB, &[[1.0, 1.0, 1.0, 1.0]])[0]);
++            // BT.709 white in BT.2020 is still (1, 1, 1)
++            for c in white {
++                assert!((c - white_nits).abs() <= 0.006 * white_nits, "{node} {case:?}: white {c} cd/m², wanted {white_nits}");
++            }
++            for (t, o) in input.iter().zip(&out) {
++                let lin: Vec<f64> = o[..3].iter().map(|v| (*v as f64).abs().powf(2.2) * case.0).collect();
++                assert!(lin.iter().all(|c| *c <= white_nits * 1.006), "{node} {case:?}: {t:?} -> {lin:?} cd/m² above {white_nits}");
++            }
++            eprintln!("{node} {case:?}: white at {:.1} cd/m² (wanted {white_nits:.1})", white[0]);
++        }
++    });
++}
++
++/// Premultiplied alpha: the colour under the coverage is expanded, the coverage is not.
++#[test]
++#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
++fn alpha_is_kept() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|node, gpu| {
++        let case = CASES[0];
++        let opaque = run(gpu, case, &SurfaceDecode::SRGB, &[[0.9, 0.8, 0.95, 1.0]])[0];
++        for alpha in [0.75f32, 0.5, 0.25, 0.05] {
++            let out = run(gpu, case, &SurfaceDecode::SRGB, &[[0.9 * alpha, 0.8 * alpha, 0.95 * alpha, alpha]])[0];
++            assert!((out[3] - q(alpha)).abs() < 1e-3, "{node}: alpha {alpha} -> {}", out[3]);
++            for c in 0..3 {
++                assert!((out[c] - opaque[c] * alpha).abs() < 0.004 * opaque[c], "{node}: alpha {alpha} channel {c}: {} != {}", out[c], opaque[c] * alpha);
++            }
++        }
++        assert_eq!(run(gpu, case, &SurfaceDecode::SRGB, &[[0.0, 0.0, 0.0, 0.0]])[0], [0.0; 4]);
++    });
++}
++
++/// SDR content that names its colour space (BT.1886 video from a player) is expanded like untagged
++/// content. HDR content is never given the stage: `SurfaceDecode::is_hdr` is what the compositor asks.
++#[test]
++fn only_sdr_content_is_expanded() {
++    use cosmic_comp_color::tf::TransferFunction;
++    assert!(!SurfaceDecode::SRGB.is_hdr());
++    let video = SurfaceDecode { tf: TransferFunction::Bt1886, max_nits: 100.0, ref_nits: 100.0, peak_nits: 100.0, ..SurfaceDecode::SRGB };
++    assert!(!video.is_hdr());
++    assert!(SurfaceDecode::HDR10.is_hdr());
++    let hlg = SurfaceDecode { tf: TransferFunction::Hlg, ..SurfaceDecode::HDR10 };
++    assert!(hlg.is_hdr());
++    // scRGB from a game: linear, BT.709, 1.0 = 80 cd/m², no ceiling
++    let scrgb = SurfaceDecode { tf: TransferFunction::Linear, primaries: BT709, max_nits: 80.0, ref_nits: 203.0, peak_nits: 80.0, black_nits: 0.0 };
++    assert!(scrgb.is_hdr());
++    // a PQ signal is HDR whatever it says its peak is (mpv sends SDR video as PQ with a 203 cd/m² peak)
++    assert!(SurfaceDecode { peak_nits: 203.0, ..SurfaceDecode::HDR10 }.is_hdr());
++    // gamma content that declares headroom (an "extended sRGB" surface)
++    assert!(SurfaceDecode { peak_nits: 400.0, ..SurfaceDecode::SRGB }.is_hdr());
++    let _ = BT2020;
++}
++
++/// An HDR10 surface drawn while the Auto HDR uniforms are off comes out exactly as before the stage
++/// existed; and the reference without an expansion is the old reference.
++#[test]
++#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
++fn hdr_content_passes_the_stage_untouched() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|node, gpu| {
++        let input: Vec<[f32; 4]> = (0..=64).map(|i| { let v = i as f32 / 64.0; [v, v * 0.9, v * 0.7, 1.0] }).collect();
++        let d = DecodeUniforms::new(&SurfaceDecode::HDR10, 500.0, 1000.0, &BT709);
++        let (names, values) = uniform_lists(&d, &ExpandUniforms::OFF, (input.len(), 1));
++        let out = gpu.run_texture_shader_with(SHADER, &names, &values, &input);
++        for (t, o) in input.iter().zip(&out) {
++            let eq = [q(t[0]) as f64, q(t[1]) as f64, q(t[2]) as f64];
++            let want = decode_surface(eq, &SurfaceDecode::HDR10, 500.0, 1000.0, &BT709);
++            assert_eq!(want, decode_surface_expanded(eq, &SurfaceDecode::HDR10, None, 500.0, 1000.0, &BT709));
++            for c in 0..3 {
++                assert!((o[c] as f64 - want[c]).abs() <= 0.002 + 0.002 * want[c].abs(), "{node}: {t:?}[{c}]: {} != {}", o[c], want[c]);
++            }
++        }
++    });
++}
++
++/// What the stage costs: one 3840 x 2160 surface drawn into a half-float frame, plain copy against the
++/// surface shader with the colour stage off, with SDR decode alone, and with Auto HDR. Prints the
++/// numbers; `AUTO_HDR_BENCH_OUT` names a file to append them to.
++#[test]
++#[ignore = "a measurement on real hardware: HDR_TESTS_REQUIRE_GPU=1"]
++fn cost_at_4k() {
++    if std::env::var("HDR_TESTS_SURFACELESS").is_ok_and(|v| v == "1") {
++        eprintln!("cost_at_4k: skipped on the software renderer");
++        return;
++    }
++    let _guard = common::lock();
++    const COPY: &str = "#version 100\n//_DEFINES_\nprecision highp float;\nuniform sampler2D tex;\nuniform float alpha;\nvarying vec2 v_coords;\nvoid main() { gl_FragColor = texture2D(tex, v_coords) * alpha; }\n";
++    let size = (3840usize, 2160usize);
++    // a picture with every level in it, so that every branch of the stage is taken
++    let input: Vec<[f32; 4]> = (0..size.0 * size.1)
++        .map(|i| {
++            let (x, y) = (i % size.0, i / size.0);
++            [x as f32 / 3839.0, y as f32 / 2159.0, ((x + y) % 256) as f32 / 255.0, 1.0]
++        })
++        .collect();
++    let case = CASES[1];
++    let srgb = DecodeUniforms::new(&SurfaceDecode::SRGB, case.0, case.1, &BT709);
++    let on = ExpandUniforms::new(&expansion(case), case.0);
++    let mut lines = Vec::new();
++    Gpu::on_every_node(|node, gpu| {
++        let mut measure = |name: &str, shader: &str, d: Option<(&DecodeUniforms, &ExpandUniforms)>| {
++            let (names, values) = match d {
++                Some((d, e)) => uniform_lists(d, e, size),
++                None => (Vec::new(), Vec::new()),
++            };
++            let mut samples: Vec<f64> = (0..7)
++                .map(|_| {
++                    let (_, _, per_draw) = gpu
++                        .draw_picture(shader, &names, &values, &input, (size.0 as i32, size.1 as i32), 200)
++                        .expect("draw");
++                    per_draw.as_secs_f64() * 1e3
++                })
++                .collect();
++            samples.sort_by(f64::total_cmp);
++            let line = format!("{node}\t{name}\tmedian_ms={:.4}\tmin_ms={:.4}\tmax_ms={:.4}", samples[3], samples[0], samples[6]);
++            eprintln!("{line}");
++            lines.push(line);
++            samples[3]
++        };
++        let copy = measure("plain copy", COPY, None);
++        let off = measure("surface shader, colour stage off", SHADER, Some((&DecodeUniforms::OFF, &ExpandUniforms::OFF)));
++        let decode = measure("surface shader, SDR decode", SHADER, Some((&srgb, &ExpandUniforms::OFF)));
++        let auto = measure("surface shader, Auto HDR", SHADER, Some((&srgb, &on)));
++        let line = format!("{node}\tAuto HDR over plain copy\tadded_ms={:.4}\tover_stage_off_ms={:.4}\tover_decode_ms={:.4}", auto - copy, auto - off, auto - decode);
++        eprintln!("{line}");
++        lines.push(line);
++    });
++    if let Ok(path) = std::env::var("AUTO_HDR_BENCH_OUT") {
++        use std::io::Write;
++        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).expect("bench output");
++        for line in lines {
++            writeln!(file, "{line}").unwrap();
++        }
++    }
++}
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index 84efccb9f..d95c7f286 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -1589,7 +1589,10 @@ impl SurfaceThreadState {
+             vrr = has_active_fullscreen;
+         }
+ 
+-        color::watch_hdr_content(self.hdr.params.map_or(1.0, |p| p.headroom() as f64));
++        color::watch_hdr_content(
++            self.hdr.params.map_or(1.0, |p| p.headroom() as f64),
++            self.hdr.params.map(|p| (p.sdr_nits as f64, p.peak_nits as f64)),
++        );
+         let mut elements = output_elements(
+             Some(&render_node),
+             &mut renderer,
+diff --git a/src/backend/render/auto_hdr.rs b/src/backend/render/auto_hdr.rs
+new file mode 100644
+index 000000000..7bcf6b6ad
+--- /dev/null
++++ b/src/backend/render/auto_hdr.rs
+@@ -0,0 +1,459 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Mesmerize Auto HDR: which SDR surfaces are expanded into the headroom of an HDR output, and how far.
++//!
++//! The settings are the store `net.mesmerize.AutoHdr` (cosmic-config layout, one file per key under
++//! `$XDG_CONFIG_HOME/cosmic/net.mesmerize.AutoHdr/v1/`), written by Settings > Displays and read here
++//! the way the glass store is. The expansion itself is the colour stage of the surface shader
++//! (`cosmic_comp_color::expand`, `clipped_surface.frag`): one implementation, per surface, in linear
++//! light, before anything is blended. So a surface with HDR content never passes through it, and glass
++//! over an expanded surface refracts the expanded picture once.
++//!
++//! What a surface belongs to is known where its elements are made, many layers above the code that
++//! asks ([`request`]); the owner is therefore set for the thread while they are made ([`OwnerGuard`]).
++
++use std::{
++    cell::Cell,
++    collections::BTreeMap,
++    path::PathBuf,
++    sync::{Arc, Mutex},
++    time::{Duration, Instant},
++};
++
++use smithay::{
++    reexports::wayland_protocols::wp::content_type::v1::server::wp_content_type_v1::Type as ContentType,
++    wayland::{compositor::SurfaceData, content_type::ContentTypeSurfaceCachedState},
++};
++
++use super::color::ExpandRequest;
++
++/// The store is looked at again this long after the last look, at most.
++const REFRESH: Duration = Duration::from_millis(200);
++/// The recommended highlight intensity: white is shown three quarters of the way (in stops) from SDR
++/// white to the peak. A game's white menu or a snow field at the full peak is harsh; this leaves the
++/// last quarter to the user.
++pub const INTENSITY: f32 = 0.75;
++
++/// Windows that show a game or a film also when they are not fullscreen and do not say so themselves
++/// (`wp_content_type_v1`). Lower case; a `*` at the end matches any ending, one at the start any beginning.
++const MEDIA_APPS: &[&str] = &[
++    // games: Steam (Proton and native), Gamescope, Wine
++    "steam_app_*",
++    "gamescope",
++    "*.exe",
++    "org.libretro.retroarch",
++    // players
++    "mpv",
++    "io.mpv.mpv",
++    "vlc",
++    "org.videolan.vlc",
++    "com.system76.cosmicplayer",
++    "io.github.celluloid_player.celluloid",
++    "org.gnome.totem",
++    "org.gnome.showtime",
++    "org.kde.haruna",
++    "org.kde.dragonplayer",
++    "info.smplayer.smplayer",
++    "smplayer",
++    "tv.kodi.kodi",
++    "kodi",
++    "com.github.iwalton3.jellyfin-media-player",
++    "org.jellyfin.jellyfindesktop",
++    "tv.plex.plexdesktop",
++    "com.stremio.stremio",
++];
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub enum Scope {
++    /// Fullscreen windows, known games and players, and surfaces that say they show a game or a video.
++    #[default]
++    Media,
++    /// Every SDR surface of every application, panels and widgets included.
++    All,
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub struct Settings {
++    pub enabled: bool,
++    pub scope: Scope,
++    /// 0 to 1.
++    pub intensity: f32,
++    /// cd/m² the content's white is taken to be shown at; 0: the output's SDR white.
++    pub reference_nits: u32,
++    /// cd/m² white may be expanded to; 0: the output's peak.
++    pub peak_nits: u32,
++    /// The wallpaper (background layer) too.
++    pub wallpaper: bool,
++    /// Per application (app id or X11 class, lower case): `true` always, `false` never.
++    pub apps: BTreeMap<String, bool>,
++}
++
++impl Default for Settings {
++    fn default() -> Self {
++        Settings {
++            enabled: false,
++            scope: Scope::Media,
++            intensity: INTENSITY,
++            reference_nits: 0,
++            peak_nits: 0,
++            wallpaper: false,
++            apps: BTreeMap::new(),
++        }
++    }
++}
++
++/// What the surfaces being made on this thread belong to.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Verdict {
++    /// Expanded.
++    Yes,
++    /// Expanded if the surface itself says it shows a game or a video.
++    Content,
++}
++
++impl Settings {
++    fn request(&self) -> ExpandRequest {
++        let nits = |value: u32| (value > 0).then_some(f64::from(value));
++        ExpandRequest {
++            intensity: f64::from(self.intensity),
++            ref_nits: nits(self.reference_nits),
++            peak_nits: nits(self.peak_nits),
++        }
++    }
++
++    /// For a window of the application `app_id` (or X11 class).
++    fn window(&self, app_id: &str, fullscreen: bool) -> Option<Verdict> {
++        if !self.enabled || self.intensity <= 0.0 {
++            return None;
++        }
++        let app_id = app_id.to_lowercase();
++        match self.apps.get(&app_id) {
++            Some(true) => return Some(Verdict::Yes),
++            Some(false) => return None,
++            None => {}
++        }
++        if self.scope == Scope::All || fullscreen || is_media_app(&app_id) {
++            Some(Verdict::Yes)
++        } else {
++            Some(Verdict::Content)
++        }
++    }
++
++    /// For a layer surface: the wallpaper, or a panel, dock, widget or notification.
++    fn layer(&self, background: bool) -> Option<Verdict> {
++        if !self.enabled || self.intensity <= 0.0 {
++            return None;
++        }
++        if background {
++            self.wallpaper.then_some(Verdict::Yes)
++        } else {
++            (self.scope == Scope::All).then_some(Verdict::Yes)
++        }
++    }
++}
++
++fn is_media_app(app_id: &str) -> bool {
++    MEDIA_APPS.iter().any(|pattern| {
++        if let Some(start) = pattern.strip_suffix('*') {
++            app_id.starts_with(start)
++        } else if let Some(end) = pattern.strip_prefix('*') {
++            app_id.ends_with(end)
++        } else {
++            app_id == *pattern
++        }
++    })
++}
++
++fn parse(read: impl Fn(&str) -> Option<String>) -> Settings {
++    let d = Settings::default();
++    let flag = |key: &str, default: bool| match read(key).as_deref().map(str::trim) {
++        Some("true") => true,
++        Some("false") => false,
++        _ => default,
++    };
++    let number = |key: &str| read(key).and_then(|text| text.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
++    let nits = |key: &str| number(key).map_or(0, |v| if v < 1.0 { 0 } else { v.clamp(40.0, 10000.0) as u32 });
++    Settings {
++        enabled: flag("enabled", d.enabled),
++        scope: match read("scope").as_deref().map(|text| text.trim().trim_matches('"')) {
++            Some("all" | "All") => Scope::All,
++            _ => Scope::Media,
++        },
++        // Settings writes percent
++        intensity: number("intensity").map_or(d.intensity, |v| (v / 100.0).clamp(0.0, 1.0)),
++        reference_nits: nits("reference_nits"),
++        peak_nits: nits("peak_nits"),
++        wallpaper: flag("wallpaper", d.wallpaper),
++        apps: read("apps")
++            .and_then(|text| ron::from_str::<BTreeMap<String, bool>>(&text).ok())
++            .map(|apps| apps.into_iter().map(|(app, always)| (app.to_lowercase(), always)).collect())
++            .unwrap_or_default(),
++    }
++}
++
++fn store() -> Option<PathBuf> {
++    let config = std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
++    Some(config.join("cosmic/net.mesmerize.AutoHdr/v1"))
++}
++
++/// The settings as they are now. Cheap: the files are read at most every `REFRESH`.
++pub fn current() -> Arc<Settings> {
++    static CACHE: Mutex<Option<(Instant, Arc<Settings>)>> = Mutex::new(None);
++    let mut cache = CACHE.lock().unwrap();
++    if let Some((at, settings)) = cache.as_ref()
++        && at.elapsed() < REFRESH
++    {
++        return settings.clone();
++    }
++    let settings = match store() {
++        Some(dir) => parse(|key| std::fs::read_to_string(dir.join(key)).ok()),
++        None => Settings::default(),
++    };
++    // the same allocation while nothing changed
++    let settings = match cache.take() {
++        Some((_, old)) if *old == settings => old,
++        _ => Arc::new(settings),
++    };
++    *cache = Some((Instant::now(), settings.clone()));
++    settings
++}
++
++thread_local! {
++    static OWNER: Cell<Option<(Verdict, ExpandRequest)>> = const { Cell::new(None) };
++}
++
++/// While this lives, the surfaces whose elements are made on this thread belong to one window or one
++/// layer surface. Without one (the pointer, drag icons, the lock screen) nothing is expanded.
++#[must_use]
++pub struct OwnerGuard(Option<(Verdict, ExpandRequest)>);
++
++impl OwnerGuard {
++    fn set(settings: &Settings, verdict: Option<Verdict>) -> Self {
++        OwnerGuard(OWNER.replace(verdict.map(|verdict| (verdict, settings.request()))))
++    }
++
++    /// A window (and its popups) of the application `app_id`, or with that X11 class.
++    pub fn window(app_id: &str, fullscreen: bool) -> Self {
++        let settings = current();
++        let verdict = settings.window(app_id, fullscreen);
++        windows::seen(app_id, verdict == Some(Verdict::Yes));
++        Self::set(&settings, verdict)
++    }
++
++    /// A layer surface; `background`: it is on the background layer, a wallpaper.
++    pub fn layer(background: bool) -> Self {
++        let settings = current();
++        Self::set(&settings, settings.layer(background))
++    }
++}
++
++impl Drop for OwnerGuard {
++    fn drop(&mut self) {
++        OWNER.set(self.0);
++    }
++}
++
++/// Auto HDR for the surface whose element is being made, going by its owner and by what the surface
++/// says it shows. Whether the content is SDR at all is the caller's to check.
++pub fn request(states: &SurfaceData) -> Option<ExpandRequest> {
++    let (verdict, request) = OWNER.get()?;
++    match verdict {
++        Verdict::Yes => Some(request),
++        Verdict::Content => {
++            let content = *states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type();
++            matches!(content, ContentType::Game | ContentType::Video).then_some(request)
++        }
++    }
++}
++
++/// The applications with windows on screen, for Settings to offer: the state key `windows` of
++/// `net.mesmerize.AutoHdr` (`$XDG_STATE_HOME/cosmic/net.mesmerize.AutoHdr/v1/windows`), a RON map from
++/// app id to whether its windows are expanded as things are. Written when the list changes, looked at
++/// every two seconds at most.
++mod windows {
++    use std::{
++        collections::BTreeMap,
++        path::PathBuf,
++        sync::Mutex,
++        time::{Duration, Instant},
++    };
++
++    const EVERY: Duration = Duration::from_secs(2);
++    /// A window not drawn for this long is gone (or on another workspace).
++    const GONE: Duration = Duration::from_secs(6);
++
++    struct Seen {
++        apps: BTreeMap<String, (Instant, bool)>,
++        written: Option<BTreeMap<String, bool>>,
++        checked: Instant,
++    }
++
++    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
++
++    fn file() -> Option<PathBuf> {
++        let state = std::env::var_os("XDG_STATE_HOME")
++            .map(PathBuf::from)
++            .filter(|path| path.is_absolute())
++            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
++        Some(state.join("cosmic/net.mesmerize.AutoHdr/v1/windows"))
++    }
++
++    pub fn render(apps: &BTreeMap<String, bool>) -> String {
++        ron::to_string(apps).unwrap_or_else(|_| String::from("{}"))
++    }
++
++    pub fn seen(app_id: &str, expanded: bool) {
++        if app_id.is_empty() {
++            return;
++        }
++        let now = Instant::now();
++        let mut guard = SEEN.lock().unwrap();
++        let seen = guard.get_or_insert_with(|| Seen { apps: BTreeMap::new(), written: None, checked: now });
++        match seen.apps.get_mut(app_id) {
++            Some(entry) => *entry = (now, expanded),
++            None => {
++                seen.apps.insert(app_id.to_string(), (now, expanded));
++            }
++        }
++        if now.duration_since(seen.checked) < EVERY {
++            return;
++        }
++        seen.checked = now;
++        seen.apps.retain(|_, (at, _)| now.duration_since(*at) < GONE);
++        let list: BTreeMap<String, bool> = seen.apps.iter().map(|(app, (_, expanded))| (app.clone(), *expanded)).collect();
++        if seen.written.as_ref() == Some(&list) {
++            return;
++        }
++        if let Some(path) = file() {
++            // through a temporary file: a reader never sees half of it
++            let tmp = path.with_extension("tmp");
++            let _ = path.parent().map(std::fs::create_dir_all);
++            if std::fs::write(&tmp, render(&list)).and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
++                return;
++            }
++        }
++        seen.written = Some(list);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn store_of(pairs: &[(&str, &str)]) -> Settings {
++        let pairs: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
++        parse(move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
++    }
++
++    #[test]
++    fn off_until_switched_on() {
++        let s = store_of(&[]);
++        assert_eq!(s, Settings::default());
++        assert!(!s.enabled);
++        assert_eq!(s.window("mpv", true), None);
++        assert_eq!(s.layer(true), None);
++    }
++
++    #[test]
++    fn reads_what_settings_writes() {
++        let s = store_of(&[
++            ("enabled", "true"),
++            ("scope", "\"all\""),
++            ("intensity", "60"),
++            ("reference_nits", "203"),
++            ("peak_nits", "1000"),
++            ("wallpaper", "true"),
++            ("apps", "{\"Firefox\": false, \"my.game\": true}"),
++        ]);
++        assert!(s.enabled && s.wallpaper);
++        assert_eq!(s.scope, Scope::All);
++        assert!((s.intensity - 0.6).abs() < 1e-6);
++        assert_eq!((s.reference_nits, s.peak_nits), (203, 1000));
++        assert_eq!(s.apps.get("firefox"), Some(&false));
++        assert_eq!(s.apps.get("my.game"), Some(&true));
++        let r = s.request();
++        assert_eq!((r.ref_nits, r.peak_nits), (Some(203.0), Some(1000.0)));
++    }
++
++    #[test]
++    fn nonsense_in_the_store_is_the_default() {
++        let s = store_of(&[("enabled", "maybe"), ("intensity", "NaN"), ("reference_nits", "-5"), ("apps", "{{{")]);
++        assert_eq!(s, Settings::default());
++        // out of range is brought into it
++        let s = store_of(&[("intensity", "250"), ("peak_nits", "99999"), ("reference_nits", "12")]);
++        assert_eq!((s.intensity, s.peak_nits, s.reference_nits), (1.0, 10000, 40));
++        assert_eq!(s.request().ref_nits, Some(40.0));
++        assert_eq!(store_of(&[]).request().ref_nits, None);
++    }
++
++    #[test]
++    fn games_and_media_scope() {
++        let s = store_of(&[("enabled", "true")]);
++        // players and games, windowed
++        for app in ["mpv", "steam_app_1245620", "Game.exe", "org.videolan.VLC", "gamescope"] {
++            assert_eq!(s.window(app, false), Some(Verdict::Yes), "{app}");
++        }
++        // anything fullscreen
++        assert_eq!(s.window("firefox", true), Some(Verdict::Yes));
++        // the rest only where the surface says game or video
++        for app in ["firefox", "com.system76.CosmicTerm", "", "steam", "exe"] {
++            assert_eq!(s.window(app, false), Some(Verdict::Content), "{app}");
++        }
++        // desktop furniture and the wallpaper stay as they are
++        assert_eq!(s.layer(false), None);
++        assert_eq!(s.layer(true), None);
++    }
++
++    #[test]
++    fn all_scope_and_wallpaper() {
++        let s = store_of(&[("enabled", "true"), ("scope", "\"all\"")]);
++        assert_eq!(s.window("com.system76.CosmicTerm", false), Some(Verdict::Yes));
++        assert_eq!(s.layer(false), Some(Verdict::Yes));
++        // the wallpaper has its own switch in both scopes
++        assert_eq!(s.layer(true), None);
++        let s = store_of(&[("enabled", "true"), ("wallpaper", "true")]);
++        assert_eq!(s.layer(true), Some(Verdict::Yes));
++        assert_eq!(s.layer(false), None);
++    }
++
++    #[test]
++    fn per_application_overrides_win() {
++        let s = store_of(&[("enabled", "true"), ("apps", "{\"mpv\": false, \"com.system76.CosmicTerm\": true}")]);
++        assert_eq!(s.window("mpv", true), None);
++        assert_eq!(s.window("MPV", false), None);
++        assert_eq!(s.window("com.system76.CosmicTerm", false), Some(Verdict::Yes));
++        let all = store_of(&[("enabled", "true"), ("scope", "\"all\""), ("apps", "{\"firefox\": false}")]);
++        assert_eq!(all.window("firefox", true), None);
++    }
++
++    #[test]
++    fn the_window_list_is_what_settings_reads() {
++        let list = BTreeMap::from([(String::from("mpv"), true), (String::from("firefox"), false)]);
++        let text = windows::render(&list);
++        assert_eq!(ron::from_str::<BTreeMap<String, bool>>(&text).unwrap(), list);
++    }
++
++    #[test]
++    fn intensity_zero_is_off() {
++        let s = store_of(&[("enabled", "true"), ("intensity", "0")]);
++        assert_eq!(s.window("mpv", true), None);
++    }
++
++    #[test]
++    fn no_owner_no_expansion() {
++        assert!(OWNER.get().is_none());
++        {
++            let settings = store_of(&[("enabled", "true")]);
++            let _guard = OwnerGuard::set(&settings, settings.window("mpv", false));
++            assert_eq!(OWNER.get().map(|(verdict, _)| verdict), Some(Verdict::Yes));
++            {
++                let _inner = OwnerGuard::set(&settings, settings.layer(false));
++                assert!(OWNER.get().is_none());
++            }
++            assert!(OWNER.get().is_some());
++        }
++        assert!(OWNER.get().is_none());
++    }
++}
+diff --git a/src/backend/render/color.rs b/src/backend/render/color.rs
+index 34258dea9..9b4325a7d 100644
+--- a/src/backend/render/color.rs
++++ b/src/backend/render/color.rs
+@@ -10,6 +10,7 @@
+ use std::{cell::Cell, sync::Mutex};
+ 
+ use cosmic_comp_color::{
++    expand::{ExpandUniforms, Expansion},
+     pipeline::SurfaceDecode,
+     primaries::{BT709, Chromaticities},
+     shader::DecodeUniforms,
+@@ -22,6 +23,7 @@ use smithay::{
+     wayland::compositor::SurfaceData,
+ };
+ 
++use super::auto_hdr;
+ use crate::wayland::protocols::color_management::surface_image_description;
+ 
+ /// Luminance range of the frame being drawn.
+@@ -80,6 +82,7 @@ pub fn target() -> TargetLuminance {
+ 
+ thread_local! {
+     static OUTPUT_HEADROOM: Cell<f64> = const { Cell::new(1.0) };
++    static OUTPUT_NITS: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
+     static HEADROOM: Cell<f64> = const { Cell::new(1.0) };
+ }
+ 
+@@ -87,8 +90,13 @@ thread_local! {
+ ///
+ /// It is the elements that are watched and not what is drawn: a surface that
+ /// did not change is not drawn again, and is on screen all the same.
+-pub fn watch_hdr_content(output_headroom: f64) {
++///
++/// `output_nits`: SDR white and peak of the output in cd/m² when it is in HDR
++/// mode. Auto HDR makes SDR surfaces brighter than SDR white there, which a
++/// capture has to know as it does for HDR content.
++pub fn watch_hdr_content(output_headroom: f64, output_nits: Option<(f64, f64)>) {
+     OUTPUT_HEADROOM.set(output_headroom);
++    OUTPUT_NITS.set(output_nits);
+     HEADROOM.set(1.0);
+ }
+ 
+@@ -101,14 +109,50 @@ pub fn brightest_hdr_content() -> Option<f64> {
+ 
+ /// Declarations of the colour-stage uniforms of `clipped_surface.frag`.
+ pub fn uniform_names() -> impl Iterator<Item = UniformName<'static>> {
+-    DecodeUniforms::NAMES.into_iter().map(|name| {
+-        let ty = if name == "color_matrix" {
+-            UniformType::Matrix3x3
+-        } else {
+-            UniformType::_1f
+-        };
+-        UniformName::new(name, ty)
+-    })
++    DecodeUniforms::NAMES
++        .into_iter()
++        .chain(ExpandUniforms::NAMES)
++        .map(|name| {
++            let ty = match name {
++                "color_matrix" => UniformType::Matrix3x3,
++                "color_expand" => UniformType::_4f,
++                _ => UniformType::_1f,
++            };
++            UniformName::new(name, ty)
++        })
++}
++
++/// Auto HDR for a surface as it is asked for; what comes of it depends on the
++/// frame it is drawn into ([`ExpandRequest::on_target`]).
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct ExpandRequest {
++    pub intensity: f64,
++    /// cd/m² the content's white is taken to be shown at. `None`: the output's SDR white.
++    pub ref_nits: Option<f64>,
++    /// cd/m² white may be expanded to. `None`: the output's peak.
++    pub peak_nits: Option<f64>,
++}
++
++impl ExpandRequest {
++    /// The expansion on an output with this SDR white and peak, `None` where
++    /// there is no room for one.
++    pub fn on_output(&self, sdr_nits: f64, peak_nits: f64) -> Option<Expansion> {
++        Expansion {
++            ref_nits: self.ref_nits.unwrap_or(sdr_nits),
++            peak_nits: self.peak_nits.unwrap_or(peak_nits),
++            intensity: self.intensity,
++        }
++        .on_output(peak_nits)
++    }
++
++    /// The expansion in the frame being drawn: none in anything that is not
++    /// the frame of an HDR output (SDR outputs, captures, nested backends).
++    fn on_target(&self, target: &TargetLuminance) -> Option<Expansion> {
++        if !target.extended {
++            return None;
++        }
++        self.on_output(target.sdr_nits, target.peak_nits)
++    }
+ }
+ 
+ /// Values of the colour-stage uniforms for content `decode` on the current
+@@ -116,15 +160,29 @@ pub fn uniform_names() -> impl Iterator<Item = UniformName<'static>> {
+ ///
+ /// Every draw with the clipping shader has to set them: uniforms belong to
+ /// the program and keep the value of the previous draw.
+-pub fn uniforms(decode: Option<&SurfaceDecode>) -> [Uniform<'static>; 8] {
++pub fn uniforms(color: Option<&SurfaceColor>) -> [Uniform<'static>; 10] {
++    let target = test_target(target());
++    let expansion = color
++        .and_then(|color| color.expand)
++        .and_then(|request| request.on_target(&target));
++    // An SDR surface that is expanded is decoded as what it is taken for
++    // without a description.
++    let decode = color
++        .and_then(|color| color.decode)
++        .or(expansion.map(|_| SurfaceDecode::SRGB));
+     let values = match decode {
+         Some(decode) => {
+-            let target = target();
+-            DecodeUniforms::new(decode, target.sdr_nits, target.peak_nits, &target.primaries)
++            DecodeUniforms::new(&decode, target.sdr_nits, target.peak_nits, &target.primaries)
+         }
+         None => DecodeUniforms::OFF,
+     };
++    let expand = expansion.map_or(ExpandUniforms::OFF, |expansion| {
++        ExpandUniforms::new(&expansion, target.sdr_nits)
++    });
++    let [e0, e1, e2, e3] = expand.expand;
+     [
++        Uniform::new("color_expand", UniformValue::_4f(e0, e1, e2, e3)),
++        Uniform::new("color_expand_ref", UniformValue::_1f(expand.reference)),
+         Uniform::new("color_tf", UniformValue::_1f(values.tf)),
+         Uniform::new("color_gamma", UniformValue::_1f(values.gamma)),
+         Uniform::new("color_scale", UniformValue::_1f(values.scale)),
+@@ -142,6 +200,35 @@ pub fn uniforms(decode: Option<&SurfaceDecode>) -> [Uniform<'static>; 8] {
+     ]
+ }
+ 
++/// For tests of Auto HDR without an HDR display: `MESMERIZE_AUTO_HDR_TEST_TARGET=SDR:PEAK` (cd/m²) in
++/// the compositor's environment makes every frame that is not an HDR output's count as one with these
++/// luminances. A nested compositor's frame ends at SDR white, so a test sets the reference white of
++/// the Auto HDR settings below SDR and the peak to SDR: expanded surfaces are then shown darker, with
++/// their highlights rising to white, and a capture can be compared with the reference to the code.
++fn test_target(target: TargetLuminance) -> TargetLuminance {
++    static TEST: std::sync::LazyLock<Option<(f64, f64)>> = std::sync::LazyLock::new(|| {
++        let value = std::env::var("MESMERIZE_AUTO_HDR_TEST_TARGET").ok()?;
++        let (sdr, peak) = value.split_once(':')?;
++        let (sdr, peak) = (sdr.trim().parse::<f64>().ok()?, peak.trim().parse::<f64>().ok()?);
++        (sdr > 0.0 && peak >= sdr).then_some((sdr, peak))
++    });
++    match *TEST {
++        Some((sdr_nits, peak_nits)) if !target.extended => {
++            static ONCE: std::sync::Once = std::sync::Once::new();
++            ONCE.call_once(|| {
++                tracing::warn!(
++                    target: "cosmic_comp::hdr",
++                    sdr_nits,
++                    peak_nits,
++                    "MESMERIZE_AUTO_HDR_TEST_TARGET: every frame is drawn as for an HDR output"
++                )
++            });
++            TargetLuminance { sdr_nits, peak_nits, extended: true, ..target }
++        }
++        _ => target,
++    }
++}
++
+ /// Value of a commit counter.
+ fn counter_value(counter: CommitCounter) -> usize {
+     counter
+@@ -158,6 +245,8 @@ fn counter_value(counter: CommitCounter) -> usize {
+ pub struct SurfaceColor {
+     /// How to decode the surface. `None` when it is back to the default.
+     pub decode: Option<SurfaceDecode>,
++    /// Auto HDR for the surface. Never set for HDR content.
++    pub expand: Option<ExpandRequest>,
+     /// Number of description changes so far.
+     generation: usize,
+     /// Reported counter at the last description change.
+@@ -184,7 +273,7 @@ impl SurfaceColor {
+ 
+ #[derive(Debug, Default)]
+ struct Tracker {
+-    last: Option<SurfaceDecode>,
++    last: (Option<SurfaceDecode>, Option<ExpandRequest>),
+     generation: usize,
+     changed_at: usize,
+ }
+@@ -205,7 +294,18 @@ pub fn surface_color(states: &SurfaceData, commit: CommitCounter) -> Option<Surf
+         }
+     }
+ 
+-    if decode.is_none() && states.data_map.get::<Mutex<Tracker>>().is_none() {
++    // Auto HDR: SDR surfaces only. What says it is HDR is shown as it says.
++    let expand = auto_hdr::request(states).filter(|_| !decode.is_some_and(|decode| decode.is_hdr()));
++    if let Some(expansion) = expand
++        .zip(OUTPUT_NITS.get())
++        .and_then(|(request, (sdr, peak))| Some((request.on_output(sdr, peak)?, sdr)))
++        .map(|(expansion, sdr)| expansion.headroom(sdr))
++        && expansion > HEADROOM.get()
++    {
++        HEADROOM.set(expansion);
++    }
++
++    if decode.is_none() && expand.is_none() && states.data_map.get::<Mutex<Tracker>>().is_none() {
+         return None;
+     }
+ 
+@@ -214,15 +314,75 @@ pub fn surface_color(states: &SurfaceData, commit: CommitCounter) -> Option<Surf
+         .get_or_insert_threadsafe(|| Mutex::new(Tracker::default()))
+         .lock()
+         .unwrap();
+-    if tracker.last != decode {
+-        tracker.last = decode;
++    if tracker.last != (decode, expand) {
++        tracker.last = (decode, expand);
+         tracker.generation += 1;
+         tracker.changed_at = counter_value(commit).wrapping_add(tracker.generation);
+     }
+ 
+     Some(SurfaceColor {
+         decode,
++        expand,
+         generation: tracker.generation,
+         changed_at: tracker.changed_at,
+     })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn expand_of(uniforms: &[Uniform<'static>]) -> (f32, f32) {
++        let value = |name: &str| uniforms.iter().find(|u| u.name == name).unwrap().value.clone();
++        let intensity = match value("color_expand") {
++            UniformValue::_4f(intensity, ..) => intensity,
++            other => panic!("color_expand is {other:?}"),
++        };
++        let reference = match value("color_expand_ref") {
++            UniformValue::_1f(reference) => reference,
++            other => panic!("color_expand_ref is {other:?}"),
++        };
++        (intensity, reference)
++    }
++
++    fn surface(expand: Option<ExpandRequest>) -> SurfaceColor {
++        SurfaceColor { decode: None, expand, generation: 0, changed_at: 0 }
++    }
++
++    const HDR: TargetLuminance =
++        TargetLuminance { sdr_nits: 500.0, peak_nits: 1000.0, extended: true, primaries: BT709 };
++    const REQUEST: ExpandRequest = ExpandRequest { intensity: 0.75, ref_nits: None, peak_nits: None };
++
++    /// Auto HDR is applied once, where the surface's own pixels are drawn. Everything that draws
++    /// pixels already in the frame (blur and glass, which pass no surface colour) gets the stage
++    /// switched off, so what shows through glass is expanded exactly once.
++    #[test]
++    fn what_is_drawn_from_the_frame_is_never_expanded() {
++        let _target = TargetGuard::set(HDR);
++        assert_eq!(expand_of(&uniforms(None)).0, 0.0);
++        assert_eq!(expand_of(&uniforms(Some(&surface(None)))).0, 0.0);
++        let (intensity, reference) = expand_of(&uniforms(Some(&surface(Some(REQUEST)))));
++        assert_eq!(intensity, 0.75);
++        assert_eq!(reference, 1.0, "white of the content at the output's SDR white");
++    }
++
++    /// SDR outputs, screenshots, screencasts and nested backends show the SDR picture.
++    #[test]
++    fn nothing_is_expanded_outside_an_hdr_frame() {
++        let _target = TargetGuard::set(TargetLuminance::SDR);
++        assert_eq!(expand_of(&uniforms(Some(&surface(Some(REQUEST))))).0, 0.0);
++        assert!(REQUEST.on_target(&TargetLuminance::SDR).is_none());
++    }
++
++    /// An HDR output without room above SDR white, or the intensity at nothing: no expansion.
++    #[test]
++    fn no_room_no_expansion() {
++        assert!(REQUEST.on_output(500.0, 500.0).is_none());
++        let none = ExpandRequest { intensity: 0.0, ..REQUEST };
++        assert!(none.on_output(500.0, 1000.0).is_none());
++        let manual = ExpandRequest { ref_nits: Some(250.0), peak_nits: Some(4000.0), ..REQUEST };
++        let expansion = manual.on_output(500.0, 1000.0).unwrap();
++        assert_eq!(expansion.ref_nits, 250.0);
++        assert!(expansion.peak_nits <= 1000.0, "the output's peak bounds a manual target");
++    }
++}
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index b521a270b..886529df6 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -89,6 +89,7 @@ use smithay::{
+ use smithay_egui::EguiState;
+ 
+ pub mod animations;
++pub mod auto_hdr;
+ pub mod color;
+ pub mod cursor;
+ pub mod element;
+@@ -929,6 +930,9 @@ where
+                 ..
+             } => {
+                 let _panel = glass::PanelGuard::set(layer.namespace());
++                let _auto_hdr = auto_hdr::OwnerGuard::layer(
++                    layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
++                );
+                 let mut geometry = popup.geometry().as_global();
+                 geometry.loc += location;
+ 
+@@ -973,6 +977,9 @@ where
+                 workspace_idx,
+             } => {
+                 let _panel = glass::PanelGuard::set(layer.namespace());
++                let _auto_hdr = auto_hdr::OwnerGuard::layer(
++                    layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
++                );
+                 let mut geometry = layer.geometry().as_global();
+                 geometry.loc += location;
+                 let geometry = geometry.to_local(output).as_logical();
+@@ -1090,6 +1097,7 @@ where
+             }
+             Stage::OverrideRedirect { surface, location } => {
+                 if let Some(wl_surface) = surface.wl_surface() {
++                    let _auto_hdr = auto_hdr::OwnerGuard::window(&surface.class(), false);
+                     let mut geometry = surface.geometry().as_global();
+                     geometry.loc += location;
+ 
+diff --git a/src/backend/render/shaders/clipped_surface.frag b/src/backend/render/shaders/clipped_surface.frag
+index 1767c19da..b8b20e96d 100644
+--- a/src/backend/render/shaders/clipped_surface.frag
++++ b/src/backend/render/shaders/clipped_surface.frag
+@@ -38,6 +38,10 @@ uniform float color_dst_sdr;  // nits of the output's SDR white
+ uniform float color_src_peak; // content peak in output nits
+ uniform float color_dst_peak; // output peak in nits
+ uniform float color_black;    // the content's black, in the unit color_scale produces
++// Auto HDR (cosmic_comp_color::expand): intensity (0.0 switches it off), rho of the
++// reference white, rho of the peak, peak / reference white.
++uniform vec4 color_expand;
++uniform float color_expand_ref; // reference white / the output's SDR white
+ 
+ // SMPTE ST 2084 (PQ), as in offscreen.frag.
+ const float CS_PQ_M1 = 0.1593017578125;
+@@ -82,6 +86,34 @@ float cs_hlg_inv_oetf(float x) {
+     return (exp((x - CS_HLG_C) / CS_HLG_A) + CS_HLG_B) / 12.0;
+ }
+ 
++// What Auto HDR multiplies SDR content by: the inverse of the tone mapping of
++// Report ITU-R BT.2446-1, Method A, for what it adds above a signal level of
++// one half. rel: linear, 1.0 = the content's white. Mirrors
++// cosmic_comp_color::expand::Expansion::gain, where the numbers are explained.
++float cs_expand_gain(vec3 rel) {
++    float luma = dot(rel, vec3(0.2126, 0.7152, 0.0722));
++    float v = clamp(mix(luma, max(rel.r, max(rel.g, rel.b)), 0.5), 0.0, 1.0);
++    float s = pow(v, 1.0 / 2.4);
++    float t = (s - 0.5) / 0.5;
++    if (t <= 0.0) {
++        return 1.0;
++    }
++    float yc = log(s * (color_expand.y - 1.0) + 1.0) / log(color_expand.y);
++    float yp;
++    if (yc <= 0.7968723) {
++        yp = yc / 1.0770;
++    } else if (yc < 0.99545) {
++        float root = (2.7811 - sqrt(max(7.73451721 - 4.604 * (0.6302 + yc), 0.0))) / 2.302;
++        float f = (yc - 0.7968723) / 0.1985777;
++        yp = root + 0.0005066 * (1.0 - f) - 0.0000102 * f;
++    } else {
++        yp = (yc - 0.5) / 0.5;
++    }
++    float y = pow((pow(color_expand.z, yp) - 1.0) / (color_expand.z - 1.0), 2.4);
++    float gain_a = max(y * color_expand.w / v, 1.0);
++    return pow(gain_a, color_expand.x * t * sqrt(t));
++}
++
+ // Client-encoded texel -> compositor space. Mirrors
+ // cosmic_comp_color::pipeline::decode_surface.
+ vec3 color_decode(vec3 e) {
+@@ -107,6 +139,10 @@ vec3 color_decode(vec3 e) {
+ 
+     vec3 nits = (lin * color_scale - color_black) * color_dst_sdr;
+ 
++    if (color_expand.x > 0.0) {
++        nits *= color_expand_ref * cs_expand_gain(nits / color_dst_sdr);
++    }
++
+     // BT.2390 roll-off, as tonemap_bt2390. In the content's own primaries, so
+     // that it does not depend on the frame's primaries.
+     float m = max(nits.r, max(nits.g, nits.b));
+diff --git a/src/backend/render/wayland/clipped_surface.rs b/src/backend/render/wayland/clipped_surface.rs
+index 45ad478f0..69a987f4d 100644
+--- a/src/backend/render/wayland/clipped_surface.rs
++++ b/src/backend/render/wayland/clipped_surface.rs
+@@ -291,9 +291,7 @@ where
+         // the colour uniforms depend on the target of the frame, which is only
+         // certain while drawing
+         let mut uniforms = self.uniforms.clone();
+-        uniforms.extend(color::uniforms(
+-            self.color.as_ref().and_then(|color| color.decode.as_ref()),
+-        ));
++        uniforms.extend(color::uniforms(self.color.as_ref()));
+         BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+             .override_default_tex_program(self.program.clone(), uniforms);
+         self.inner
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 8dfefcc4f..2a62783c9 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -880,6 +880,12 @@ impl CosmicSurface {
+         self.0.user_data()
+     }
+ 
++    /// Mesmerize Auto HDR: the surfaces made while this lives are this window's.
++    fn auto_hdr_owner(&self) -> crate::backend::render::auto_hdr::OwnerGuard {
++        let app_id = self.app_id();
++        crate::backend::render::auto_hdr::OwnerGuard::window(&app_id, self.is_fullscreen(false))
++    }
++
+     pub fn push_popup_render_elements<R>(
+         &self,
+         renderer: &mut R,
+@@ -893,6 +899,7 @@ impl CosmicSurface {
+         R: Renderer + ImportAll + AsGlowRenderer,
+         R::TextureId: Clone + 'static,
+     {
++        let _auto_hdr = self.auto_hdr_owner();
+         match self.0.underlying_surface() {
+             WindowSurface::Wayland(toplevel) => {
+                 let surface = toplevel.wl_surface();
+@@ -944,6 +951,7 @@ impl CosmicSurface {
+         R: Renderer + ImportAll + AsGlowRenderer,
+         R::TextureId: Clone + 'static,
+     {
++        let _auto_hdr = self.auto_hdr_owner();
+         let mut geometry = self.0.geometry().to_f64();
+         geometry.loc += location.to_f64().to_logical(scale);
+ 
+diff --git a/src/state.rs b/src/state.rs
+index 9487ab351..6c48426c4 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -764,6 +764,8 @@ impl State {
+         let color_management_state = ColorManagementState::new::<Self>(dh);
+         let color_representation_state = ColorRepresentationState::new::<Self>(dh);
+         let corner_radius_state = CornerRadiusState::new::<Self>(dh);
++        // Mesmerize Auto HDR goes by what a surface says it shows (game, video)
++        smithay::wayland::content_type::ContentTypeState::new::<Self>(dh);
+         let data_device_state = DataDeviceState::new::<Self>(dh);
+         let dmabuf_state = DmabufState::new();
+         let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
+-- 
+2.98.0
+

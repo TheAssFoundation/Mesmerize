@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz17-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz18-1
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -30,6 +30,7 @@ mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` he
 - cosmic-hdr: © FisiFla and contributors, GPL-3.0-only; its smithay part MIT. <https://github.com/FisiFla/cosmic-hdr>
 - cosmic-comp, cosmic-settings: © System76, GPL-3.0-only. <https://github.com/pop-os>
 - smithay: © the Smithay contributors, MIT. <https://github.com/Smithay/smithay>
+- Auto HDR (cosmic-comp 0018, cosmic-settings 0006, since mz18): optional brighter highlights for SDR games and video on an HDR output, from the inverse of Report ITU-R BT.2446-1 Method A applied above middle grey; settings store `net.mesmerize.AutoHdr`. Audit, method, checks and limits: `docs/AUTO-HDR.md` in the patched source. Gamescope (BSD-2-Clause) and libplacebo (LGPL-2.1-or-later) were read and compared numerically; no code of theirs is included.
 - The material shaders come from Mineral Glass (GPL-3.0; with work adapted from MineralGL and OpalGL by LucipurrsDad).
 - The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in
   [FisiFla/cosmic-hdr#1](https://github.com/FisiFla/cosmic-hdr/issues/1).
