@@ -12,7 +12,9 @@ echo "== errors this boot (journalctl -b $boot -p 3)"
 journalctl -b "$boot" -p 3 --no-pager
 [ "$boot" = 0 ] || exit 0
 echo; echo "== error record (which lines are new, which keep coming back)"
-python3 -B "$(dirname "$0")/boot-errors.py"
+errors="$(dirname "$0")/boot-errors.py"   # beside this script, or in the repository when only this file was copied
+[ -f "$errors" ] || errors="$HOME/Documents/Mesmerize/scripts/boot-errors.py"
+if [ -f "$errors" ]; then python3 -B "$errors"; else echo "boot-errors.py not found; run this from the repository"; fi
 echo; echo "== session"
 pacman -Q mesmerize-cosmic-session 2>/dev/null || pacman -Q cosmic-session
 ps -C cosmic-comp -o pid=,etimes=,args= | cut -c1-120

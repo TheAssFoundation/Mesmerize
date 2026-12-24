@@ -33,7 +33,10 @@ matters), **blocked** (waiting on something named), **decision** (needs the main
 | HDR cursor plane cuts the pointer off at the bottom | open | Cause not found. Workaround in use: the pointer is drawn into the frame. Reported: [FisiFla/cosmic-hdr#2](https://github.com/FisiFla/cosmic-hdr/issues/2). |
 | Menu and tooltip flicker ("import for wrong devices" in the journal) | open | Not reproduced, not fixed. |
 | Compositor crash fix for out-of-bounds SHM buffers | unverified | Installed; no bad client has exercised it since. |
-| Taskbar hover previews, glass pointer, widget tint and shadow (mz14, applets mz1) | unverified | Tested nested only: not on the real screen, not with many windows or a side panel, pointer glass not at 150 % scale. |
+| Shadow under the panel and widgets; Reveal | verified | Seen working on the real desktop by the maintainer, 24 December 2026 (mz15). |
+| Window shadows follow the Shadow setting, tiled windows included; a hidden panel leaves no shadow behind (mz16) | unverified | Reported 24 December 2026. Reproduced and fixed in a nested session with the real panel; not yet seen on the real screen. Not tested: stacked windows, the overview, resizing and swapping tiles, 150 % scale. |
+| Mesmer Glass applet without its test preview (0.2.2) | unverified | Seen in a nested session; the panel loads it at the next login. |
+| Taskbar hover previews, glass pointer, widget tint (mz14, applets mz1) | unverified | Tested nested only: not on the real screen, not with many windows or a side panel, pointer glass not at 150 % scale. |
 | Glass lens on a real frosted surface | unverified | Seen nested only. |
 | Automatic VRR (compositor mz6 and later) | unverified | No recorded live check of the three VRR modes on the TV since it was built. |
 | Process protection | unverified | Not tested in a virtual machine (every component, only user input disables it). |
