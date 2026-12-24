@@ -117,6 +117,7 @@ impl BlurShaders {
                 UniformName::new("lens", UniformType::_4f),
                 UniformName::new("lens2", UniformType::_4f),
                 UniformName::new("lens3", UniformType::_4f),
+                UniformName::new("lens4", UniformType::_4f),
             ]
             .into_iter()
             .chain(color::uniform_names())
@@ -147,7 +148,7 @@ pub struct BlurState {
     pub passes: usize,
     pub region: Vec<Rectangle<i32, Logical>>,
     /// The lens uniforms last drawn with: a change is damage.
-    pub lens: ([f32; 4], [f32; 4], [f32; 4]),
+    pub lens: ([f32; 4], [f32; 4], [f32; 4], [f32; 4]),
     pub commit: CommitCounter,
 }
 
@@ -163,7 +164,7 @@ impl Default for BlurState {
             offset: 0.,
             passes: 0,
             region: Vec::new(),
-            lens: ([0.; 4], [0.; 4], [0.; 4]),
+            lens: ([0.; 4], [0.; 4], [0.; 4], [0.; 4]),
             commit: CommitCounter::default(),
         }
     }
@@ -242,6 +243,7 @@ impl BlurElement {
         output_scale: f64,
         radii: [u8; 4],
         strength: usize,
+        look: glass::Look,
     ) -> Result<Option<Self>, R::Error> {
         if states
             .cached_state
@@ -256,7 +258,7 @@ impl BlurElement {
             .data_map
             .get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
         let region = vec![Rectangle::from_size(geometry.size.to_i32_round())];
-        Self::internal(
+        Self::internal_look(
             renderer,
             &mut state.lock().unwrap(),
             geometry,
@@ -264,6 +266,28 @@ impl BlurElement {
             output_scale,
             radii,
             strength,
+            look,
+        )
+    }
+
+    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle.
+    pub fn kite<R: ImportAll + AsGlowRenderer>(
+        renderer: &mut R,
+        state: &mut BlurState,
+        geometry: Rectangle<f64, Logical>,
+        output_scale: f64,
+        strength: usize,
+    ) -> Result<Option<Self>, R::Error> {
+        let region = vec![Rectangle::from_size(geometry.size.to_i32_round())];
+        Self::internal_look(
+            renderer,
+            state,
+            geometry,
+            &region,
+            output_scale,
+            [0; 4],
+            strength,
+            glass::Look::KITE,
         )
     }
 
@@ -275,6 +299,29 @@ impl BlurElement {
         output_scale: f64,
         radii: [u8; 4],
         strength: usize,
+    ) -> Result<Option<Self>, R::Error> {
+        Self::internal_look(
+            renderer,
+            state,
+            geometry,
+            region,
+            output_scale,
+            radii,
+            strength,
+            glass::Look::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn internal_look<R: ImportAll + AsGlowRenderer>(
+        renderer: &mut R,
+        state: &mut BlurState,
+        geometry: Rectangle<f64, Logical>,
+        region: &Vec<Rectangle<i32, Logical>>,
+        output_scale: f64,
+        radii: [u8; 4],
+        strength: usize,
+        look: glass::Look,
     ) -> Result<Option<Self>, R::Error> {
         if strength == 0 || geometry.size.w == 0. || geometry.size.h == 0. {
             return Ok(None);
@@ -302,11 +349,12 @@ impl BlurElement {
 
         let glass = glass::current();
         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
-        let lens = (lens1, lens2, glass.uniforms3());
+        let lens = (lens1, lens2, glass.uniforms3(look), look.tint);
         let uniforms = vec![
             Uniform::new("lens", lens.0),
             Uniform::new("lens2", lens.1),
             Uniform::new("lens3", lens.2),
+            Uniform::new("lens4", lens.3),
             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
             Uniform::new(
                 "corner_radius",

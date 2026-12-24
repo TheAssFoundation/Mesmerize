@@ -3,7 +3,7 @@
 use crate::{
     backend::render::{
         element::AsGlowRenderer,
-        wayland::{SurfaceRenderElement, push_render_elements_from_surface_tree},
+        wayland::{SurfaceRenderElement, blur_effect::BlurElement, push_render_elements_from_surface_tree},
     },
     shell::focus::target::KeyboardFocusTarget,
     utils::prelude::*,
@@ -38,7 +38,8 @@ use smithay::{
     },
     render_elements,
     utils::{
-        Buffer as BufferCoords, Logical, Monotonic, Physical, Point, Scale, Size, Time, Transform,
+        Buffer as BufferCoords, Logical, Monotonic, Physical, Point, Rectangle, Scale, Size, Time,
+        Transform,
     },
     wayland::compositor::{get_role, with_states},
 };
@@ -481,7 +482,12 @@ pub struct CursorStateInner {
     current_cursor: Option<CursorIcon>,
 
     cursor_theme: CursorTheme,
+    /// The theme's name as configured (its folder name).
+    cursor_theme_name: String,
     cursor_size: u32,
+    /// Mesmerize: the cached images have a glass body (see `glass::kite_image`).
+    glass_images: bool,
+    glass_blur: crate::backend::render::wayland::blur_effect::BlurState,
 
     cursors: HashMap<CursorIcon, Cursor>,
     current_image: Option<Image>,
@@ -567,6 +573,7 @@ impl CursorStateInner {
 
     /// Reload theme and size (see [`load_cursor_env`]), dropping every cached image.
     pub fn reload_theme(&mut self, theme: Option<&str>, size: Option<u32>) {
+        self.cursor_theme_name = load_cursor_env(theme, size).0;
         let (theme, size) = load_cursor_theme(theme, size);
         self.cursor_theme = theme;
         self.cursor_size = size;
@@ -751,12 +758,16 @@ impl Default for CursorStateInner {
 impl CursorStateInner {
     /// A cursor state using the configured `theme` and `size` (see [`load_cursor_env`]).
     pub fn new(theme: Option<&str>, size: Option<u32>) -> CursorStateInner {
+        let cursor_theme_name = load_cursor_env(theme, size).0;
         let (theme, size) = load_cursor_theme(theme, size);
         CursorStateInner {
             current_cursor: None,
 
             cursor_size: size,
             cursor_theme: theme,
+            cursor_theme_name,
+            glass_images: false,
+            glass_blur: Default::default(),
 
             cursors: HashMap::new(),
             current_image: None,
@@ -829,6 +840,14 @@ pub fn draw_cursor<R>(
             return;
         }
 
+        // Mesmerize: the kite pointer has a glass body while it is drawn into the frame.
+        let kite = crate::backend::render::glass::current().kite(&state.cursor_theme_name);
+        if kite != state.glass_images {
+            state.glass_images = kite;
+            state.image_cache.clear();
+            state.current_image = None;
+        }
+
         let output_scale = scale.x.max(scale.y);
         let integer_scale = (output_scale * buffer_scale).ceil() as u32;
         let unmagnified_px = state.size() * (output_scale.ceil() as u32);
@@ -846,10 +865,13 @@ pub fn draw_cursor<R>(
         let index = match state.image_cache.iter().position(|frame| frame.key == key) {
             Some(index) => index,
             None => {
-                let image = {
+                let mut image = {
                     let cursor = state.get_named_cursor(current_cursor);
                     cursor.render_frame(size_px, frame_idx)
                 };
+                if kite {
+                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba);
+                }
                 let actual_scale = (image.size / state.size()).max(1);
                 let buffer = MemoryRenderBuffer::from_slice(
                     &image.pixels_rgba,
@@ -882,7 +904,15 @@ pub fn draw_cursor<R>(
                 Transform::Normal,
                 &Size::from((frame.width as i32, frame.height as i32)),
             );
+        let kite_geometry = Rectangle::new(
+            location,
+            Size::<f64, Logical>::from((
+                frame.width as f64 / actual_scale as f64,
+                frame.height as f64 / actual_scale as f64,
+            )),
+        );
         state.current_image = Some(frame);
+        let hotspot_px: Point<i32, Physical> = hotspot.to_physical_precise_round(scale);
 
         push(
             CursorRenderElement::Static(
@@ -897,8 +927,24 @@ pub fn draw_cursor<R>(
                 )
                 .expect("Failed to import cursor bitmap"),
             ),
-            hotspot.to_physical_precise_round(scale),
+            hotspot_px,
         );
+
+        // below the image: the backdrop, bent by the lens and cut to the pointer's outline
+        if kite
+            && let Ok(Some(body)) = BlurElement::kite(
+                renderer,
+                &mut state.glass_blur,
+                kite_geometry,
+                output_scale,
+                blur_strength.clamp(1, 2),
+            )
+        {
+            push(
+                CursorRenderElement::Surface(SurfaceRenderElement::from(body)),
+                hotspot_px,
+            );
+        }
     } else if let CursorImageStatus::Surface(ref wl_surface) = cursor_status {
         draw_surface_cursor(renderer, wl_surface, location, scale, blur_strength, push);
     }

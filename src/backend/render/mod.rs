@@ -1016,6 +1016,10 @@ where
                     } else {
                         radii
                     };
+                    // the same tint as COSMIC's own glass containers, so Glass opacity applies to widgets too
+                    let tint = theme.cosmic().background(true).base;
+                    let widget_look =
+                        glass::Look::tinted([tint.red, tint.green, tint.blue, tint.alpha]);
                     let forced = with_states(layer.wl_surface(), |states| {
                         BlurElement::forced(
                             renderer,
@@ -1024,6 +1028,7 @@ where
                             scale,
                             widget_radii,
                             blur_strength,
+                            widget_look,
                         )
                     });
                     if let Ok(Some(blur)) = forced {

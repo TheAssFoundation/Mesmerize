@@ -39,7 +39,53 @@ pub struct Glass {
     /// a live switch): it goes on the display's cursor plane, which cut the pointer off at the bottom
     /// on the reference machine (RX 9070 XT, 4K HDR, 150 %; seen by the owner 2026-12-23).
     pub cursor_plane: bool,
+    /// Glass body for the Mineral Kite pointer (store key `cursor_glass`, default on). Only that
+    /// theme, and only while the pointer is drawn into the frame.
+    pub cursor_glass: bool,
     pub widget_radius: u8,
+}
+
+/// The cursor theme whose pointer is glass: the Mesmerize default.
+pub const KITE_THEME: &str = "MineralKiteMesh";
+
+/// What one glass element adds to the shared lens: a tint over the blurred backdrop (premultiplied,
+/// in the frame's encoding) and the outline it is cut to.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Look {
+    pub tint: [f32; 4],
+    pub kite: bool,
+}
+
+impl Look {
+    /// The tint of a COSMIC glass container: `rgba` not premultiplied, as the theme gives it.
+    pub fn tinted(rgba: [f32; 4]) -> Self {
+        let a = rgba[3].clamp(0.0, 1.0);
+        Look { tint: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a], kite: false }
+    }
+
+    pub const KITE: Look = Look { tint: [0.0; 4], kite: true };
+}
+
+/// How much of the pointer image's body stays when the body is glass.
+const KITE_BODY: f32 = 0.34;
+
+/// Make the body of the kite pointer image see-through and keep its dark outline and its light
+/// facet lines. `bgra`: premultiplied B, G, R, A bytes.
+pub fn kite_image(bgra: &mut [u8]) {
+    let ramp = |lo: f32, hi: f32, x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    for pixel in bgra.chunks_exact_mut(4) {
+        let a = f32::from(pixel[3]) / 255.0;
+        if a <= 0.0 {
+            continue;
+        }
+        let (b, g, r) = (f32::from(pixel[0]) / 255.0 / a, f32::from(pixel[1]) / 255.0 / a, f32::from(pixel[2]) / 255.0 / a);
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let line = ramp(0.55, 0.72, lum).max(1.0 - ramp(0.05, 0.14, lum));
+        let keep = KITE_BODY + (1.0 - KITE_BODY) * line;
+        for channel in pixel.iter_mut() {
+            *channel = (f32::from(*channel) * keep).round() as u8;
+        }
+    }
 }
 
 impl Default for Glass {
@@ -54,6 +100,7 @@ impl Default for Glass {
             aberration: ABERRATION,
             reveal: 1.0,
             cursor_plane: false,
+            cursor_glass: true,
             widget_radius: WIDGET_RADIUS,
         }
     }
@@ -73,9 +120,14 @@ impl Glass {
         WIDGETS.contains(&namespace)
     }
 
-    /// Third uniform: reveal, then three unused.
-    pub fn uniforms3(&self) -> [f32; 4] {
-        [self.reveal, 0.0, 0.0, 0.0]
+    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), two unused.
+    pub fn uniforms3(&self, look: Look) -> [f32; 4] {
+        [self.reveal, if look.kite { 1.0 } else { 0.0 }, 0.0, 0.0]
+    }
+
+    /// Whether the pointer of cursor theme `theme` gets a glass body now.
+    pub fn kite(&self, theme: &str) -> bool {
+        self.cursor_glass && !self.cursor_plane && theme == KITE_THEME
     }
 
     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
@@ -108,6 +160,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         aberration: number("aberration", 0.0, 1.0, d.aberration),
         reveal: number("reveal", 0.0, 1.0, d.reveal),
         cursor_plane: read("cursor_plane").is_some_and(|text| text.trim() == "true"),
+        cursor_glass: read("cursor_glass").is_none_or(|text| text.trim() != "false"),
         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
     }
 }
@@ -155,8 +208,21 @@ const LENS_FUNCTIONS: &str = r"
 // aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
 uniform vec4 lens;
 uniform vec4 lens2;
-// lens3: reveal (opacity of the glass layer), three unused.
+// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), two unused.
 uniform vec4 lens3;
+// lens4: tint over the blurred backdrop, premultiplied.
+uniform vec4 lens4;
+
+// One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
+void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
+    vec2 e = normalize(b - a);
+    vec2 inward = vec2(-e.y, e.x);
+    float dist = dot(p - a, inward);
+    if (dist < d) {
+        d = dist;
+        n = -inward;
+    }
+}
 
 float lens_box(vec2 p, vec2 b, float r) {
     return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
@@ -189,6 +255,19 @@ vec2 lens_limit(vec2 px) {
 ";
 
 const LENS_SAMPLE: &str = r"    vec4 color;
+    float lens_clip = 1.0;
+    float kite_d = 1.0e6;
+    vec2 kite_n = vec2(0.0, 1.0);
+    if (lens3.y > 0.5) {
+        vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
+        kite_edge(q, vec2(0.02, 0.03) * geo_size, vec2(0.76, 0.37) * geo_size, kite_d, kite_n);
+        kite_edge(q, vec2(0.76, 0.37) * geo_size, vec2(0.81, 0.60) * geo_size, kite_d, kite_n);
+        kite_edge(q, vec2(0.81, 0.60) * geo_size, vec2(0.66, 0.96) * geo_size, kite_d, kite_n);
+        kite_edge(q, vec2(0.66, 0.96) * geo_size, vec2(0.30, 0.97) * geo_size, kite_d, kite_n);
+        kite_edge(q, vec2(0.30, 0.97) * geo_size, vec2(0.09, 0.84) * geo_size, kite_d, kite_n);
+        kite_edge(q, vec2(0.09, 0.84) * geo_size, vec2(0.02, 0.03) * geo_size, kite_d, kite_n);
+        lens_clip = smoothstep(-0.5, 0.5, kite_d);
+    }
     if (lens2.w > 0.0) {
         vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
         vec2 g1 = (input_to_geo * vec3(1.0, 1.0, 1.0)).xy;
@@ -204,6 +283,13 @@ const LENS_SAMPLE: &str = r"    vec4 color;
         float amount = edge * lens.x + pow(edge, 10.0) * lens.y;
         vec2 dir = lens_normal(p_px, b_px, r, normalize(p_px + vec2(0.000001)));
         float centre = smoothstep(0.15, 0.45, length(p_px / short_side));
+        if (lens3.y > 0.5) {
+            // the pointer is small: the whole body bends, strongest at the rim
+            edge = 1.0 - smoothstep(0.0, 0.42 * short_side, kite_d);
+            amount = edge * max(lens.x, 0.12) * 2.2;
+            dir = kite_n;
+            centre = 1.0;
+        }
         vec2 bend = dir * amount * centre * short_side;
         vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
         vec2 base = p_px / lens2.x - p_px - tilt;
@@ -216,7 +302,8 @@ const LENS_SAMPLE: &str = r"    vec4 color;
     } else {
         color = texture2D(tex, v_coords);
     }
-    color *= lens3.x;
+    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
+    color *= lens3.x * lens_clip;
 ";
 
 #[cfg(test)]
@@ -277,8 +364,35 @@ mod tests {
     fn fringe_and_reveal_are_read() {
         let glass = from(&[("aberration", "0.05"), ("reveal", "0.5")]);
         assert_eq!(glass.uniforms(10.0).0[3], 0.05);
-        assert_eq!(glass.uniforms3()[0], 0.5);
-        assert_eq!(from(&[]).uniforms3()[0], 1.0);
+        assert_eq!(glass.uniforms3(Look::default())[0], 0.5);
+        assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(from(&[]).uniforms3(Look::KITE)[1], 1.0);
+    }
+
+    #[test]
+    fn only_the_kite_pointer_in_the_frame_is_glass() {
+        assert!(from(&[]).kite("MineralKiteMesh"));
+        assert!(!from(&[]).kite("Adwaita"));
+        assert!(!from(&[("cursor_glass", "false")]).kite("MineralKiteMesh"));
+        assert!(!from(&[("cursor_plane", "true")]).kite("MineralKiteMesh"));
+    }
+
+    #[test]
+    fn the_kite_image_keeps_outline_and_lines_and_thins_the_body() {
+        // B, G, R, A premultiplied: outline (black), facet line (near white), body (mid brown), half-covered body, empty
+        let mut px = [0, 0, 0, 255, 240, 240, 230, 255, 70, 80, 120, 255, 35, 40, 60, 128, 0, 0, 0, 0];
+        kite_image(&mut px);
+        assert_eq!(&px[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&px[4..8], &[240, 240, 230, 255]);
+        assert_eq!(px[11], (255.0 * KITE_BODY).round() as u8);
+        assert_eq!(px[15], (128.0 * KITE_BODY).round() as u8);
+        assert_eq!(&px[16..20], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_tint_is_premultiplied() {
+        assert_eq!(Look::tinted([0.2, 0.4, 0.6, 0.5]).tint, [0.1, 0.2, 0.3, 0.5]);
+        assert_eq!(Look::default().tint, [0.0; 4]);
     }
 
     #[test]
