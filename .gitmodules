@@ -22,10 +22,6 @@
     path = cosmic-launcher
     url = https://github.com/pop-os/cosmic-launcher
     branch = master
-[submodule "simple-wrapper"]
-    path = simple-wrapper
-    url = https://github.com/pop-os/simple-wrapper
-    branch = master
 [submodule "cosmic-settings"]
     path = cosmic-settings
     url = https://github.com/pop-os/cosmic-settings
