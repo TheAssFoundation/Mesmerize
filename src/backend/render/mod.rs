@@ -38,6 +38,7 @@ use crate::{
     utils::{prelude::*, quirks::workspace_overview_is_open},
     wayland::{
         handlers::{
+            background_effect::ComputedBlurRegionCachedState,
             compositor::FRAME_TIME_FILTER,
             corner_radius::{pad_rect, surface_corners, surface_padding},
             data_device::get_dnd_icon,
@@ -1010,7 +1011,8 @@ where
 
                 // Desktop widgets (eww) do not ask for blur: Mesmerize glass goes behind them anyway.
                 let glass = glass::current();
-                if glass.is_widget(layer.namespace()) {
+                let is_widget = glass.is_widget(layer.namespace());
+                if is_widget {
                     let widget_radii = if radii == [0; 4] {
                         [glass.widget_radius; 4]
                     } else {
@@ -1038,20 +1040,42 @@ where
                                 .map(Into::into),
                         );
                     }
-                    if glass.shadow > 0.0 {
-                        let shadow = with_states(layer.wl_surface(), |states| {
-                            ShadowShader::widget_element(
-                                renderer,
-                                states,
-                                padded.as_local(),
-                                widget_radii,
-                                glass.shadow * glass.reveal,
-                                scale,
-                                theme.cosmic().is_dark,
-                            )
-                        });
+                }
+
+                // The shadow of glass panels, docks and widgets, under the glass where it is now
+                let strength = glass.shadow_strength();
+                if strength > 0.0 && (is_widget || blur_strength > 0) {
+                    let shadow_radii = if is_widget && radii == [0; 4] {
+                        [glass.widget_radius; 4]
+                    } else {
+                        radii
+                    };
+                    let shadow = with_states(layer.wl_surface(), |states| {
+                        let region = states
+                            .cached_state
+                            .get::<ComputedBlurRegionCachedState>()
+                            .current()
+                            .blur_region
+                            .clone()
+                            .or_else(|| is_widget.then(|| vec![Rectangle::from_size(padded.size)]))?;
+                        let (under, visible) = shadow::under_glass(
+                            padded,
+                            &region,
+                            Some(output.geometry().size.as_logical()),
+                        )?;
+                        Some(ShadowShader::widget_element(
+                            renderer,
+                            states,
+                            under.as_local(),
+                            shadow_radii,
+                            strength * visible,
+                            scale,
+                        ))
+                    });
+                    if let Some(shadow) = shadow {
+                        let elem: SurfaceRenderElement<R> = shadow::ShadowElement::from(shadow).into();
                         elements.extend(
-                            crop_to_output(WorkspaceRenderElement::Window(shadow.into()))
+                            crop_to_output(NamespacedElement::new(elem, namespace).into())
                                 .map(Into::into),
                         );
                     }

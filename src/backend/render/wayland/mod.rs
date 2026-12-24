@@ -14,10 +14,15 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::backend::render::{
-    color,
-    element::AsGlowRenderer,
-    wayland::{blur_effect::BlurElement, clipped_surface::ClippedSurfaceRenderElement},
+use crate::{
+    backend::render::{
+        color,
+        element::AsGlowRenderer,
+        shadow as shadows,
+        wayland::{blur_effect::BlurElement, clipped_surface::ClippedSurfaceRenderElement},
+    },
+    utils::prelude::RectExt,
+    wayland::handlers::background_effect::ComputedBlurRegionCachedState,
 };
 
 pub mod blur_effect;
@@ -26,7 +31,7 @@ pub mod clipped_surface;
 render_elements! {
     pub SurfaceRenderElement<R> where R: AsGlowRenderer + ImportAll, R::TextureId: Send;
     Blur=BlurElement,
-    Shadow=crate::backend::render::shadow::GlassShadow,
+    Shadow=crate::backend::render::shadow::ShadowElement,
     Clipped=ClippedSurfaceRenderElement<R>,
     Wayland=WaylandSurfaceRenderElement<R>,
 }
@@ -56,10 +61,7 @@ pub fn push_render_elements_from_surface_tree<R>(
     let kind = kind.into();
     let mut passed_main = false;
     // Mesmerize: asked here, the role cannot be read while the surface's state is held below
-    let casts_shadow = matches!(
-        compositor::get_role(main_surface),
-        Some("zwlr_layer_surface_v1") | Some("xdg_popup")
-    );
+    let casts_shadow = compositor::get_role(main_surface) == Some("xdg_popup");
 
     compositor::with_surface_tree_downward(
         main_surface,
@@ -115,34 +117,33 @@ pub fn push_render_elements_from_surface_tree<R>(
                                 radii,
                                 blur_strength,
                             );
-                            // Mesmerize: glass panels, docks and popups cast a shadow (windows have their own)
-                            let shadow_strength = {
-                                let glass = crate::backend::render::glass::current();
-                                // Reveal fades all of the glass, its shadow too
-                                glass.shadow * glass.reveal
-                            };
+                            // Mesmerize: glass popups cast a shadow (windows have their own; panels, docks and
+                            // widgets get theirs where the output is known, see `Stage::LayerSurface`)
+                            let shadow_strength =
+                                crate::backend::render::glass::current().shadow_strength();
                             if surface_is_main
+                                && casts_shadow
                                 && shadow_strength > 0.0
                                 && matches!(blur, Ok(Some(_)))
-                                && casts_shadow
                             {
-                                shadow = Some(
-                                    crate::backend::render::shadow::ShadowShader::widget_element(
-                                        renderer,
-                                        states,
-                                        {
-                                            let g = blur_geo.to_i32_round::<i32>();
-                                            Rectangle::<i32, crate::utils::prelude::Local>::new(
-                                                (g.loc.x, g.loc.y).into(),
-                                                (g.size.w, g.size.h).into(),
-                                            )
-                                        },
-                                        radii,
-                                        shadow_strength,
-                                        scale.x,
-                                        true,
-                                    ),
-                                );
+                                let region = states
+                                    .cached_state
+                                    .get::<ComputedBlurRegionCachedState>()
+                                    .current()
+                                    .blur_region
+                                    .clone()
+                                    .unwrap_or_default();
+                                shadow = shadows::under_glass(blur_geo.to_i32_round(), &region, None)
+                                    .map(|(under, visible)| {
+                                        shadows::ShadowShader::widget_element(
+                                            renderer,
+                                            states,
+                                            under.as_local(),
+                                            radii,
+                                            shadow_strength * visible,
+                                            scale.x,
+                                        )
+                                    });
                             }
                             let clip = radii.iter().any(|r| *r != 0)
                                 && should_clip
@@ -191,7 +192,7 @@ pub fn push_render_elements_from_surface_tree<R>(
                 }
             }
             if let Some(shadow) = shadow {
-                let elem = crate::backend::render::shadow::GlassShadow(shadow);
+                let elem = shadows::ShadowElement::from(shadow);
                 if let Some(push_below) = push_below.as_mut()
                     && passed_main
                 {

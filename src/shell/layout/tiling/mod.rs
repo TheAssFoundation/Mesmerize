@@ -3,7 +3,7 @@
 use crate::{
     backend::render::{
         ACTIVE_GROUP_COLOR, BackdropShader, GROUP_COLOR, IndicatorShader, Key, Usage,
-        element::AsGlowRenderer,
+        element::AsGlowRenderer, shadow::rounded_place,
     },
     shell::{
         CosmicSurface, Direction, FocusResult, MoveResult, OverviewMode, ResizeMode, Trigger,
@@ -4922,7 +4922,7 @@ fn render_old_tree_windows<R>(
 {
     let window_hint = crate::theme::active_window_hint(theme);
     let mut lower_elements = Vec::default();
-    let mut shadow_elements = SmallVec::<[_; 4]>::new_const();
+    let mut shadow_elements = Vec::new();
 
     let window_map =
         |elem, geo: Rectangle<i32, Local>, elem_geometry: Rectangle<i32, Physical>| match elem {
@@ -4995,23 +4995,55 @@ fn render_old_tree_windows<R>(
                 },
             );
 
-            shadow_elements.extend(mapped.shadow_render_element(
+            let shadow_element = mapped.shadow_render_element(
                 renderer,
                 geo.loc.as_logical().to_physical_precise_round(output_scale) - elem_geometry.loc,
                 Some(geo.size.as_logical()),
                 Scale::from(output_scale),
                 1.,
                 alpha,
-            ));
+            );
+            shadow_elements.extend(shadow_element.map(|elem| (geo, radius, elem)));
         },
     );
 
-    for elem in shadow_elements {
+    for elem in shadows_in_the_gaps(shadow_elements) {
         push(elem);
     }
     for elem in lower_elements {
         push(elem);
     }
+}
+
+/// Mesmerize: tiled windows lie side by side, so the shadow of one shows in the gaps around it and not on
+/// its neighbours. Takes every tile's place and corners with its shadow.
+fn shadows_in_the_gaps<R>(
+    shadows: Vec<(Rectangle<i32, Local>, [u8; 4], CosmicMappedRenderElement<R>)>,
+) -> Vec<CosmicMappedRenderElement<R>>
+where
+    R: AsGlowRenderer,
+    R::TextureId: Send + Clone + 'static,
+{
+    let tiles = shadows
+        .iter()
+        .map(|(tile, radii, _)| rounded_place(tile.as_logical(), *radii))
+        .collect::<Vec<_>>();
+    shadows
+        .into_iter()
+        .enumerate()
+        .map(|(own, (_, _, mut elem))| {
+            let neighbours = tiles.iter().enumerate();
+            let neighbours = neighbours.filter(|(i, _)| *i != own);
+            match &mut elem {
+                CosmicMappedRenderElement::Window(CosmicWindowRenderElement::Shadow(shadow))
+                | CosmicMappedRenderElement::Stack(CosmicStackRenderElement::Shadow(shadow)) => {
+                    shadow.keep_out_of(neighbours.flat_map(|(_, tile)| tile).copied().collect())
+                }
+                _ => {}
+            }
+            elem
+        })
+        .collect()
 }
 
 fn render_old_tree(
@@ -5216,11 +5248,11 @@ fn render_new_tree_windows<R>(
 
     let mut animating_window_upper_elements = Vec::new();
     let mut animating_window_lower_elements = Vec::new();
-    let mut animating_shadow_elements = SmallVec::<[CosmicMappedRenderElement<R>; 4]>::new_const();
+    let mut animating_shadow_elements = Vec::new();
 
     let mut window_upper_elements = Vec::new();
     let mut window_lower_elements = Vec::new();
-    let mut shadow_elements = SmallVec::<[CosmicMappedRenderElement<R>; 4]>::new_const();
+    let mut shadow_elements = Vec::new();
 
     let mut group_backdrop = None;
     let mut indicators = SmallVec::<[CosmicMappedRenderElement<R>; 2]>::new_const();
@@ -5482,6 +5514,7 @@ fn render_new_tree_windows<R>(
                 } else {
                     Some(geo.size.as_logical())
                 };
+                let radius = mapped.corner_radius(geo.size.as_logical(), 0);
                 let shadow_element = mapped.shadow_render_element(
                     renderer,
                     geo.loc.as_logical().to_physical_precise_round(output_scale)
@@ -5608,11 +5641,12 @@ fn render_new_tree_windows<R>(
                     swap_elements.extend(lower_elements);
                 } else if animating {
                     animating_window_upper_elements.extend(upper_elements);
-                    animating_shadow_elements.extend(shadow_element);
+                    animating_shadow_elements
+                        .extend(shadow_element.map(|elem| (geo, radius, elem)));
                     animating_window_lower_elements.extend(lower_elements);
                 } else {
                     window_upper_elements.extend(upper_elements);
-                    shadow_elements.extend(shadow_element);
+                    shadow_elements.extend(shadow_element.map(|elem| (geo, radius, elem)));
                     window_lower_elements.extend(lower_elements);
                 }
             }
@@ -5624,10 +5658,10 @@ fn render_new_tree_windows<R>(
         .chain(swap_elements)
         .chain(indicators)
         .chain(window_upper_elements)
-        .chain(shadow_elements)
+        .chain(shadows_in_the_gaps(shadow_elements))
         .chain(window_lower_elements)
         .chain(animating_window_upper_elements)
-        .chain(animating_shadow_elements)
+        .chain(shadows_in_the_gaps(animating_shadow_elements))
         .chain(animating_window_lower_elements)
         .chain(group_backdrop.into_iter().map(Into::into))
     {

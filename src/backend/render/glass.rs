@@ -123,6 +123,11 @@ impl Glass {
         WIDGETS.contains(&namespace)
     }
 
+    /// Strength of the shadows, 0 to 1: Reveal fades all of the glass, its shadow too.
+    pub fn shadow_strength(&self) -> f32 {
+        self.shadow * self.reveal
+    }
+
     /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), two unused.
     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
         [self.reveal, if look.kite { 1.0 } else { 0.0 }, 0.0, 0.0]

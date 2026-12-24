@@ -2,7 +2,7 @@ use super::window::{Focus, RESIZE_BORDER};
 use crate::{
     backend::render::{
         IndicatorShader, Key, Usage, cursor::CursorState, element::AsGlowRenderer,
-        shadow::ShadowShader, wayland::SurfaceRenderElement,
+        shadow::{ShadowElement, ShadowLook, ShadowShader}, wayland::SurfaceRenderElement,
     },
     hooks::{Decorations, HOOKS},
     shell::{
@@ -666,9 +666,12 @@ impl CosmicStack {
             }
 
             let round = p.appearance_conf.clip_tiled_windows || !p.tiled;
-            if p.tiled && !p.appearance_conf.shadow_tiled_windows {
-                return None;
-            }
+            // Mesmerize: the glass shadow setting reaches every window, tiled ones too
+            let look = ShadowLook::window(
+                p.theme.cosmic().is_dark,
+                !p.tiled || p.appearance_conf.shadow_tiled_windows,
+                crate::backend::render::glass::current().shadow_strength(),
+            )?;
             let radii = if round {
                 p.theme
                     .cosmic()
@@ -692,15 +695,15 @@ impl CosmicStack {
                 CosmicMappedKey(CosmicMappedKeyInner::Stack(Arc::downgrade(&self.0.0)));
 
             Some(
-                CosmicStackRenderElement::Shadow(ShadowShader::element(
+                CosmicStackRenderElement::Shadow(ShadowElement::from(ShadowShader::element(
                     renderer,
                     window_key,
                     geo.to_i32_round().as_local(),
                     radii,
                     if p.activated { alpha } else { alpha * 0.75 },
                     output_scale.x,
-                    p.theme.cosmic().is_dark,
-                ))
+                    look,
+                )))
                 .into(),
             )
         })
@@ -1955,7 +1958,7 @@ impl TabletToolTarget<State> for CosmicStack {
 
 pub enum CosmicStackRenderElement<R: Renderer + ImportAll + ImportMem> {
     Header(IcedRenderElement<R>),
-    Shadow(PixelShaderElement),
+    Shadow(ShadowElement),
     Border(PixelShaderElement),
     Window(SurfaceRenderElement<R>),
 }
@@ -2103,7 +2106,16 @@ where
             CosmicStackRenderElement::Header(elem) => {
                 elem.draw(frame, src, dst, damage, opaque_regions, cache)
             }
-            CosmicStackRenderElement::Shadow(elem) | CosmicStackRenderElement::Border(elem) => {
+            CosmicStackRenderElement::Shadow(elem) => RenderElement::<R>::draw(
+                elem,
+                frame,
+                src,
+                dst,
+                damage,
+                opaque_regions,
+                cache,
+            ),
+            CosmicStackRenderElement::Border(elem) => {
                 RenderElement::<GlowRenderer>::draw(
                     elem,
                     R::glow_frame_mut(frame),
@@ -2124,7 +2136,8 @@ where
     fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         match self {
             CosmicStackRenderElement::Header(elem) => elem.underlying_storage(renderer),
-            CosmicStackRenderElement::Shadow(elem) | CosmicStackRenderElement::Border(elem) => {
+            CosmicStackRenderElement::Shadow(_) => None,
+            CosmicStackRenderElement::Border(elem) => {
                 elem.underlying_storage(renderer.glow_renderer_mut())
             }
             CosmicStackRenderElement::Window(elem) => elem.underlying_storage(renderer),
@@ -2142,7 +2155,8 @@ where
             CosmicStackRenderElement::Header(elem) => {
                 elem.capture_framebuffer(frame, src, dst, cache)
             }
-            CosmicStackRenderElement::Shadow(elem) | CosmicStackRenderElement::Border(elem) => {
+            CosmicStackRenderElement::Shadow(_) => Ok(()),
+            CosmicStackRenderElement::Border(elem) => {
                 RenderElement::<GlowRenderer>::capture_framebuffer(
                     elem,
                     R::glow_frame_mut(frame),

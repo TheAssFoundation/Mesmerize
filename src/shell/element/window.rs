@@ -1,7 +1,7 @@
 use crate::{
     backend::render::{
         IndicatorShader, Key, Usage, cursor::CursorState, element::AsGlowRenderer,
-        shadow::ShadowShader, wayland::SurfaceRenderElement,
+        shadow::{ShadowElement, ShadowLook, ShadowShader}, wayland::SurfaceRenderElement,
     },
     hooks::{Decorations, HOOKS},
     shell::{
@@ -417,9 +417,10 @@ impl CosmicWindow {
                 p.appearance_conf.clip_floating_windows || has_ssd
             };
 
-            if !should_draw_shadow {
-                return None;
-            }
+            // Mesmerize: the glass shadow setting reaches every window, tiled ones too
+            let dark = p.theme.cosmic().is_dark;
+            let strength = crate::backend::render::glass::current().shadow_strength();
+            let look = ShadowLook::window(dark, should_draw_shadow, strength)?;
             let mut radii = p
                 .theme
                 .cosmic()
@@ -451,15 +452,15 @@ impl CosmicWindow {
                 CosmicMappedKey(CosmicMappedKeyInner::Window(Arc::downgrade(&self.0.0)));
 
             Some(
-                CosmicWindowRenderElement::Shadow(ShadowShader::element(
+                CosmicWindowRenderElement::Shadow(ShadowElement::from(ShadowShader::element(
                     renderer,
                     window_key,
                     geo.to_i32_round().as_local(),
                     radii,
                     if activated { alpha } else { alpha * 0.75 },
                     output_scale.x,
-                    p.theme.cosmic().is_dark,
-                ))
+                    look,
+                )))
                 .into(),
             )
         })
@@ -1403,7 +1404,7 @@ impl WaylandFocus for CosmicWindow {
 
 pub enum CosmicWindowRenderElement<R: AsGlowRenderer + ImportAll + ImportMem> {
     Header(IcedRenderElement<R>),
-    Shadow(PixelShaderElement),
+    Shadow(ShadowElement),
     Border(PixelShaderElement),
     Window(SurfaceRenderElement<R>),
 }
@@ -1551,7 +1552,16 @@ where
             CosmicWindowRenderElement::Header(elem) => {
                 elem.draw(frame, src, dst, damage, opaque_regions, cache)
             }
-            CosmicWindowRenderElement::Shadow(elem) | CosmicWindowRenderElement::Border(elem) => {
+            CosmicWindowRenderElement::Shadow(elem) => RenderElement::<R>::draw(
+                elem,
+                frame,
+                src,
+                dst,
+                damage,
+                opaque_regions,
+                cache,
+            ),
+            CosmicWindowRenderElement::Border(elem) => {
                 RenderElement::<GlowRenderer>::draw(
                     elem,
                     R::glow_frame_mut(frame),
@@ -1572,7 +1582,8 @@ where
     fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         match self {
             CosmicWindowRenderElement::Header(elem) => elem.underlying_storage(renderer),
-            CosmicWindowRenderElement::Shadow(elem) | CosmicWindowRenderElement::Border(elem) => {
+            CosmicWindowRenderElement::Shadow(_) => None,
+            CosmicWindowRenderElement::Border(elem) => {
                 elem.underlying_storage(renderer.glow_renderer_mut())
             }
             CosmicWindowRenderElement::Window(elem) => elem.underlying_storage(renderer),
@@ -1590,7 +1601,8 @@ where
             CosmicWindowRenderElement::Header(elem) => {
                 elem.capture_framebuffer(frame, src, dst, cache)
             }
-            CosmicWindowRenderElement::Shadow(elem) | CosmicWindowRenderElement::Border(elem) => {
+            CosmicWindowRenderElement::Shadow(_) => Ok(()),
+            CosmicWindowRenderElement::Border(elem) => {
                 RenderElement::<GlowRenderer>::capture_framebuffer(
                     elem,
                     R::glow_frame_mut(frame),
