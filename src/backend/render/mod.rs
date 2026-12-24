@@ -19,7 +19,7 @@ use crate::{
             shadow::{SHADOW_SHADER, ShadowShader},
             wayland::{
                 SurfaceRenderElement,
-                blur_effect::{BlurElement, BlurShaders},
+                blur_effect::{BlurElement, BlurShaders, MaterialShaders},
                 clipped_surface::{CLIPPING_SHADER, ClippingShader},
                 push_render_elements_from_surface_tree,
             },
@@ -93,6 +93,7 @@ pub mod color;
 pub mod cursor;
 pub mod element;
 pub mod glass;
+pub mod materials;
 pub mod shadow;
 pub mod wayland;
 use self::element::{AsGlowRenderer, CosmicElement};
@@ -536,6 +537,9 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         .user_data()
         .insert_if_missing(|| ShadowShader(shadow_shader));
     egl_context.user_data().insert_if_missing(|| blur_shaders);
+    egl_context
+        .user_data()
+        .insert_if_missing(MaterialShaders::default);
 
     Ok(())
 }
@@ -918,11 +922,13 @@ where
                 })
             }
             Stage::LayerPopup {
+                layer,
                 popup,
                 location,
                 workspace_idx,
                 ..
             } => {
+                let _panel = glass::PanelGuard::set(layer.namespace());
                 let mut geometry = popup.geometry().as_global();
                 geometry.loc += location;
 
@@ -966,6 +972,7 @@ where
                 location,
                 workspace_idx,
             } => {
+                let _panel = glass::PanelGuard::set(layer.namespace());
                 let mut geometry = layer.geometry().as_global();
                 geometry.loc += location;
                 let geometry = geometry.to_local(output).as_logical();

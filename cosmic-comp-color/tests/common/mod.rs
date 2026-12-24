@@ -7,6 +7,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use half::f16;
 use smithay::backend::allocator::Fourcc;
@@ -248,5 +249,60 @@ impl Gpu {
         raw.chunks_exact(4)
             .map(|c| [0, 1, 2, 3].map(|i| f16::from_bits(c[i]).to_f32()))
             .collect()
+    }
+
+    /// Compiles `frag_src` and draws `input` (`size` texels, row-major, texel (0, 0) top left) 1:1 through it,
+    /// `draws` times. Returns the picture, the time to compile and the GPU's time per draw (wall clock around
+    /// glFinish, the first draw left out).
+    pub fn draw_picture(
+        &mut self,
+        frag_src: &str,
+        names: &[UniformName<'static>],
+        uniforms: &[Uniform<'static>],
+        input: &[[f32; 4]],
+        size: (i32, i32),
+        draws: u32,
+    ) -> Result<(Vec<[f32; 4]>, Duration, Duration), String> {
+        assert_eq!(input.len(), (size.0 * size.1) as usize);
+        let bytes: Vec<u8> = input.iter().flatten().flat_map(|c| f16::from_f32(*c).to_le_bytes()).collect();
+        let buf_size: Size<i32, Buffer> = Size::from(size);
+        let tex_in = self
+            .renderer
+            .import_memory(&bytes, Fourcc::Abgr16161616f, buf_size, false)
+            .map_err(|e| e.to_string())?;
+        let started = Instant::now();
+        let program = self.renderer.compile_custom_texture_shader(frag_src, names).map_err(|e| e.to_string())?;
+        let compiled = started.elapsed();
+        let mut tex_out: GlesTexture =
+            self.renderer.create_buffer(Fourcc::Abgr16161616f, buf_size).map_err(|e| e.to_string())?;
+        let mut target = self.renderer.bind(&mut tex_out).map_err(|e| e.to_string())?;
+        let out_size: Size<i32, Physical> = Size::from(size);
+        let dst = Rectangle::<i32, Physical>::from_size(out_size);
+        let src = Rectangle::<f64, Buffer>::from_size(Size::from((size.0 as f64, size.1 as f64)));
+        let mut raw = vec![0u16; input.len() * 4];
+        let mut frame =
+            self.renderer.render(&mut target, out_size, Transform::Normal).map_err(|e| e.to_string())?;
+        let mut from = Instant::now();
+        for n in 0..=draws {
+            if n < 2 {
+                frame.with_context(|gl| unsafe { gl.Finish() }).unwrap();
+                from = Instant::now();
+            }
+            frame.clear(Color32F::TRANSPARENT, &[dst]).map_err(|e| e.to_string())?;
+            frame
+                .render_texture_from_to(&tex_in, src, dst, &[dst], &[], Transform::Normal, 1.0, Some(&program), uniforms)
+                .map_err(|e| e.to_string())?;
+        }
+        let per_draw = frame
+            .with_context(|gl| unsafe {
+                gl.Finish();
+                let per_draw = from.elapsed() / draws.max(1);
+                gl.ReadPixels(0, 0, size.0, size.1, ffi::RGBA, ffi::HALF_FLOAT, raw.as_mut_ptr() as *mut _);
+                per_draw
+            })
+            .map_err(|e| e.to_string())?;
+        let _ = frame.finish().map_err(|e| e.to_string())?;
+        let picture = raw.chunks_exact(4).map(|c| [0, 1, 2, 3].map(|i| f16::from_bits(c[i]).to_f32())).collect();
+        Ok((picture, compiled, per_draw))
     }
 }

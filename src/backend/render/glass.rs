@@ -6,27 +6,40 @@
 //! MIT) as ported in Mesmer Glass: the backdrop is sampled further out towards the rim of the surface.
 
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
 };
 
+use super::materials::Material;
+
 /// As in Mesmer Glass (`src/glass.rs`).
 const BEVEL_DEPTH: f32 = 0.03;
 const BEVEL_WIDTH: f32 = 0.12;
+/// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
+const REFRACTION: f32 = 0.12;
 /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
 const ABERRATION: f32 = 0.2;
 /// Corner radius of a widget's glass when the widget does not tell the compositor its own.
 const WIDGET_RADIUS: u8 = 24;
 /// Layer-shell namespaces that get glass without asking for it: eww (GTK's default namespace).
 const WIDGETS: &[&str] = &["gtk-layer-shell", "eww", "mesmer-glass"];
+/// The layer-shell namespaces of cosmic-panel, which are also the names of its settings.
+const PANELS: [&str; 2] = ["Panel", "Dock"];
 /// The store is looked at again this long after the last look, at most.
 const REFRESH: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
-    /// The material has a lens here. Only "liquid" so far; any other name draws plain blur.
+    /// The LiquidGL lens: material "liquid". The pointer's glass body has it whatever the material.
     pub lens: bool,
+    /// One of the still materials of Mineral Glass. Neither this nor `lens`: plain blur (animated ones).
+    pub material: Option<Material>,
+    /// The desktop's theme is dark, so text on the glass is light.
+    pub dark: bool,
+    /// The same for the panel and the dock, where their own setting differs from the desktop's.
+    pub panels_dark: [Option<bool>; 2],
     pub refraction: f32,
     pub magnify: f32,
     pub tilt_x: f32,
@@ -95,7 +108,10 @@ impl Default for Glass {
     fn default() -> Self {
         Glass {
             lens: true,
-            refraction: 0.12,
+            material: None,
+            dark: true,
+            panels_dark: [None; 2],
+            refraction: REFRACTION,
             magnify: 1.0,
             tilt_x: 0.0,
             tilt_y: 0.0,
@@ -138,9 +154,29 @@ impl Glass {
         self.cursor_glass && !self.cursor_plane && theme == KITE_THEME
     }
 
+    /// The lens of the kite pointer: a stone's grain is wider than the pointer, so it stays LiquidGL.
+    pub fn for_look(self, look: Look) -> Self {
+        if look.kite { Glass { lens: true, material: None, ..self } } else { self }
+    }
+
+    /// Whether the text on the surface being drawn is light.
+    fn dark_here(&self) -> bool {
+        ON_PANEL.get().and_then(|panel| self.panels_dark[panel]).unwrap_or(self.dark)
+    }
+
+    /// The materials' own uniform `mat` (see host.glsl). `scale` is the output's.
+    pub fn material_uniform(&self, scale: f64) -> [f32; 4] {
+        [
+            self.refraction / REFRACTION,
+            self.aberration / ABERRATION,
+            if self.dark_here() { 1.0 } else { 0.0 },
+            1.0 / scale.max(0.01) as f32,
+        ]
+    }
+
     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
         let neutral = self.refraction == 0.0 && self.magnify == 1.0 && self.tilt_x == 0.0 && self.tilt_y == 0.0;
-        let margin = if self.lens && !neutral { margin.max(0.0) } else { 0.0 };
+        let margin = if self.material.is_some() || (self.lens && !neutral) { margin.max(0.0) } else { 0.0 };
         (
             [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
             [self.magnify, self.tilt_x, self.tilt_y, margin],
@@ -159,8 +195,19 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         read(key).and_then(|text| parse_number(&text, lo, hi)).unwrap_or(default)
     };
     let material = read("material").map(|text| text.trim().trim_matches('"').to_string());
+    let panel_dark = |name: &str| {
+        let background = read(&format!("../../com.system76.CosmicPanel.{name}/v1/background"))?;
+        match background.trim() {
+            "Dark" => Some(true),
+            "Light" => Some(false),
+            _ => None,
+        }
+    };
     Glass {
         lens: material.as_deref().is_none_or(|name| name == "liquid"),
+        material: material.as_deref().and_then(Material::from_key),
+        dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
+        panels_dark: PANELS.map(panel_dark),
         refraction: number("refraction", 0.0, 0.3, d.refraction),
         magnify: number("magnify", 0.5, 2.0, d.magnify),
         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
@@ -199,6 +246,27 @@ pub fn current() -> Glass {
     glass
 }
 
+thread_local! {
+    static ON_PANEL: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// While this lives, the glass made on this thread belongs to the layer surface with this namespace or to
+/// one of its popups: a panel can be set dark on a light desktop, and its text is then light.
+#[must_use]
+pub struct PanelGuard(Option<usize>);
+
+impl PanelGuard {
+    pub fn set(namespace: &str) -> Self {
+        PanelGuard(ON_PANEL.replace(PANELS.iter().position(|name| *name == namespace)))
+    }
+}
+
+impl Drop for PanelGuard {
+    fn drop(&mut self) {
+        ON_PANEL.set(self.0);
+    }
+}
+
 /// Blur strength with the user's Frost slider applied (`theme` is what the COSMIC theme asks for).
 pub fn strength(theme: usize) -> usize {
     current().strength(theme)
@@ -209,10 +277,10 @@ pub fn lens_shader(source: &str) -> String {
     const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
     const MAIN: &str = "void main() {\n";
     assert!(source.contains(SAMPLE) && source.contains(MAIN), "clipped_surface.frag changed: adapt the lens stage");
-    source.replacen(MAIN, &format!("{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
+    source.replacen(MAIN, &format!("{LENS_UNIFORMS}{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
 }
 
-const LENS_FUNCTIONS: &str = r"
+pub const LENS_UNIFORMS: &str = r"
 // Mesmerize glass lens (edge refraction of liquidGL, MIT). lens: refraction, bevel depth, bevel width,
 // aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
 uniform vec4 lens;
@@ -221,7 +289,9 @@ uniform vec4 lens2;
 uniform vec4 lens3;
 // lens4: tint over the blurred backdrop, premultiplied.
 uniform vec4 lens4;
+";
 
+const LENS_FUNCTIONS: &str = r"
 // One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
 void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
     vec2 e = normalize(b - a);
@@ -342,9 +412,27 @@ mod tests {
     }
 
     #[test]
-    fn another_material_has_no_lens_yet() {
-        let glass = from(&[("material", "\"pumice\"")]);
-        assert_eq!(glass.uniforms(50.0).1[3], 0.0);
+    fn a_stone_has_its_own_shader_and_an_animated_one_is_plain_blur() {
+        let pumice = from(&[("material", "\"pumice\"")]);
+        assert_eq!((pumice.lens, pumice.material), (false, Material::from_key("pumice")));
+        assert_eq!(pumice.uniforms(50.0).1[3], 50.0);
+        let slime = from(&[("material", "\"slime\"")]);
+        assert_eq!((slime.lens, slime.material, slime.uniforms(50.0).1[3]), (false, None, 0.0));
+    }
+
+    #[test]
+    fn the_pointer_stays_liquid() {
+        let pumice = from(&[("material", "\"pumice\"")]);
+        assert_eq!(pumice.for_look(Look::KITE).material, None);
+        assert!(pumice.for_look(Look::KITE).lens);
+        assert_eq!(pumice.for_look(Look::default()), pumice);
+    }
+
+    #[test]
+    fn materials_are_calibrated_at_the_defaults_and_know_the_theme() {
+        assert_eq!(from(&[]).material_uniform(2.0), [1.0, 1.0, 1.0, 0.5]);
+        let light = from(&[("../../com.system76.CosmicTheme.Mode/v1/is_dark", "false\n"), ("refraction", "0")]);
+        assert_eq!(light.material_uniform(1.0), [0.0, 1.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -416,5 +504,24 @@ mod tests {
         assert!(shader.contains("uniform vec4 lens2;"));
         assert!(shader.contains("lens_limit(base + bend)"));
         assert!(!shader.contains("    vec4 color = texture2D(tex, v_coords);\n"));
+    }
+
+    #[test]
+    fn a_dark_panel_on_a_light_desktop_has_light_text() {
+        let glass = from(&[
+            ("../../com.system76.CosmicTheme.Mode/v1/is_dark", "false"),
+            ("../../com.system76.CosmicPanel.Panel/v1/background", "Dark"),
+            ("../../com.system76.CosmicPanel.Dock/v1/background", "ThemeDefault"),
+        ]);
+        let light_text = || glass.material_uniform(1.0)[2];
+        assert_eq!(light_text(), 0.0);
+        {
+            let _panel = PanelGuard::set("Panel");
+            assert_eq!(light_text(), 1.0);
+            let _widget = PanelGuard::set("eww");
+            assert_eq!(light_text(), 0.0);
+        }
+        let _dock = PanelGuard::set("Dock");
+        assert_eq!(light_text(), 0.0);
     }
 }

@@ -1,5 +1,7 @@
 use std::{
     borrow::{Borrow, BorrowMut},
+    cell::RefCell,
+    collections::HashMap,
     sync::{LazyLock, Mutex},
 };
 
@@ -24,11 +26,12 @@ use smithay::{
     },
     wayland::compositor::SurfaceData,
 };
-use tracing::trace;
+use cosmic_comp_color::primaries::{BT709, rgb_to_rgb};
+use tracing::{info, trace, warn};
 
 use crate::{
     backend::render::{
-        color, element::AsGlowRenderer, glass,
+        color, element::AsGlowRenderer, glass, materials::Material,
         wayland::clipped_surface::CLIPPING_SHADER,
     },
     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
@@ -109,19 +112,7 @@ impl BlurShaders {
 
         let lens = renderer.compile_custom_texture_shader(
             glass::lens_shader(CLIPPING_SHADER),
-            &[
-                UniformName::new("geo_size", UniformType::_2f),
-                UniformName::new("corner_radius", UniformType::_4f),
-                UniformName::new("input_to_geo", UniformType::Matrix3x3),
-                UniformName::new("noise", UniformType::_1f),
-                UniformName::new("lens", UniformType::_4f),
-                UniformName::new("lens2", UniformType::_4f),
-                UniformName::new("lens3", UniformType::_4f),
-                UniformName::new("lens4", UniformType::_4f),
-            ]
-            .into_iter()
-            .chain(color::uniform_names())
-            .collect::<Vec<_>>(),
+            &draw_uniform_names(),
         )?;
 
         Ok(BlurShaders { up, down, lens })
@@ -137,6 +128,64 @@ impl BlurShaders {
     }
 }
 
+/// The uniforms of the draw shaders, the lens and the materials alike.
+fn draw_uniform_names() -> Vec<UniformName<'static>> {
+    [
+        ("geo_size", UniformType::_2f),
+        ("corner_radius", UniformType::_4f),
+        ("input_to_geo", UniformType::Matrix3x3),
+        ("noise", UniformType::_1f),
+        ("lens", UniformType::_4f),
+        ("lens2", UniformType::_4f),
+        ("lens3", UniformType::_4f),
+        ("lens4", UniformType::_4f),
+        ("mat", UniformType::_4f),
+        ("mat_to_srgb", UniformType::Matrix3x3),
+        ("mat_from_srgb", UniformType::Matrix3x3),
+    ]
+    .into_iter()
+    .map(|(name, ty)| UniformName::new(name, ty))
+    .chain(color::uniform_names())
+    .collect()
+}
+
+/// The materials' draw shaders, each compiled when it is first needed. `None`: it does not compile here.
+#[derive(Default)]
+pub struct MaterialShaders(RefCell<HashMap<Material, Option<GlesTexProgram>>>);
+
+impl MaterialShaders {
+    /// The shader of `material`, or `None` if this driver refuses it (the lens is drawn instead).
+    fn get<R: AsGlowRenderer>(renderer: &mut R, material: Material) -> Option<GlesTexProgram> {
+        let gles = BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut());
+        let known = gles
+            .egl_context()
+            .user_data()
+            .get::<MaterialShaders>()?
+            .0
+            .borrow()
+            .get(&material)
+            .cloned();
+        if let Some(program) = known {
+            return program;
+        }
+        let started = std::time::Instant::now();
+        let source = material.shader(CLIPPING_SHADER, glass::LENS_UNIFORMS);
+        let program = match gles.compile_custom_texture_shader(source, &draw_uniform_names()) {
+            Ok(program) => {
+                info!("Glass material {} compiled in {:?}", material.key(), started.elapsed());
+                Some(program)
+            }
+            Err(err) => {
+                warn!("Glass material {} does not compile, drawing the lens: {err}", material.key());
+                None
+            }
+        };
+        let shaders = gles.egl_context().user_data().get::<MaterialShaders>()?;
+        shaders.0.borrow_mut().insert(material, program.clone());
+        program
+    }
+}
+
 type BlurTexture<T> = Mutex<Option<T>>;
 
 #[derive(Debug)]
@@ -148,7 +197,8 @@ pub struct BlurState {
     pub passes: usize,
     pub region: Vec<Rectangle<i32, Logical>>,
     /// The lens uniforms last drawn with: a change is damage.
-    pub lens: ([f32; 4], [f32; 4], [f32; 4], [f32; 4]),
+    pub lens: [[f32; 4]; 5],
+    pub material: Option<Material>,
     pub commit: CommitCounter,
 }
 
@@ -164,7 +214,8 @@ impl Default for BlurState {
             offset: 0.,
             passes: 0,
             region: Vec::new(),
-            lens: ([0.; 4], [0.; 4], [0.; 4], [0.; 4]),
+            lens: [[0.; 4]; 5],
+            material: None,
             commit: CommitCounter::default(),
         }
     }
@@ -347,14 +398,25 @@ impl BlurElement {
         };
         let input_to_geo = Mat3::from(geo_scale * geo_translation);
 
-        let glass = glass::current();
+        let mut glass = glass::current().for_look(look);
+        let mut render_shader = BlurShaders::get(renderer).lens;
+        if let Some(material) = glass.material {
+            match MaterialShaders::get(renderer, material) {
+                Some(program) => render_shader = program,
+                None => {
+                    glass.lens = true;
+                    glass.material = None;
+                }
+            }
+        }
         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
-        let lens = (lens1, lens2, glass.uniforms3(look), look.tint);
+        let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(output_scale)];
         let uniforms = vec![
-            Uniform::new("lens", lens.0),
-            Uniform::new("lens2", lens.1),
-            Uniform::new("lens3", lens.2),
-            Uniform::new("lens4", lens.3),
+            Uniform::new("lens", lens[0]),
+            Uniform::new("lens2", lens[1]),
+            Uniform::new("lens3", lens[2]),
+            Uniform::new("lens4", lens[3]),
+            Uniform::new("mat", lens[4]),
             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
             Uniform::new(
                 "corner_radius",
@@ -394,6 +456,7 @@ impl BlurElement {
             && state.passes == params.passes
             && &state.region == region
             && state.lens == lens
+            && state.material == glass.material
             && state.src == src);
 
         state.renderer_id = Some(renderer_id);
@@ -401,6 +464,7 @@ impl BlurElement {
         state.passes = params.passes;
         state.region = region.clone();
         state.lens = lens;
+        state.material = glass.material;
         state.src = src;
         if dirty {
             state.commit.increment();
@@ -413,7 +477,7 @@ impl BlurElement {
             geometry,
             extended_offset,
             scaling_shaders: BlurShaders::get(renderer),
-            render_shader: BlurShaders::get(renderer).lens,
+            render_shader,
             offset: state.offset,
             passes: state.passes,
             region: region
@@ -579,8 +643,20 @@ where
         let texture_ref = texture.lock().unwrap();
 
         if let Some(tex) = texture_ref.as_ref() {
+            // the primaries belong to the target of the frame, which is only certain while drawing
+            let primaries = color::target().primaries;
+            let matrix = |name, from, to| {
+                let value = UniformValue::Matrix3x3 {
+                    matrices: vec![rgb_to_rgb(from, to).to_cols_f32()],
+                    transpose: false,
+                };
+                Uniform::new(name, value)
+            };
+            let mut uniforms = self.uniforms.clone();
+            uniforms.push(matrix("mat_to_srgb", &primaries, &BT709));
+            uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
             BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
-                .override_default_tex_program(self.render_shader.clone(), self.uniforms.clone());
+                .override_default_tex_program(self.render_shader.clone(), uniforms);
             frame.render_texture_from_to(
                 tex,
                 src,
