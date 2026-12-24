@@ -42,6 +42,8 @@ pub struct Glass {
     /// Glass body for the Mineral Kite pointer (store key `cursor_glass`, default on). Only that
     /// theme, and only while the pointer is drawn into the frame.
     pub cursor_glass: bool,
+    /// Shadow under glass widgets, 0 (none) to 1 (store key `shadow`).
+    pub shadow: f32,
     pub widget_radius: u8,
 }
 
@@ -101,6 +103,7 @@ impl Default for Glass {
             reveal: 1.0,
             cursor_plane: false,
             cursor_glass: true,
+            shadow: 0.0,
             widget_radius: WIDGET_RADIUS,
         }
     }
@@ -161,6 +164,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         reveal: number("reveal", 0.0, 1.0, d.reveal),
         cursor_plane: read("cursor_plane").is_some_and(|text| text.trim() == "true"),
         cursor_glass: read("cursor_glass").is_none_or(|text| text.trim() != "false"),
+        shadow: number("shadow", 0.0, 1.0, d.shadow),
         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
     }
 }

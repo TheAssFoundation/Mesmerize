@@ -1038,6 +1038,23 @@ where
                                 .map(Into::into),
                         );
                     }
+                    if glass.shadow > 0.0 {
+                        let shadow = with_states(layer.wl_surface(), |states| {
+                            ShadowShader::widget_element(
+                                renderer,
+                                states,
+                                padded.as_local(),
+                                widget_radii,
+                                glass.shadow,
+                                scale,
+                                theme.cosmic().is_dark,
+                            )
+                        });
+                        elements.extend(
+                            crop_to_output(WorkspaceRenderElement::Window(shadow.into()))
+                                .map(Into::into),
+                        );
+                    }
                 }
             }
             Stage::OverrideRedirect { surface, location } => {
