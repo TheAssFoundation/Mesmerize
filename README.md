@@ -141,7 +141,7 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 | `mesmerize-cosmic-applets` | 1:1.12.0.mz1 | Taskbar (app list): window previews open when the pointer rests on an icon, as in KDE. [Patch](packaging/mesmerize-cosmic-applets) |
 | `mesmerize-cosmic-files` | 1:1.12.0.mz2 | Live wallpaper menu on the desktop; desktop icons no longer crash when the display scale changes |
 | `cosmic-ext-flux-git` ([recipe](packaging/mesmerize-cosmic-ext-flux)) | 3.1.1.r34.cc9897d-5 | Flux video wallpaper: no crash on a display scale change, cross-fade (0.5 s) from the first frame of the new video, drawn per video frame instead of per display refresh |
-| `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz2, 8.3.6.mz1 | Desktop clipboard keys in the terminal |
+| `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz3, 8.3.6.mz1 | Desktop clipboard keys in the terminal; numbered command output |
 
 After every installed build the session is checked with [`scripts/boot-check.sh`](scripts/boot-check.sh) ([method](docs/DEBUGGING.md)).
 Not built yet: the recovery page in Settings, safe mode, a revert timer on the HDR switch, the Mesmerize login screen theme.

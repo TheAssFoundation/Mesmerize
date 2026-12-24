@@ -1,0 +1,591 @@
+diff --git a/res/shell-integration/bash.sh b/res/shell-integration/bash.sh
+new file mode 100644
+index 0000000..0b524be
+--- /dev/null
++++ b/res/shell-integration/bash.sh
+@@ -0,0 +1,30 @@
++# Mesmerize shell integration for bash (OSC 133 command marks).
++# Loaded by cosmic-term as: bash --init-file <this file>. It reads the user's own
++# ~/.bashrc first, then only adds the marks, so the user's setup is unchanged.
++#   A = prompt starts, B = command line starts, C = command output starts,
++#   D;<status> = command finished. The terminal draws numbers from these marks;
++#   the marks are invisible and do not change text.
++
++if [ -r "$HOME/.bashrc" ]; then
++    . "$HOME/.bashrc"
++fi
++
++if [ -z "${MESMERIZE_SHELL_INTEGRATION:-}" ]; then
++    MESMERIZE_SHELL_INTEGRATION=1
++
++    __mesmerize_precmd() {
++        local status=$?
++        printf '\033]133;D;%d\007' "$status"
++        printf '\033]133;A\007'
++        return "$status"
++    }
++
++    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
++        PROMPT_COMMAND=(__mesmerize_precmd "${PROMPT_COMMAND[@]}")
++    else
++        PROMPT_COMMAND="__mesmerize_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
++    fi
++
++    PS1="${PS1}\[\033]133;B\007\]"
++    PS0="${PS0}\[\033]133;C\007\]"
++fi
+diff --git a/res/shell-integration/zsh/.zlogin b/res/shell-integration/zsh/.zlogin
+new file mode 100644
+index 0000000..e20936a
+--- /dev/null
++++ b/res/shell-integration/zsh/.zlogin
+@@ -0,0 +1,4 @@
++# Mesmerize shell integration: run the user's own .zlogin.
++if [[ -r "${MESMERIZE_USER_ZDOTDIR:-$HOME}/.zlogin" ]]; then
++    source "${MESMERIZE_USER_ZDOTDIR:-$HOME}/.zlogin"
++fi
+diff --git a/res/shell-integration/zsh/.zprofile b/res/shell-integration/zsh/.zprofile
+new file mode 100644
+index 0000000..f481095
+--- /dev/null
++++ b/res/shell-integration/zsh/.zprofile
+@@ -0,0 +1,4 @@
++# Mesmerize shell integration: run the user's own .zprofile.
++if [[ -r "${MESMERIZE_USER_ZDOTDIR:-$HOME}/.zprofile" ]]; then
++    source "${MESMERIZE_USER_ZDOTDIR:-$HOME}/.zprofile"
++fi
+diff --git a/res/shell-integration/zsh/.zshenv b/res/shell-integration/zsh/.zshenv
+new file mode 100644
+index 0000000..62971ab
+--- /dev/null
++++ b/res/shell-integration/zsh/.zshenv
+@@ -0,0 +1,4 @@
++# Mesmerize shell integration: run the user's own .zshenv (see .zshrc in this folder).
++if [[ -r "${MESMERIZE_USER_ZDOTDIR:-$HOME}/.zshenv" ]]; then
++    source "${MESMERIZE_USER_ZDOTDIR:-$HOME}/.zshenv"
++fi
+diff --git a/res/shell-integration/zsh/.zshrc b/res/shell-integration/zsh/.zshrc
+new file mode 100644
+index 0000000..ad9e615
+--- /dev/null
++++ b/res/shell-integration/zsh/.zshrc
+@@ -0,0 +1,27 @@
++# Mesmerize shell integration for zsh (OSC 133 command marks).
++# cosmic-term sets ZDOTDIR to this folder and MESMERIZE_USER_ZDOTDIR to the user's own
++# folder; the user's .zshrc runs first, then the marks are added.
++
++_mesmerize_user_zdotdir="${MESMERIZE_USER_ZDOTDIR:-$HOME}"
++if [[ -r "$_mesmerize_user_zdotdir/.zshrc" ]]; then
++    source "$_mesmerize_user_zdotdir/.zshrc"
++fi
++
++if [[ -z "$MESMERIZE_SHELL_INTEGRATION" ]]; then
++    export MESMERIZE_SHELL_INTEGRATION=1
++
++    # Not named "status": zsh's $status is a read-only special parameter.
++    __mesmerize_precmd() {
++        local exit_code=$?
++        printf '\e]133;D;%d\a' "$exit_code"
++        printf '\e]133;A\a'
++        return $exit_code
++    }
++    __mesmerize_preexec() {
++        printf '\e]133;C\a'
++    }
++
++    precmd_functions=(__mesmerize_precmd $precmd_functions)
++    preexec_functions=(__mesmerize_preexec $preexec_functions)
++    PS1+=$'%{\e]133;B\a%}'
++fi
+diff --git a/scripts/test-shell-integration.py b/scripts/test-shell-integration.py
+new file mode 100644
+index 0000000..6b9aab1
+--- /dev/null
++++ b/scripts/test-shell-integration.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python3 -I
++# SPDX-License-Identifier: GPL-3.0-only
++# Drives bash and zsh through a real pty with the Mesmerize shell-integration files and a
++# throwaway HOME. Checks: the user's own rc file still runs, and the OSC 133 marks come out
++# in the expected order with the right exit status. Usage: test-shell-integration.py [REPO_DIR]
++import os
++import pty
++import re
++import select
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++
++repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), ".."))
++integ = os.path.join(repo, "res", "shell-integration")
++
++MARK = re.compile(rb"\x1b\]133;([ABCD])(?:;(-?\d+))?\x07")
++
++
++def run(argv, env, lines):
++    pid, fd = pty.fork()
++    if pid == 0:
++        os.chdir(env["HOME"])
++        os.execvpe(argv[0], argv, env)
++    out = b""
++    for line in lines:
++        os.write(fd, line.encode() + b"\n")
++        time.sleep(0.4)
++        out += drain(fd)
++    os.write(fd, b"exit\n")
++    deadline = time.time() + 5
++    while time.time() < deadline:
++        out += drain(fd)
++        done, _ = os.waitpid(pid, os.WNOHANG)
++        if done:
++            break
++    out += drain(fd)
++    return out
++
++
++def drain(fd):
++    data = b""
++    while True:
++        r, _, _ = select.select([fd], [], [], 0.3)
++        if not r:
++            return data
++        try:
++            chunk = os.read(fd, 65536)
++        except OSError:
++            return data
++        if not chunk:
++            return data
++        data += chunk
++
++
++def marks(out):
++    return [(m.group(1).decode(), m.group(2).decode() if m.group(2) else None) for m in MARK.finditer(out)]
++
++
++def check(name, cond, detail=""):
++    print(("PASS " if cond else "FAIL ") + name + (("  " + detail) if detail and not cond else ""))
++    return cond
++
++
++def main():
++    ok = True
++    base = tempfile.mkdtemp(prefix="mesmerize-shint.")
++    try:
++        # bash: user's .bashrc must run, marks must follow command boundaries.
++        home = os.path.join(base, "bash-home")
++        os.makedirs(home)
++        with open(os.path.join(home, ".bashrc"), "w") as f:
++            f.write("export USER_RC_RAN=bash-yes\nPS1='$ '\n")
++        env = {"HOME": home, "PATH": os.environ["PATH"], "TERM": "xterm-256color", "LANG": "C"}
++        out = run(["bash", "--init-file", os.path.join(integ, "bash.sh"), "-i"], env,
++                  ["echo \"rc=$USER_RC_RAN\"", "false", "true"])
++        seq = marks(out)
++        ok &= check("bash: user .bashrc ran", b"rc=bash-yes" in out)
++        kinds = [k for k, _ in seq]
++        ok &= check("bash: marks present", len(seq) >= 6, repr(seq))
++        ok &= check("bash: C follows each command", kinds.count("C") >= 3, repr(kinds))
++        statuses = [v for k, v in seq if k == "D"]
++        ok &= check("bash: exit status 1 recorded for 'false'", "1" in statuses, repr(statuses))
++        ok &= check("bash: exit status 0 recorded for 'true'", statuses[-1:] == ["0"], repr(statuses))
++        print("  bash marks:", " ".join(k + (";" + v if v is not None else "") for k, v in seq))
++
++        # zsh: same checks with ZDOTDIR pointing at the shim, user files via MESMERIZE_USER_ZDOTDIR.
++        if shutil.which("zsh"):
++            zhome = os.path.join(base, "zsh-home")
++            os.makedirs(zhome)
++            with open(os.path.join(zhome, ".zshrc"), "w") as f:
++                f.write("export USER_RC_RAN=zsh-yes\nPROMPT='%# '\n")
++            env = {"HOME": zhome, "PATH": os.environ["PATH"], "TERM": "xterm-256color", "LANG": "C",
++                   "ZDOTDIR": os.path.join(integ, "zsh"), "MESMERIZE_USER_ZDOTDIR": zhome}
++            out = run(["zsh", "-i"], env, ["echo \"rc=$USER_RC_RAN\"", "false", "true"])
++            seq = marks(out)
++            ok &= check("zsh: user .zshrc ran", b"rc=zsh-yes" in out)
++            kinds = [k for k, _ in seq]
++            ok &= check("zsh: marks present", len(seq) >= 6, repr(seq))
++            statuses = [v for k, v in seq if k == "D"]
++            ok &= check("zsh: exit status 1 recorded for 'false'", "1" in statuses, repr(statuses))
++            ok &= check("zsh: exit status 0 recorded for 'true'", statuses[-1:] == ["0"], repr(statuses))
++            print("  zsh marks:", " ".join(k + (";" + v if v is not None else "") for k, v in seq))
++        else:
++            print("SKIP zsh: not installed")
++    finally:
++        shutil.rmtree(base, ignore_errors=True)
++    print("RESULT", "PASS" if ok else "FAIL")
++    return 0 if ok else 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/src/main.rs b/src/main.rs
+index 0dce2cf..b5ff6e7 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -59,6 +59,7 @@ mod icon_cache;
+ use key_bind::key_binds;
+ mod key_bind;
+ 
++mod shell_integration;
+ mod shortcuts;
+ 
+ mod localize;
+@@ -3460,6 +3461,7 @@ impl Application for App {
+                         self.config.opacity_ratio()
+                     })
+                     .padding(space_xxs)
++                    .line_numbers(true)
+                     .sharp_corners(self.core.window.sharp_corners)
+                     .show_headerbar(self.config.show_headerbar)
+                     .pane_border_radius(show_pane_borders.then_some(pane_corner_radius))
+diff --git a/src/shell_integration.rs b/src/shell_integration.rs
+new file mode 100644
+index 0000000..46cd259
+--- /dev/null
++++ b/src/shell_integration.rs
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Starts bash and zsh with the Mesmerize shell-integration files, so the terminal
++//! receives OSC 133 command marks without the user changing any rc file.
++//!
++//! Only the default shell is touched. A shell the user configured with arguments or a
++//! profile command is left exactly as it is, and so is any shell other than bash or zsh.
++
++use alacritty_terminal::tty;
++use std::{
++    collections::HashMap,
++    env,
++    path::{Path, PathBuf},
++};
++
++/// Where the packaged integration files live.
++pub const PACKAGED_DIR: &str = "/usr/share/mesmerize/shell-integration";
++
++/// What to change for the child shell.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Plan {
++    /// Start `program` with these arguments instead of the default shell.
++    Bash { program: String, args: Vec<String> },
++    /// Keep the shell and set these environment variables for it.
++    Zsh { env: Vec<(String, String)> },
++}
++
++/// Decides how to start the shell. Pure, so it can be tested without a pty.
++///
++/// `shell_env` is `$SHELL`; `user_zdotdir` is `$ZDOTDIR` if set; `home` is `$HOME`.
++pub fn plan(shell_env: &str, integration_dir: &Path, user_zdotdir: Option<&str>, home: &str) -> Option<Plan> {
++    let name = Path::new(shell_env).file_name()?.to_str()?;
++    match name {
++        "bash" => Some(Plan::Bash {
++            program: shell_env.to_owned(),
++            args: vec![
++                "--init-file".to_owned(),
++                integration_dir.join("bash.sh").display().to_string(),
++                "-i".to_owned(),
++            ],
++        }),
++        "zsh" => {
++            let user = user_zdotdir.filter(|d| !d.is_empty()).unwrap_or(home);
++            Some(Plan::Zsh {
++                env: vec![
++                    ("ZDOTDIR".to_owned(), integration_dir.join("zsh").display().to_string()),
++                    ("MESMERIZE_USER_ZDOTDIR".to_owned(), user.to_owned()),
++                ],
++            })
++        }
++        _ => None,
++    }
++}
++
++/// The integration folder to use: `MESMERIZE_SHELL_INTEGRATION_DIR` for development and
++/// tests, otherwise the packaged folder. `None` if the files are not installed.
++fn integration_dir() -> Option<PathBuf> {
++    let dir = env::var_os("MESMERIZE_SHELL_INTEGRATION_DIR")
++        .map(PathBuf::from)
++        .unwrap_or_else(|| PathBuf::from(PACKAGED_DIR));
++    dir.join("bash.sh").is_file().then_some(dir)
++}
++
++/// Changes `options` so a new default shell reports command marks. Does nothing when the
++/// user configured a shell command, or when the integration files are missing.
++pub fn apply(options: &mut tty::Options) {
++    if options.shell.is_some() {
++        return;
++    }
++    let Some(dir) = integration_dir() else {
++        return;
++    };
++    let shell_env = env::var("SHELL").unwrap_or_default();
++    let user_zdotdir = env::var("ZDOTDIR").ok();
++    let home = env::var("HOME").unwrap_or_default();
++    match plan(&shell_env, &dir, user_zdotdir.as_deref(), &home) {
++        Some(Plan::Bash { program, args }) => {
++            options.shell = Some(tty::Shell::new(program, args));
++        }
++        Some(Plan::Zsh { env }) => {
++            let vars: HashMap<String, String> = env.into_iter().collect();
++            options.env.extend(vars);
++        }
++        None => {}
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn bash_gets_init_file_and_interactive_flag() {
++        let p = plan("/usr/bin/bash", Path::new("/usr/share/mesmerize/shell-integration"), None, "/home/u");
++        assert_eq!(
++            p,
++            Some(Plan::Bash {
++                program: "/usr/bin/bash".to_owned(),
++                args: vec![
++                    "--init-file".to_owned(),
++                    "/usr/share/mesmerize/shell-integration/bash.sh".to_owned(),
++                    "-i".to_owned(),
++                ],
++            })
++        );
++    }
++
++    #[test]
++    fn zsh_keeps_user_zdotdir_and_points_zdotdir_at_shim() {
++        let p = plan("/usr/bin/zsh", Path::new("/x"), Some("/home/u/.config/zsh"), "/home/u");
++        assert_eq!(
++            p,
++            Some(Plan::Zsh {
++                env: vec![
++                    ("ZDOTDIR".to_owned(), "/x/zsh".to_owned()),
++                    ("MESMERIZE_USER_ZDOTDIR".to_owned(), "/home/u/.config/zsh".to_owned()),
++                ],
++            })
++        );
++    }
++
++    #[test]
++    fn zsh_without_zdotdir_uses_home() {
++        let p = plan("/bin/zsh", Path::new("/x"), Some(""), "/home/u");
++        match p {
++            Some(Plan::Zsh { env }) => assert!(env.contains(&("MESMERIZE_USER_ZDOTDIR".to_owned(), "/home/u".to_owned()))),
++            other => panic!("unexpected {other:?}"),
++        }
++    }
++
++    #[test]
++    fn other_shells_are_left_alone() {
++        assert_eq!(plan("/usr/bin/fish", Path::new("/x"), None, "/home/u"), None);
++        assert_eq!(plan("", Path::new("/x"), None, "/home/u"), None);
++    }
++}
+diff --git a/src/terminal.rs b/src/terminal.rs
+index 55aec3b..aa9a149 100644
+--- a/src/terminal.rs
++++ b/src/terminal.rs
+@@ -329,6 +329,8 @@ impl Terminal {
+         )));
+ 
+         let window_id = 0;
++        let mut options = options;
++        crate::shell_integration::apply(&mut options);
+         let pty = tty::new(&options, size.into(), window_id)?;
+         #[cfg(not(windows))]
+         let shell_pid = Some(pty.child().id());
+diff --git a/src/terminal_box.rs b/src/terminal_box.rs
+index d3b743a..8815532 100644
+--- a/src/terminal_box.rs
++++ b/src/terminal_box.rs
+@@ -4,7 +4,7 @@ use alacritty_terminal::{
+     grid::Dimensions,
+     index::{Column as TermColumn, Point as TermPoint, Side as TermSide},
+     selection::{Selection, SelectionType},
+-    term::{TermMode, cell::Flags},
++    term::{PromptMark, TermMode, cell::Flags},
+     vte::ansi::{CursorShape, NamedColor},
+ };
+ use cosmic::{
+@@ -14,6 +14,7 @@ use cosmic::{
+         Border, Shell,
+         border::Radius,
+         clipboard::Clipboard,
++        text as core_text,
+         input_method::{self, InputMethod},
+         keyboard::key::Named,
+         layout::{self, Layout},
+@@ -26,7 +27,7 @@ use cosmic::{
+         },
+     },
+     iced::{
+-        Color, Element, Length, Padding, Point, Rectangle, Size, Vector,
++        Color, Element, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment,
+         advanced::graphics::text::Raw,
+         event::Event,
+         keyboard::{Event as KeyEvent, Key, Modifiers},
+@@ -109,6 +110,7 @@ pub struct TerminalBox<'a, Message> {
+     id: Option<Id>,
+     border: Border,
+     padding: Padding,
++    line_numbers: bool,
+     show_headerbar: bool,
+     pane_border_radius: Option<Radius>,
+     click_timing: Duration,
+@@ -136,6 +138,7 @@ where
+             id: None,
+             border: Border::default(),
+             padding: Padding::new(0.0),
++            line_numbers: false,
+             show_headerbar: true,
+             pane_border_radius: None,
+             click_timing: Duration::from_millis(500),
+@@ -164,6 +167,68 @@ where
+         self
+     }
+ 
++    /// Shows line numbers, counted from 1, for each command's output in a gutter
++    /// on the left. Output blocks come from shell integration marks (OSC 133).
++    /// The numbers are drawn only: text, selection and copy are unchanged.
++    pub fn line_numbers(mut self, on: bool) -> Self {
++        if on && !self.line_numbers {
++            self.padding.left += LINE_NUMBER_GUTTER;
++        } else if !on && self.line_numbers {
++            self.padding.left -= LINE_NUMBER_GUTTER;
++        }
++        self.line_numbers = on;
++        self
++    }
++
++    /// `terminal` is the guard `draw` already holds; locking the mutex again here would deadlock.
++    fn draw_line_numbers(
++        &self,
++        renderer: &mut Renderer,
++        theme: &Theme,
++        layout: Layout<'_>,
++        terminal: &Terminal,
++    ) {
++        if !self.line_numbers {
++            return;
++        }
++        let term = terminal.term.lock();
++        let blocks = output_blocks(&term.prompt_marks);
++        if blocks.is_empty() {
++            return;
++        }
++        let grid = term.grid();
++        let screen = grid.screen_lines();
++        let history = grid.total_lines().saturating_sub(screen);
++        let first_abs = history.saturating_sub(grid.display_offset());
++        let cell_h = terminal.size().cell_height;
++        let font_size = terminal.with_buffer(|buffer| buffer.metrics().font_size);
++        let base_left = self.padding.left - LINE_NUMBER_GUTTER;
++        // Left-aligned, a few pixels in from the pane edge so two-digit numbers are not clipped.
++        let x = layout.position().x + base_left + 6.0;
++        let top = layout.position().y + self.padding.top;
++        let clip = layout.bounds();
++        let c = theme.cosmic().palette.neutral_6;
++        let color = Color::from_rgba(c.red, c.green, c.blue, 0.8);
++        for row in 0..screen {
++            let abs = first_abs + row;
++            if let Some(&(start, _)) = blocks.iter().find(|(s, e)| abs >= *s && abs < *e) {
++                let text = core_text::Text {
++                    content: (abs - start + 1).to_string(),
++                    bounds: Size::new(LINE_NUMBER_GUTTER - 8.0, cell_h),
++                    size: Pixels(font_size),
++                    line_height: core_text::LineHeight::Absolute(Pixels(cell_h)),
++                    font: cosmic::font::mono(),
++                    align_x: core_text::Alignment::Left,
++                    align_y: alignment::Vertical::Top,
++                    shaping: core_text::Shaping::Basic,
++                    wrapping: core_text::Wrapping::None,
++                    ellipsize: core_text::Ellipsize::None,
++                };
++                renderer.fill_text(text, Point::new(x, top + row as f32 * cell_h), color, clip);
++            }
++        }
++    }
++
+     pub fn padding<P: Into<Padding>>(mut self, padding: P) -> Self {
+         self.padding = padding.into();
+         self
+@@ -284,6 +349,71 @@ where
+     }
+ }
+ 
++/// Width in logical pixels of the line-number gutter.
++const LINE_NUMBER_GUTTER: f32 = 48.0;
++
++/// Output blocks from OSC 133 marks as `(start, end)` absolute lines, end exclusive.
++/// A block starts at `C` (output starts) and ends at the next `D` (finished) or
++/// `A` (new prompt); an unfinished block runs to the end of the buffer.
++pub(crate) fn output_blocks(marks: &[PromptMark]) -> Vec<(usize, usize)> {
++    let mut blocks = Vec::new();
++    let mut open: Option<usize> = None;
++    for mark in marks {
++        match mark.kind {
++            b'C' => {
++                if let Some(start) = open.take() {
++                    blocks.push((start, mark.line));
++                }
++                open = Some(mark.line);
++            }
++            b'D' | b'A' => {
++                if let Some(start) = open.take() {
++                    blocks.push((start, mark.line));
++                }
++            }
++            _ => {}
++        }
++    }
++    if let Some(start) = open {
++        blocks.push((start, usize::MAX));
++    }
++    blocks
++}
++
++#[cfg(test)]
++mod line_number_tests {
++    use super::*;
++    use alacritty_terminal::term::PromptMark;
++
++    fn mark(kind: u8, line: usize) -> PromptMark {
++        PromptMark { kind, line, exit: None }
++    }
++
++    #[test]
++    fn blocks_run_from_output_start_to_finish() {
++        let marks = [mark(b'A', 0), mark(b'B', 0), mark(b'C', 1), mark(b'D', 4), mark(b'A', 4)];
++        assert_eq!(output_blocks(&marks), vec![(1, 4)]);
++    }
++
++    #[test]
++    fn two_commands_give_two_blocks() {
++        let marks = [mark(b'C', 2), mark(b'D', 3), mark(b'A', 3), mark(b'C', 6), mark(b'D', 9)];
++        assert_eq!(output_blocks(&marks), vec![(2, 3), (6, 9)]);
++    }
++
++    #[test]
++    fn unfinished_output_runs_to_end() {
++        let marks = [mark(b'C', 5)];
++        assert_eq!(output_blocks(&marks), vec![(5, usize::MAX)]);
++    }
++
++    #[test]
++    fn prompt_without_output_gives_no_block() {
++        let marks = [mark(b'A', 0), mark(b'B', 0), mark(b'D', 0), mark(b'A', 1)];
++        assert!(output_blocks(&marks).is_empty());
++    }
++}
++
+ pub fn terminal_box<'a, Message>(
+     terminal: &'a Mutex<Terminal>,
+     key_binds: &'a HashMap<KeyBind, Action>,
+@@ -876,6 +1006,8 @@ where
+             }
+         }
+ 
++        self.draw_line_numbers(renderer, theme, layout, &terminal);
++
+         let duration = instant.elapsed();
+         log::trace!("redraw {}, {}: {:?}", view_w, view_h, duration);
+     }

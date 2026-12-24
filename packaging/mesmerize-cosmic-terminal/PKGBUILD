@@ -1,47 +1,86 @@
-# Mesmerize: conventional desktop clipboard in the terminal.
+# Mesmerize: conventional desktop clipboard in the terminal, plus numbered command output.
 # COSMIC Terminal with the Mesmerize desktop shortcuts. Ctrl+C copies the selection or, with nothing
 # selected, sends ^C (SIGINT); Ctrl+V pastes (bracketed when the program asks). Both are reserved: custom
 # shortcuts cannot rebind or disable them, and Settings shows them locked. Also fixes custom shortcuts
 # silently shadowing defaults ("C" vs "c" spellings of one key). Needs mesmerize-readline, so Bash does
 # not take the Ctrl+V of a paste as quoted-insert.
+# Output numbers: each command's output gets line numbers from 1 in a gutter (drawn only; text and copy
+# are unchanged). bash and zsh started by the terminal report command marks (OSC 133) through the
+# shell-integration files in /usr/share/mesmerize/shell-integration; the marks need two small dependency
+# patches (vte and alacritty_terminal) that add the marks to the parser.
 #
 # cosmic-term is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
+# alacritty_terminal and vte are Apache-2.0 (Alacritty project, Joe Wilm and contributors).
 pkgname=mesmerize-cosmic-terminal
-pkgver=1.12.0.mz2
-pkgrel=1
+pkgver=1.12.0.mz3
+pkgrel=2
 epoch=1
 arch=(x86_64)
 url=https://github.com/pop-os/cosmic-term
 license=(GPL-3.0-only)
-makedepends=(cargo clang git libxkbcommon wayland)
+makedepends=(cargo clang git libxkbcommon wayland python)
 _tag=epoch-1.12.0
 _commit=92b3fb5451e28d27059c2adc5379b6aee420b8c9
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-term.git#tag=${_tag}"
-        0001-desktop-clipboard-defaults.patch)
+        0001-desktop-clipboard-defaults.patch
+        0002-shell-integration-line-numbers.patch
+        vte-0.15.0-osc133.patch
+        alacritty-terminal-0.26.0-osc133.patch)
 b2sums=('SKIP'
-        '39afb6b8141b67513cb15776109e828516eea908bcd2618d817f6baba5dc62c294d0fcbb6c1dd85b59e4fefca60f25d30c4ac42a3442b422d121b5e3c9193b18')
+        '39afb6b8141b67513cb15776109e828516eea908bcd2618d817f6baba5dc62c294d0fcbb6c1dd85b59e4fefca60f25d30c4ac42a3442b422d121b5e3c9193b18'
+        '7921f48f2114425a8d0f0f7dced631a6efc64e59ad734120c66fceed7cb2b6743b9983ede6fbb57f249a05c21062a9a32688244de2f948df1e87f84745457006'
+        'bd5ed3aa719309b1063457791714ed25c669d1241b8f3e58cf9ca30975f38a181cca985cc22a3201b24eea69ba2cd38e450bf350e75e1671cbf6aa2085cc00d2'
+        '011ecbcd9a3dd0737ba421a58f484dbeb9063fef8b95caa05705a134772a471ee4ee086cfac907a3129eddc0da0c01c2c7c00001dd247ab0ab8b1c398b67b085')
 
 prepare() {
   cd cosmic-term
   [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
   git apply --check ../0001-desktop-clipboard-defaults.patch
   git apply ../0001-desktop-clipboard-defaults.patch
+  git apply --check ../0002-shell-integration-line-numbers.patch
+  git apply ../0002-shell-integration-line-numbers.patch
   cargo fetch --locked
+
+  # Copy the two crates cargo just fetched and add the OSC 133 marks to the copies. The build below
+  # points cargo at these copies; the upstream lockfile is not used for them.
+  local meta
+  meta=$(cargo metadata --format-version 1 --locked)
+  mkdir -p "$srcdir/vendor"
+  local crate dir
+  for crate in vte-0.15.0 alacritty_terminal-0.26.0; do
+    dir=$(python3 -I -c '
+import json, sys
+name, version = sys.argv[1].rsplit("-", 1)
+meta = json.load(sys.stdin)
+hits = [p["manifest_path"] for p in meta["packages"] if p["name"] == name and p["version"] == version]
+print(hits[0].rsplit("/", 1)[0])' "$crate" <<<"$meta")
+    rm -rf "$srcdir/vendor/$crate"
+    cp -r "$dir" "$srcdir/vendor/$crate"
+    chmod -R u+w "$srcdir/vendor/$crate"
+  done
+  (cd "$srcdir/vendor" \
+    && patch -p1 --forward < "$srcdir/vte-0.15.0-osc133.patch" \
+    && patch -p1 --forward < "$srcdir/alacritty-terminal-0.26.0-osc133.patch")
 }
 
 build() {
   cd cosmic-term
-  cargo build --release --frozen
+  cargo build --release \
+    --config "patch.crates-io.vte.path=\"$srcdir/vendor/vte-0.15.0\"" \
+    --config "patch.crates-io.alacritty_terminal.path=\"$srcdir/vendor/alacritty_terminal-0.26.0\""
 }
 
 check() {
   cd cosmic-term
-  cargo test --release --frozen -- shortcuts::
+  cargo test --release \
+    --config "patch.crates-io.vte.path=\"$srcdir/vendor/vte-0.15.0\"" \
+    --config "patch.crates-io.alacritty_terminal.path=\"$srcdir/vendor/alacritty_terminal-0.26.0\""
+  python3 -I scripts/test-shell-integration.py .
 }
 
 package() {
-  pkgdesc='COSMIC terminal emulator (Mesmerize: Ctrl+C copy-or-interrupt, Ctrl+V paste, desktop shortcuts)'
+  pkgdesc='COSMIC terminal emulator (Mesmerize: Ctrl+C copy-or-interrupt, Ctrl+V paste, desktop shortcuts, numbered output)'
   groups=(cosmic)
   depends=(libgcc glibc libxkbcommon wayland cosmic-icon-theme mesmerize-readline)
   provides=("cosmic-terminal=1:1.12.0")
@@ -55,5 +94,9 @@ package() {
   for svg in res/icons/hicolor/*/apps/com.system76.CosmicTerm.svg; do
     install -Dm0644 "$svg" "$pkgdir/usr/share/icons/${svg#res/icons/}"
   done
+  install -Dm0644 res/shell-integration/bash.sh \
+    "$pkgdir/usr/share/mesmerize/shell-integration/bash.sh"
+  for rc in res/shell-integration/zsh/.z*; do
+    install -Dm0644 "$rc" "$pkgdir/usr/share/mesmerize/shell-integration/zsh/$(basename "$rc")"
+  done
 }
-
