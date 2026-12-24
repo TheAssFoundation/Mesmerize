@@ -38,9 +38,12 @@ echo true > "$C/com.system76.CosmicComp/v1/autotile"
 # Private everything, set before any bus starts (activated services inherit it).
 # NESTED_HOST=winit: no kwin/Xwayland; the compositor opens as a window in the calling Wayland session
 # (for machines without KWin). The window is the only thing that touches the real session.
+# NESTED_HOST=xwayland: a rootful Xwayland window in the calling session hosts the compositor's X11
+# backend, which draws the pointer into its frame (winit leaves the pointer to the host), so SHOT_CURSOR=1
+# pictures show it.
 NESTED_HOST=${NESTED_HOST:-kwin}; HOSTWL=""
-if [ "$NESTED_HOST" = winit ]; then
-  case ${WAYLAND_DISPLAY:?NESTED_HOST=winit needs a Wayland session} in
+if [ "$NESTED_HOST" = winit ] || [ "$NESTED_HOST" = xwayland ]; then
+  case ${WAYLAND_DISPLAY:?NESTED_HOST=winit and xwayland need a Wayland session} in
     /*) HOSTWL=$WAYLAND_DISPLAY ;; *) HOSTWL=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;; esac
 fi
 export NESTED_HOST HOSTWL
@@ -55,6 +58,10 @@ if [ "$NESTED_HOST" = kwin ]; then
 kwin_wayland --virtual --socket mzk --width "$W" --height "$H" > "$OUT/kwin.log" 2>&1 & k=$!
 for i in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/mzk" ] && break; sleep 0.2; done
 WAYLAND_DISPLAY=mzk Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
+for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
+fi
+if [ "$NESTED_HOST" = xwayland ]; then
+WAYLAND_DISPLAY="$HOSTWL" Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
 for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
 fi
 dbus-run-session -- bash -euo pipefail -c '"'"'
