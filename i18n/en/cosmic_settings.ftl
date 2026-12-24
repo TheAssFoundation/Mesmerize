@@ -671,6 +671,29 @@ hdr = High dynamic range
     .icc-failed = cosmic-hdr could not change the color profile. Run “cosmic-hdr” in a terminal for details.
     .icc-not-found = The cosmic-hdr command was not found, so the color profile cannot be changed.
 
+auto-hdr = Auto HDR
+    .enable = Auto HDR
+    .enable-desc = Gives SDR games and video brighter highlights on an HDR display. Shadows and midtones stay as they are, and HDR content is left alone.
+    .needs-hdr = Switch HDR on for a display to use Auto HDR.
+    .scope = Applies to
+    .scope-media = Games and media
+    .scope-all = All SDR surfaces
+    .intensity = Highlight intensity
+    .reference = SDR reference white
+    .peak = Target peak brightness
+    .automatic-nits = Automatic ({ $value } nits)
+    .wallpaper = Enhance the wallpaper
+    .apps = Applications
+    .apps-desc = Games and media covers fullscreen windows, known games and players, and windows that say they show a game or a video. Choose here for any other application.
+    .apps-none = No application windows are open.
+    .app-automatic = Automatic
+    .app-always = Always
+    .app-never = Never
+    .app-expanded = Enhanced now
+    .app-not-expanded = Not enhanced now
+    .app-closed = Not open
+    .reset = Reset to recommended
+
 scheduling = Scheduling
     .manual = Manual schedule
 

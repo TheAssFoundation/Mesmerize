@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 pub mod arrangement;
+mod auto_hdr;
 mod hdr;
 // pub mod night_light;
 
@@ -120,6 +121,8 @@ pub enum Message {
     Scale(u32),
     /// A choice in the scale dropdown, by position.
     ScaleChoice(usize),
+    /// A change of the Auto HDR settings.
+    AutoHdr(AutoHdrMessage),
     /// Turn HDR on or off for the active display.
     Hdr(bool),
     /// Set the SDR brightness of the active display, in nits.
@@ -220,6 +223,28 @@ pub struct Page {
     /// The last failure to calibrate: the connector, and why. Shown under the
     /// peak brightness row of that display.
     calibrate_error: Option<(String, String)>,
+    /// The Auto HDR settings as stored.
+    auto_hdr: auto_hdr::Settings,
+    /// The applications with windows on screen, as the compositor lists them.
+    auto_hdr_windows: BTreeMap<String, bool>,
+    /// The two entries of the content scope dropdown.
+    auto_hdr_scopes: Vec<String>,
+}
+
+/// A change in the Auto HDR section. Each is saved at once: the compositor follows the store.
+#[derive(Clone, Debug)]
+pub enum AutoHdrMessage {
+    Enable(bool),
+    /// By position: games and media, all SDR surfaces.
+    Scope(usize),
+    Intensity(u32),
+    Reference(u32),
+    ReferenceAutomatic,
+    Peak(u32),
+    PeakAutomatic,
+    Wallpaper(bool),
+    App(String, auto_hdr::Choice),
+    Reset,
 }
 
 /// Where the calibration of a display's peak brightness stands.
@@ -259,6 +284,9 @@ impl Default for Page {
             icc_error: None,
             calibration: None,
             calibrate_error: None,
+            auto_hdr: auto_hdr::Settings::default(),
+            auto_hdr_windows: BTreeMap::new(),
+            auto_hdr_scopes: Vec::new(),
         }
     }
 }
@@ -312,6 +340,8 @@ impl page::Page<crate::pages::Message> for Page {
             sections.insert(display_arrangement()),
             // Display configuration
             sections.insert(display_configuration()),
+            // Mesmerize: Auto HDR
+            sections.insert(auto_hdr_section()),
         ])
     }
 
@@ -336,6 +366,9 @@ impl page::Page<crate::pages::Message> for Page {
         self.reload_hdr();
         self.hdr_state = hdr::load_state();
         self.icc_profiles = hdr::load_icc();
+        self.auto_hdr = auto_hdr::load();
+        self.auto_hdr_windows = auto_hdr::open_windows();
+        self.auto_hdr_scopes = vec![fl!("auto-hdr", "scope-media"), fl!("auto-hdr", "scope-all")];
 
         let mut tasks = Vec::with_capacity(3);
         tasks.push(cosmic::task::future(on_enter()));
@@ -753,8 +786,29 @@ impl Page {
 
             Message::HdrApply => return self.save_hdr(),
 
+            Message::AutoHdr(change) => {
+                let settings = &mut self.auto_hdr;
+                match change {
+                    AutoHdrMessage::Enable(enabled) => settings.enabled = enabled,
+                    AutoHdrMessage::Scope(at) => settings.all = at == 1,
+                    AutoHdrMessage::Intensity(percent) => settings.intensity = percent.min(100),
+                    AutoHdrMessage::Reference(nits) => settings.reference_nits = nits,
+                    AutoHdrMessage::ReferenceAutomatic => settings.reference_nits = 0,
+                    AutoHdrMessage::Peak(nits) => settings.peak_nits = nits,
+                    AutoHdrMessage::PeakAutomatic => settings.peak_nits = 0,
+                    AutoHdrMessage::Wallpaper(wallpaper) => settings.wallpaper = wallpaper,
+                    AutoHdrMessage::App(app_id, choice) => auto_hdr::choose(settings, &app_id, choice),
+                    AutoHdrMessage::Reset => *settings = settings.recommended(),
+                }
+                auto_hdr::save(&self.auto_hdr);
+                // the compositor's list of windows says what is expanded now; it follows within seconds
+                self.auto_hdr_windows = auto_hdr::open_windows();
+                return refresh_hdr_state_later();
+            }
+
             Message::HdrStateRefresh => {
                 self.hdr_state = hdr::load_state();
+                self.auto_hdr_windows = auto_hdr::open_windows();
                 self.reload_hdr();
                 self.icc_profiles = hdr::load_icc();
             }
@@ -919,6 +973,13 @@ impl Page {
                 y: Some(0.5),
             },
         )
+    }
+
+    /// What the Auto HDR controls need to know of the displays.
+    fn auto_hdr_displays(&self) -> auto_hdr::Displays {
+        auto_hdr::displays(self.hdr_state.as_ref(), |connector| {
+            self.displayed_hdr(connector).sdr_brightness_nits
+        })
     }
 
     fn hdr_edit(&mut self) -> Option<&mut hdr::Changes> {
@@ -1951,6 +2012,189 @@ pub fn display_configuration() -> Section<crate::pages::Message> {
 
             content.apply(Element::from).map(pages::Message::Displays)
         })
+}
+
+/// Mesmerize: the Auto HDR section. Shown where a display can do HDR; its controls work while one
+/// is showing HDR, and every change is live.
+pub fn auto_hdr_section() -> Section<crate::pages::Message> {
+    crate::slab!(descriptions {
+        enable = fl!("auto-hdr", "enable");
+        enable_desc = fl!("auto-hdr", "enable-desc");
+        scope = fl!("auto-hdr", "scope");
+        intensity = fl!("auto-hdr", "intensity");
+        reference = fl!("auto-hdr", "reference");
+        peak = fl!("auto-hdr", "peak");
+        wallpaper = fl!("auto-hdr", "wallpaper");
+        apps = fl!("auto-hdr", "apps");
+        reset = fl!("auto-hdr", "reset");
+    });
+
+    Section::default()
+        .title(fl!("auto-hdr"))
+        .descriptions(descriptions)
+        .show_while::<Page>(|page| page.auto_hdr_displays().capable)
+        .view::<Page>(move |_binder, page, section| {
+            let descriptions = &section.descriptions;
+            let displays = page.auto_hdr_displays();
+            let settings = &page.auto_hdr;
+            let spacing = cosmic::theme::spacing();
+            let send = |change| Message::AutoHdr(change);
+
+            let mut items = list_column().add(
+                widget::settings::item::builder(&descriptions[enable])
+                    .description(&descriptions[enable_desc])
+                    .control(
+                        widget::toggler(settings.enabled && displays.active).on_toggle_maybe(
+                            displays.active.then_some(|on| Message::AutoHdr(AutoHdrMessage::Enable(on))),
+                        ),
+                    ),
+            );
+
+            if !displays.active {
+                items = items.add(widget::settings::item_row(vec![
+                    text::caption(fl!("auto-hdr", "needs-hdr")).into(),
+                ]));
+            } else if settings.enabled {
+                items = items.add(widget::settings::item(
+                    &descriptions[scope],
+                    dropdown::popup_dropdown(
+                        &page.auto_hdr_scopes,
+                        Some(usize::from(settings.all)),
+                        |at| Message::AutoHdr(AutoHdrMessage::Scope(at)),
+                        cosmic::iced::window::Id::RESERVED,
+                        Message::Surface,
+                        |a| crate::app::Message::PageMessage(crate::pages::Message::Displays(a)),
+                    ),
+                ));
+
+                items = items.add(widget::settings::item(
+                    &descriptions[intensity],
+                    auto_hdr_slider(
+                        auto_hdr::INTENSITY_RANGE,
+                        settings.intensity,
+                        5,
+                        fl!("hdr", "percent", value = settings.intensity),
+                        |percent| Message::AutoHdr(AutoHdrMessage::Intensity(percent)),
+                    ),
+                ));
+
+                // a value of 0 follows the display; the slider then stands where the display is
+                let nits_row = |stored: u32, follows: u32, min: u32, step: u32, set: fn(u32) -> AutoHdrMessage, automatic: AutoHdrMessage| {
+                    let max = displays.peak_nits.max(min + step);
+                    let shown = if stored == 0 { follows } else { stored };
+                    let label = if stored == 0 {
+                        fl!("auto-hdr", "automatic-nits", value = follows)
+                    } else {
+                        fl!("hdr", "nits", value = stored)
+                    };
+                    let mut control = vec![auto_hdr_slider(min..=max, shown, step, label, move |nits| Message::AutoHdr(set(nits)))];
+                    if stored != 0 {
+                        control.push(
+                            widget::button::text(fl!("hdr", "peak-automatic"))
+                                .on_press(Message::AutoHdr(automatic))
+                                .into(),
+                        );
+                    }
+                    widget::column::with_children(control)
+                };
+                items = items.add(widget::settings::item(
+                    &descriptions[reference],
+                    nits_row(
+                        settings.reference_nits,
+                        displays.sdr_nits,
+                        auto_hdr::REFERENCE_MIN,
+                        10,
+                        AutoHdrMessage::Reference,
+                        AutoHdrMessage::ReferenceAutomatic,
+                    ),
+                ));
+                items = items.add(widget::settings::item(
+                    &descriptions[peak],
+                    nits_row(
+                        settings.peak_nits,
+                        displays.peak_nits,
+                        auto_hdr::PEAK_MIN.min(displays.peak_nits),
+                        50,
+                        AutoHdrMessage::Peak,
+                        AutoHdrMessage::PeakAutomatic,
+                    ),
+                ));
+
+                items = items.add(widget::settings::item(
+                    &descriptions[wallpaper],
+                    widget::toggler(settings.wallpaper)
+                        .on_toggle(|on| Message::AutoHdr(AutoHdrMessage::Wallpaper(on))),
+                ));
+            }
+
+            let mut content = column::with_capacity(4).spacing(spacing.space_xs).push(items);
+
+            if displays.active && settings.enabled {
+                let rows = auto_hdr::app_rows(settings, &page.auto_hdr_windows);
+                let mut apps_list = list_column();
+                if rows.is_empty() {
+                    apps_list = apps_list.add(widget::settings::item_row(vec![
+                        text::caption(fl!("auto-hdr", "apps-none")).into(),
+                    ]));
+                }
+                for row in rows {
+                    let status = match (row.choice, row.open) {
+                        (_, Some(true)) => fl!("auto-hdr", "app-expanded"),
+                        (_, Some(false)) => fl!("auto-hdr", "app-not-expanded"),
+                        (_, None) => fl!("auto-hdr", "app-closed"),
+                    };
+                    let buttons: [Element<'_, Message>; 3] = auto_hdr::Choice::ALL.map(|choice| {
+                        let label = match choice {
+                            auto_hdr::Choice::Automatic => fl!("auto-hdr", "app-automatic"),
+                            auto_hdr::Choice::Always => fl!("auto-hdr", "app-always"),
+                            auto_hdr::Choice::Never => fl!("auto-hdr", "app-never"),
+                        };
+                        let press = send(AutoHdrMessage::App(row.app_id.clone(), choice));
+                        if choice == row.choice {
+                            widget::button::suggested(label).on_press(press).into()
+                        } else {
+                            widget::button::standard(label).on_press(press).into()
+                        }
+                    });
+                    apps_list = apps_list.add(
+                        widget::settings::item::builder(row.app_id.clone())
+                            .description(status)
+                            .control(widget::row::with_children(Vec::from(buttons)).spacing(spacing.space_xxs)),
+                    );
+                }
+                content = content
+                    .push(text::heading(&descriptions[apps]))
+                    .push(text::caption(fl!("auto-hdr", "apps-desc")))
+                    .push(apps_list)
+                    .push(
+                        widget::button::standard(&descriptions[reset])
+                            .on_press_maybe((!settings.is_recommended()).then_some(send(AutoHdrMessage::Reset))),
+                    );
+            }
+
+            content.apply(Element::from).map(pages::Message::Displays)
+        })
+}
+
+/// A slider of the Auto HDR section: saved as it moves, so the picture follows the hand.
+fn auto_hdr_slider<'a>(
+    range: std::ops::RangeInclusive<u32>,
+    value: u32,
+    step: u32,
+    label: String,
+    on_change: impl Fn(u32) -> Message + 'a,
+) -> Element<'a, Message> {
+    let slider = widget::slider(range.clone(), value.clamp(*range.start(), *range.end()), on_change)
+        .step(step)
+        .width(Length::Fill);
+    widget::row::with_children(vec![
+        text::body(label).into(),
+        container(slider).max_width(250).into(),
+    ])
+    .align_y(Alignment::Center)
+    .spacing(8)
+    .width(Length::Fill)
+    .into()
 }
 
 /// A slider for an HDR setting, shown with the text `label` beside it, that saves when released.
