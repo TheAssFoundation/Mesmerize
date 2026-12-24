@@ -4,7 +4,7 @@ use alacritty_terminal::{
     grid::Dimensions,
     index::{Column as TermColumn, Point as TermPoint, Side as TermSide},
     selection::{Selection, SelectionType},
-    term::{TermMode, cell::Flags},
+    term::{PromptMark, TermMode, cell::Flags},
     vte::ansi::{CursorShape, NamedColor},
 };
 use cosmic::{
@@ -14,6 +14,7 @@ use cosmic::{
         Border, Shell,
         border::Radius,
         clipboard::Clipboard,
+        text as core_text,
         input_method::{self, InputMethod},
         keyboard::key::Named,
         layout::{self, Layout},
@@ -26,7 +27,7 @@ use cosmic::{
         },
     },
     iced::{
-        Color, Element, Length, Padding, Point, Rectangle, Size, Vector,
+        Color, Element, Length, Padding, Pixels, Point, Rectangle, Size, Vector, alignment,
         advanced::graphics::text::Raw,
         event::Event,
         keyboard::{Event as KeyEvent, Key, Modifiers},
@@ -109,6 +110,7 @@ pub struct TerminalBox<'a, Message> {
     id: Option<Id>,
     border: Border,
     padding: Padding,
+    line_numbers: bool,
     show_headerbar: bool,
     pane_border_radius: Option<Radius>,
     click_timing: Duration,
@@ -136,6 +138,7 @@ where
             id: None,
             border: Border::default(),
             padding: Padding::new(0.0),
+            line_numbers: false,
             show_headerbar: true,
             pane_border_radius: None,
             click_timing: Duration::from_millis(500),
@@ -162,6 +165,68 @@ where
     pub fn border<B: Into<Border>>(mut self, border: B) -> Self {
         self.border = border.into();
         self
+    }
+
+    /// Shows line numbers, counted from 1, for each command's output in a gutter
+    /// on the left. Output blocks come from shell integration marks (OSC 133).
+    /// The numbers are drawn only: text, selection and copy are unchanged.
+    pub fn line_numbers(mut self, on: bool) -> Self {
+        if on && !self.line_numbers {
+            self.padding.left += LINE_NUMBER_GUTTER;
+        } else if !on && self.line_numbers {
+            self.padding.left -= LINE_NUMBER_GUTTER;
+        }
+        self.line_numbers = on;
+        self
+    }
+
+    /// `terminal` is the guard `draw` already holds; locking the mutex again here would deadlock.
+    fn draw_line_numbers(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        layout: Layout<'_>,
+        terminal: &Terminal,
+    ) {
+        if !self.line_numbers {
+            return;
+        }
+        let term = terminal.term.lock();
+        let blocks = output_blocks(&term.prompt_marks);
+        if blocks.is_empty() {
+            return;
+        }
+        let grid = term.grid();
+        let screen = grid.screen_lines();
+        let history = grid.total_lines().saturating_sub(screen);
+        let first_abs = history.saturating_sub(grid.display_offset());
+        let cell_h = terminal.size().cell_height;
+        let font_size = terminal.with_buffer(|buffer| buffer.metrics().font_size);
+        let base_left = self.padding.left - LINE_NUMBER_GUTTER;
+        // Left-aligned, a few pixels in from the pane edge so two-digit numbers are not clipped.
+        let x = layout.position().x + base_left + 6.0;
+        let top = layout.position().y + self.padding.top;
+        let clip = layout.bounds();
+        let c = theme.cosmic().palette.neutral_6;
+        let color = Color::from_rgba(c.red, c.green, c.blue, 0.8);
+        for row in 0..screen {
+            let abs = first_abs + row;
+            if let Some(&(start, _)) = blocks.iter().find(|(s, e)| abs >= *s && abs < *e) {
+                let text = core_text::Text {
+                    content: (abs - start + 1).to_string(),
+                    bounds: Size::new(LINE_NUMBER_GUTTER - 8.0, cell_h),
+                    size: Pixels(font_size),
+                    line_height: core_text::LineHeight::Absolute(Pixels(cell_h)),
+                    font: cosmic::font::mono(),
+                    align_x: core_text::Alignment::Left,
+                    align_y: alignment::Vertical::Top,
+                    shaping: core_text::Shaping::Basic,
+                    wrapping: core_text::Wrapping::None,
+                    ellipsize: core_text::Ellipsize::None,
+                };
+                renderer.fill_text(text, Point::new(x, top + row as f32 * cell_h), color, clip);
+            }
+        }
     }
 
     pub fn padding<P: Into<Padding>>(mut self, padding: P) -> Self {
@@ -281,6 +346,71 @@ where
             purpose: input_method::Purpose::Normal,
             preedit: state.preedit.as_ref().map(input_method::Preedit::as_ref),
         }
+    }
+}
+
+/// Width in logical pixels of the line-number gutter.
+const LINE_NUMBER_GUTTER: f32 = 48.0;
+
+/// Output blocks from OSC 133 marks as `(start, end)` absolute lines, end exclusive.
+/// A block starts at `C` (output starts) and ends at the next `D` (finished) or
+/// `A` (new prompt); an unfinished block runs to the end of the buffer.
+pub(crate) fn output_blocks(marks: &[PromptMark]) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut open: Option<usize> = None;
+    for mark in marks {
+        match mark.kind {
+            b'C' => {
+                if let Some(start) = open.take() {
+                    blocks.push((start, mark.line));
+                }
+                open = Some(mark.line);
+            }
+            b'D' | b'A' => {
+                if let Some(start) = open.take() {
+                    blocks.push((start, mark.line));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = open {
+        blocks.push((start, usize::MAX));
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod line_number_tests {
+    use super::*;
+    use alacritty_terminal::term::PromptMark;
+
+    fn mark(kind: u8, line: usize) -> PromptMark {
+        PromptMark { kind, line, exit: None }
+    }
+
+    #[test]
+    fn blocks_run_from_output_start_to_finish() {
+        let marks = [mark(b'A', 0), mark(b'B', 0), mark(b'C', 1), mark(b'D', 4), mark(b'A', 4)];
+        assert_eq!(output_blocks(&marks), vec![(1, 4)]);
+    }
+
+    #[test]
+    fn two_commands_give_two_blocks() {
+        let marks = [mark(b'C', 2), mark(b'D', 3), mark(b'A', 3), mark(b'C', 6), mark(b'D', 9)];
+        assert_eq!(output_blocks(&marks), vec![(2, 3), (6, 9)]);
+    }
+
+    #[test]
+    fn unfinished_output_runs_to_end() {
+        let marks = [mark(b'C', 5)];
+        assert_eq!(output_blocks(&marks), vec![(5, usize::MAX)]);
+    }
+
+    #[test]
+    fn prompt_without_output_gives_no_block() {
+        let marks = [mark(b'A', 0), mark(b'B', 0), mark(b'D', 0), mark(b'A', 1)];
+        assert!(output_blocks(&marks).is_empty());
     }
 }
 
@@ -875,6 +1005,8 @@ where
                 }
             }
         }
+
+        self.draw_line_numbers(renderer, theme, layout, &terminal);
 
         let duration = instant.elapsed();
         log::trace!("redraw {}, {}: {:?}", view_w, view_h, duration);

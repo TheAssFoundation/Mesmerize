@@ -59,6 +59,7 @@ mod icon_cache;
 use key_bind::key_binds;
 mod key_bind;
 
+mod shell_integration;
 mod shortcuts;
 
 mod localize;
@@ -3460,6 +3461,7 @@ impl Application for App {
                         self.config.opacity_ratio()
                     })
                     .padding(space_xxs)
+                    .line_numbers(true)
                     .sharp_corners(self.core.window.sharp_corners)
                     .show_headerbar(self.config.show_headerbar)
                     .pane_border_radius(show_pane_borders.then_some(pane_corner_radius))

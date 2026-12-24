@@ -329,6 +329,8 @@ impl Terminal {
         )));
 
         let window_id = 0;
+        let mut options = options;
+        crate::shell_integration::apply(&mut options);
         let pty = tty::new(&options, size.into(), window_id)?;
         #[cfg(not(windows))]
         let shell_pid = Some(pty.child().id());
