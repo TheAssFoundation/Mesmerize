@@ -19,7 +19,7 @@
 # mirror of libdisplay-info.
 
 pkgname=mesmerize-cosmic-hdr
-pkgver=1.12.0+hdr1.mz13
+pkgver=1.12.0+hdr1.mz14
 pkgrel=1
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')
@@ -54,7 +54,7 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
 # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
 # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
 # + Automatic VRR policy f0d8a489a
-_comp=${COSMIC_HDR_COMP:-9b2004802221047c5b763d0bbf0f03e0aca71876}
+_comp=${COSMIC_HDR_COMP:-bef69098e72315955ffc3aec9575fa098d01bf7a}
 # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
 _smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
 # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec

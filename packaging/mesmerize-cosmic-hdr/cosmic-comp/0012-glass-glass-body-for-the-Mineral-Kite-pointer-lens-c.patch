@@ -1,0 +1,492 @@
+From f9f0a6b29409b8fffac837e223672556d01b27ee Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Wed, 23 Dec 2026 23:47:38 -0500
+Subject: [PATCH 12/14] glass: glass body for the Mineral Kite pointer (lens
+ cut to its outline, image body thinned), widgets tinted like COSMIC glass
+ containers (Glass opacity applies)
+
+---
+ src/backend/render/cursor.rs              |  54 ++++++++-
+ src/backend/render/glass.rs               | 128 ++++++++++++++++++++--
+ src/backend/render/mod.rs                 |   5 +
+ src/backend/render/wayland/blur_effect.rs |  56 +++++++++-
+ 4 files changed, 228 insertions(+), 15 deletions(-)
+
+diff --git a/src/backend/render/cursor.rs b/src/backend/render/cursor.rs
+index 617e2a74d..a7a4704eb 100644
+--- a/src/backend/render/cursor.rs
++++ b/src/backend/render/cursor.rs
+@@ -3,7 +3,7 @@
+ use crate::{
+     backend::render::{
+         element::AsGlowRenderer,
+-        wayland::{SurfaceRenderElement, push_render_elements_from_surface_tree},
++        wayland::{SurfaceRenderElement, blur_effect::BlurElement, push_render_elements_from_surface_tree},
+     },
+     shell::focus::target::KeyboardFocusTarget,
+     utils::prelude::*,
+@@ -38,7 +38,8 @@ use smithay::{
+     },
+     render_elements,
+     utils::{
+-        Buffer as BufferCoords, Logical, Monotonic, Physical, Point, Scale, Size, Time, Transform,
++        Buffer as BufferCoords, Logical, Monotonic, Physical, Point, Rectangle, Scale, Size, Time,
++        Transform,
+     },
+     wayland::compositor::{get_role, with_states},
+ };
+@@ -481,7 +482,12 @@ pub struct CursorStateInner {
+     current_cursor: Option<CursorIcon>,
+ 
+     cursor_theme: CursorTheme,
++    /// The theme's name as configured (its folder name).
++    cursor_theme_name: String,
+     cursor_size: u32,
++    /// Mesmerize: the cached images have a glass body (see `glass::kite_image`).
++    glass_images: bool,
++    glass_blur: crate::backend::render::wayland::blur_effect::BlurState,
+ 
+     cursors: HashMap<CursorIcon, Cursor>,
+     current_image: Option<Image>,
+@@ -567,6 +573,7 @@ impl CursorStateInner {
+ 
+     /// Reload theme and size (see [`load_cursor_env`]), dropping every cached image.
+     pub fn reload_theme(&mut self, theme: Option<&str>, size: Option<u32>) {
++        self.cursor_theme_name = load_cursor_env(theme, size).0;
+         let (theme, size) = load_cursor_theme(theme, size);
+         self.cursor_theme = theme;
+         self.cursor_size = size;
+@@ -751,12 +758,16 @@ impl Default for CursorStateInner {
+ impl CursorStateInner {
+     /// A cursor state using the configured `theme` and `size` (see [`load_cursor_env`]).
+     pub fn new(theme: Option<&str>, size: Option<u32>) -> CursorStateInner {
++        let cursor_theme_name = load_cursor_env(theme, size).0;
+         let (theme, size) = load_cursor_theme(theme, size);
+         CursorStateInner {
+             current_cursor: None,
+ 
+             cursor_size: size,
+             cursor_theme: theme,
++            cursor_theme_name,
++            glass_images: false,
++            glass_blur: Default::default(),
+ 
+             cursors: HashMap::new(),
+             current_image: None,
+@@ -829,6 +840,14 @@ pub fn draw_cursor<R>(
+             return;
+         }
+ 
++        // Mesmerize: the kite pointer has a glass body while it is drawn into the frame.
++        let kite = crate::backend::render::glass::current().kite(&state.cursor_theme_name);
++        if kite != state.glass_images {
++            state.glass_images = kite;
++            state.image_cache.clear();
++            state.current_image = None;
++        }
++
+         let output_scale = scale.x.max(scale.y);
+         let integer_scale = (output_scale * buffer_scale).ceil() as u32;
+         let unmagnified_px = state.size() * (output_scale.ceil() as u32);
+@@ -846,10 +865,13 @@ pub fn draw_cursor<R>(
+         let index = match state.image_cache.iter().position(|frame| frame.key == key) {
+             Some(index) => index,
+             None => {
+-                let image = {
++                let mut image = {
+                     let cursor = state.get_named_cursor(current_cursor);
+                     cursor.render_frame(size_px, frame_idx)
+                 };
++                if kite {
++                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba);
++                }
+                 let actual_scale = (image.size / state.size()).max(1);
+                 let buffer = MemoryRenderBuffer::from_slice(
+                     &image.pixels_rgba,
+@@ -882,7 +904,15 @@ pub fn draw_cursor<R>(
+                 Transform::Normal,
+                 &Size::from((frame.width as i32, frame.height as i32)),
+             );
++        let kite_geometry = Rectangle::new(
++            location,
++            Size::<f64, Logical>::from((
++                frame.width as f64 / actual_scale as f64,
++                frame.height as f64 / actual_scale as f64,
++            )),
++        );
+         state.current_image = Some(frame);
++        let hotspot_px: Point<i32, Physical> = hotspot.to_physical_precise_round(scale);
+ 
+         push(
+             CursorRenderElement::Static(
+@@ -897,8 +927,24 @@ pub fn draw_cursor<R>(
+                 )
+                 .expect("Failed to import cursor bitmap"),
+             ),
+-            hotspot.to_physical_precise_round(scale),
++            hotspot_px,
+         );
++
++        // below the image: the backdrop, bent by the lens and cut to the pointer's outline
++        if kite
++            && let Ok(Some(body)) = BlurElement::kite(
++                renderer,
++                &mut state.glass_blur,
++                kite_geometry,
++                output_scale,
++                blur_strength.clamp(1, 2),
++            )
++        {
++            push(
++                CursorRenderElement::Surface(SurfaceRenderElement::from(body)),
++                hotspot_px,
++            );
++        }
+     } else if let CursorImageStatus::Surface(ref wl_surface) = cursor_status {
+         draw_surface_cursor(renderer, wl_surface, location, scale, blur_strength, push);
+     }
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 682b9cb81..0f6c26147 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -39,9 +39,55 @@ pub struct Glass {
+     /// a live switch): it goes on the display's cursor plane, which cut the pointer off at the bottom
+     /// on the reference machine (RX 9070 XT, 4K HDR, 150 %; seen by the owner 2026-12-23).
+     pub cursor_plane: bool,
++    /// Glass body for the Mineral Kite pointer (store key `cursor_glass`, default on). Only that
++    /// theme, and only while the pointer is drawn into the frame.
++    pub cursor_glass: bool,
+     pub widget_radius: u8,
+ }
+ 
++/// The cursor theme whose pointer is glass: the Mesmerize default.
++pub const KITE_THEME: &str = "MineralKiteMesh";
++
++/// What one glass element adds to the shared lens: a tint over the blurred backdrop (premultiplied,
++/// in the frame's encoding) and the outline it is cut to.
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
++pub struct Look {
++    pub tint: [f32; 4],
++    pub kite: bool,
++}
++
++impl Look {
++    /// The tint of a COSMIC glass container: `rgba` not premultiplied, as the theme gives it.
++    pub fn tinted(rgba: [f32; 4]) -> Self {
++        let a = rgba[3].clamp(0.0, 1.0);
++        Look { tint: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a], kite: false }
++    }
++
++    pub const KITE: Look = Look { tint: [0.0; 4], kite: true };
++}
++
++/// How much of the pointer image's body stays when the body is glass.
++const KITE_BODY: f32 = 0.34;
++
++/// Make the body of the kite pointer image see-through and keep its dark outline and its light
++/// facet lines. `bgra`: premultiplied B, G, R, A bytes.
++pub fn kite_image(bgra: &mut [u8]) {
++    let ramp = |lo: f32, hi: f32, x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
++    for pixel in bgra.chunks_exact_mut(4) {
++        let a = f32::from(pixel[3]) / 255.0;
++        if a <= 0.0 {
++            continue;
++        }
++        let (b, g, r) = (f32::from(pixel[0]) / 255.0 / a, f32::from(pixel[1]) / 255.0 / a, f32::from(pixel[2]) / 255.0 / a);
++        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
++        let line = ramp(0.55, 0.72, lum).max(1.0 - ramp(0.05, 0.14, lum));
++        let keep = KITE_BODY + (1.0 - KITE_BODY) * line;
++        for channel in pixel.iter_mut() {
++            *channel = (f32::from(*channel) * keep).round() as u8;
++        }
++    }
++}
++
+ impl Default for Glass {
+     /// The defaults of the applet: LiquidGL.
+     fn default() -> Self {
+@@ -54,6 +100,7 @@ impl Default for Glass {
+             aberration: ABERRATION,
+             reveal: 1.0,
+             cursor_plane: false,
++            cursor_glass: true,
+             widget_radius: WIDGET_RADIUS,
+         }
+     }
+@@ -73,9 +120,14 @@ impl Glass {
+         WIDGETS.contains(&namespace)
+     }
+ 
+-    /// Third uniform: reveal, then three unused.
+-    pub fn uniforms3(&self) -> [f32; 4] {
+-        [self.reveal, 0.0, 0.0, 0.0]
++    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), two unused.
++    pub fn uniforms3(&self, look: Look) -> [f32; 4] {
++        [self.reveal, if look.kite { 1.0 } else { 0.0 }, 0.0, 0.0]
++    }
++
++    /// Whether the pointer of cursor theme `theme` gets a glass body now.
++    pub fn kite(&self, theme: &str) -> bool {
++        self.cursor_glass && !self.cursor_plane && theme == KITE_THEME
+     }
+ 
+     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
+@@ -108,6 +160,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         aberration: number("aberration", 0.0, 1.0, d.aberration),
+         reveal: number("reveal", 0.0, 1.0, d.reveal),
+         cursor_plane: read("cursor_plane").is_some_and(|text| text.trim() == "true"),
++        cursor_glass: read("cursor_glass").is_none_or(|text| text.trim() != "false"),
+         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
+     }
+ }
+@@ -155,8 +208,21 @@ const LENS_FUNCTIONS: &str = r"
+ // aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
+ uniform vec4 lens;
+ uniform vec4 lens2;
+-// lens3: reveal (opacity of the glass layer), three unused.
++// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), two unused.
+ uniform vec4 lens3;
++// lens4: tint over the blurred backdrop, premultiplied.
++uniform vec4 lens4;
++
++// One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
++void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
++    vec2 e = normalize(b - a);
++    vec2 inward = vec2(-e.y, e.x);
++    float dist = dot(p - a, inward);
++    if (dist < d) {
++        d = dist;
++        n = -inward;
++    }
++}
+ 
+ float lens_box(vec2 p, vec2 b, float r) {
+     return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
+@@ -189,6 +255,19 @@ vec2 lens_limit(vec2 px) {
+ ";
+ 
+ const LENS_SAMPLE: &str = r"    vec4 color;
++    float lens_clip = 1.0;
++    float kite_d = 1.0e6;
++    vec2 kite_n = vec2(0.0, 1.0);
++    if (lens3.y > 0.5) {
++        vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
++        kite_edge(q, vec2(0.02, 0.03) * geo_size, vec2(0.76, 0.37) * geo_size, kite_d, kite_n);
++        kite_edge(q, vec2(0.76, 0.37) * geo_size, vec2(0.81, 0.60) * geo_size, kite_d, kite_n);
++        kite_edge(q, vec2(0.81, 0.60) * geo_size, vec2(0.66, 0.96) * geo_size, kite_d, kite_n);
++        kite_edge(q, vec2(0.66, 0.96) * geo_size, vec2(0.30, 0.97) * geo_size, kite_d, kite_n);
++        kite_edge(q, vec2(0.30, 0.97) * geo_size, vec2(0.09, 0.84) * geo_size, kite_d, kite_n);
++        kite_edge(q, vec2(0.09, 0.84) * geo_size, vec2(0.02, 0.03) * geo_size, kite_d, kite_n);
++        lens_clip = smoothstep(-0.5, 0.5, kite_d);
++    }
+     if (lens2.w > 0.0) {
+         vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
+         vec2 g1 = (input_to_geo * vec3(1.0, 1.0, 1.0)).xy;
+@@ -204,6 +283,13 @@ const LENS_SAMPLE: &str = r"    vec4 color;
+         float amount = edge * lens.x + pow(edge, 10.0) * lens.y;
+         vec2 dir = lens_normal(p_px, b_px, r, normalize(p_px + vec2(0.000001)));
+         float centre = smoothstep(0.15, 0.45, length(p_px / short_side));
++        if (lens3.y > 0.5) {
++            // the pointer is small: the whole body bends, strongest at the rim
++            edge = 1.0 - smoothstep(0.0, 0.42 * short_side, kite_d);
++            amount = edge * max(lens.x, 0.12) * 2.2;
++            dir = kite_n;
++            centre = 1.0;
++        }
+         vec2 bend = dir * amount * centre * short_side;
+         vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
+         vec2 base = p_px / lens2.x - p_px - tilt;
+@@ -216,7 +302,8 @@ const LENS_SAMPLE: &str = r"    vec4 color;
+     } else {
+         color = texture2D(tex, v_coords);
+     }
+-    color *= lens3.x;
++    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
++    color *= lens3.x * lens_clip;
+ ";
+ 
+ #[cfg(test)]
+@@ -277,8 +364,35 @@ mod tests {
+     fn fringe_and_reveal_are_read() {
+         let glass = from(&[("aberration", "0.05"), ("reveal", "0.5")]);
+         assert_eq!(glass.uniforms(10.0).0[3], 0.05);
+-        assert_eq!(glass.uniforms3()[0], 0.5);
+-        assert_eq!(from(&[]).uniforms3()[0], 1.0);
++        assert_eq!(glass.uniforms3(Look::default())[0], 0.5);
++        assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 0.0]);
++        assert_eq!(from(&[]).uniforms3(Look::KITE)[1], 1.0);
++    }
++
++    #[test]
++    fn only_the_kite_pointer_in_the_frame_is_glass() {
++        assert!(from(&[]).kite("MineralKiteMesh"));
++        assert!(!from(&[]).kite("Adwaita"));
++        assert!(!from(&[("cursor_glass", "false")]).kite("MineralKiteMesh"));
++        assert!(!from(&[("cursor_plane", "true")]).kite("MineralKiteMesh"));
++    }
++
++    #[test]
++    fn the_kite_image_keeps_outline_and_lines_and_thins_the_body() {
++        // B, G, R, A premultiplied: outline (black), facet line (near white), body (mid brown), half-covered body, empty
++        let mut px = [0, 0, 0, 255, 240, 240, 230, 255, 70, 80, 120, 255, 35, 40, 60, 128, 0, 0, 0, 0];
++        kite_image(&mut px);
++        assert_eq!(&px[0..4], &[0, 0, 0, 255]);
++        assert_eq!(&px[4..8], &[240, 240, 230, 255]);
++        assert_eq!(px[11], (255.0 * KITE_BODY).round() as u8);
++        assert_eq!(px[15], (128.0 * KITE_BODY).round() as u8);
++        assert_eq!(&px[16..20], &[0, 0, 0, 0]);
++    }
++
++    #[test]
++    fn a_tint_is_premultiplied() {
++        assert_eq!(Look::tinted([0.2, 0.4, 0.6, 0.5]).tint, [0.1, 0.2, 0.3, 0.5]);
++        assert_eq!(Look::default().tint, [0.0; 4]);
+     }
+ 
+     #[test]
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 72b5364b2..9098f4381 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -1016,6 +1016,10 @@ where
+                     } else {
+                         radii
+                     };
++                    // the same tint as COSMIC's own glass containers, so Glass opacity applies to widgets too
++                    let tint = theme.cosmic().background(true).base;
++                    let widget_look =
++                        glass::Look::tinted([tint.red, tint.green, tint.blue, tint.alpha]);
+                     let forced = with_states(layer.wl_surface(), |states| {
+                         BlurElement::forced(
+                             renderer,
+@@ -1024,6 +1028,7 @@ where
+                             scale,
+                             widget_radii,
+                             blur_strength,
++                            widget_look,
+                         )
+                     });
+                     if let Ok(Some(blur)) = forced {
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index eebd11979..0b63be975 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -117,6 +117,7 @@ impl BlurShaders {
+                 UniformName::new("lens", UniformType::_4f),
+                 UniformName::new("lens2", UniformType::_4f),
+                 UniformName::new("lens3", UniformType::_4f),
++                UniformName::new("lens4", UniformType::_4f),
+             ]
+             .into_iter()
+             .chain(color::uniform_names())
+@@ -147,7 +148,7 @@ pub struct BlurState {
+     pub passes: usize,
+     pub region: Vec<Rectangle<i32, Logical>>,
+     /// The lens uniforms last drawn with: a change is damage.
+-    pub lens: ([f32; 4], [f32; 4], [f32; 4]),
++    pub lens: ([f32; 4], [f32; 4], [f32; 4], [f32; 4]),
+     pub commit: CommitCounter,
+ }
+ 
+@@ -163,7 +164,7 @@ impl Default for BlurState {
+             offset: 0.,
+             passes: 0,
+             region: Vec::new(),
+-            lens: ([0.; 4], [0.; 4], [0.; 4]),
++            lens: ([0.; 4], [0.; 4], [0.; 4], [0.; 4]),
+             commit: CommitCounter::default(),
+         }
+     }
+@@ -242,6 +243,7 @@ impl BlurElement {
+         output_scale: f64,
+         radii: [u8; 4],
+         strength: usize,
++        look: glass::Look,
+     ) -> Result<Option<Self>, R::Error> {
+         if states
+             .cached_state
+@@ -256,7 +258,7 @@ impl BlurElement {
+             .data_map
+             .get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
+         let region = vec![Rectangle::from_size(geometry.size.to_i32_round())];
+-        Self::internal(
++        Self::internal_look(
+             renderer,
+             &mut state.lock().unwrap(),
+             geometry,
+@@ -264,6 +266,28 @@ impl BlurElement {
+             output_scale,
+             radii,
+             strength,
++            look,
++        )
++    }
++
++    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle.
++    pub fn kite<R: ImportAll + AsGlowRenderer>(
++        renderer: &mut R,
++        state: &mut BlurState,
++        geometry: Rectangle<f64, Logical>,
++        output_scale: f64,
++        strength: usize,
++    ) -> Result<Option<Self>, R::Error> {
++        let region = vec![Rectangle::from_size(geometry.size.to_i32_round())];
++        Self::internal_look(
++            renderer,
++            state,
++            geometry,
++            &region,
++            output_scale,
++            [0; 4],
++            strength,
++            glass::Look::KITE,
+         )
+     }
+ 
+@@ -275,6 +299,29 @@ impl BlurElement {
+         output_scale: f64,
+         radii: [u8; 4],
+         strength: usize,
++    ) -> Result<Option<Self>, R::Error> {
++        Self::internal_look(
++            renderer,
++            state,
++            geometry,
++            region,
++            output_scale,
++            radii,
++            strength,
++            glass::Look::default(),
++        )
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn internal_look<R: ImportAll + AsGlowRenderer>(
++        renderer: &mut R,
++        state: &mut BlurState,
++        geometry: Rectangle<f64, Logical>,
++        region: &Vec<Rectangle<i32, Logical>>,
++        output_scale: f64,
++        radii: [u8; 4],
++        strength: usize,
++        look: glass::Look,
+     ) -> Result<Option<Self>, R::Error> {
+         if strength == 0 || geometry.size.w == 0. || geometry.size.h == 0. {
+             return Ok(None);
+@@ -302,11 +349,12 @@ impl BlurElement {
+ 
+         let glass = glass::current();
+         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
+-        let lens = (lens1, lens2, glass.uniforms3());
++        let lens = (lens1, lens2, glass.uniforms3(look), look.tint);
+         let uniforms = vec![
+             Uniform::new("lens", lens.0),
+             Uniform::new("lens2", lens.1),
+             Uniform::new("lens3", lens.2),
++            Uniform::new("lens4", lens.3),
+             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
+             Uniform::new(
+                 "corner_radius",
+-- 
+2.98.0
+

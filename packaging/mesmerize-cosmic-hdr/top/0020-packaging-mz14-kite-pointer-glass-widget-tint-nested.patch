@@ -1,0 +1,67 @@
+From 5072b81756f3853097d9dae1d637789d2b1765ef Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Thu, 24 Dec 2026 00:05:08 -0500
+Subject: [PATCH] packaging: mz14 (kite pointer glass, widget tint); nested
+ harness: NESTED_HOST=xwayland
+
+AI-assisted (Claude).
+---
+ packaging/arch-mesmerize/PKGBUILD                |  4 ++--
+ packaging/arch-mesmerize/nested-settings-test.sh | 11 +++++++++--
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 387907dc9..139ce3a1a 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz13
++pkgver=1.12.0+hdr1.mz14
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -54,7 +54,7 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-9b2004802221047c5b763d0bbf0f03e0aca71876}
++_comp=${COSMIC_HDR_COMP:-bef69098e72315955ffc3aec9575fa098d01bf7a}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ _smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+diff --git a/packaging/arch-mesmerize/nested-settings-test.sh b/packaging/arch-mesmerize/nested-settings-test.sh
+index c25e9647d..0985cd3aa 100644
+--- a/packaging/arch-mesmerize/nested-settings-test.sh
++++ b/packaging/arch-mesmerize/nested-settings-test.sh
+@@ -38,9 +38,12 @@ echo true > "$C/com.system76.CosmicComp/v1/autotile"
+ # Private everything, set before any bus starts (activated services inherit it).
+ # NESTED_HOST=winit: no kwin/Xwayland; the compositor opens as a window in the calling Wayland session
+ # (for machines without KWin). The window is the only thing that touches the real session.
++# NESTED_HOST=xwayland: a rootful Xwayland window in the calling session hosts the compositor's X11
++# backend, which draws the pointer into its frame (winit leaves the pointer to the host), so SHOT_CURSOR=1
++# pictures show it.
+ NESTED_HOST=${NESTED_HOST:-kwin}; HOSTWL=""
+-if [ "$NESTED_HOST" = winit ]; then
+-  case ${WAYLAND_DISPLAY:?NESTED_HOST=winit needs a Wayland session} in
++if [ "$NESTED_HOST" = winit ] || [ "$NESTED_HOST" = xwayland ]; then
++  case ${WAYLAND_DISPLAY:?NESTED_HOST=winit and xwayland need a Wayland session} in
+     /*) HOSTWL=$WAYLAND_DISPLAY ;; *) HOSTWL=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;; esac
+ fi
+ export NESTED_HOST HOSTWL
+@@ -57,6 +60,10 @@ for i in $(seq 75); do [ -S "$XDG_RUNTIME_DIR/mzk" ] && break; sleep 0.2; done
+ WAYLAND_DISPLAY=mzk Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
+ for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
+ fi
++if [ "$NESTED_HOST" = xwayland ]; then
++WAYLAND_DISPLAY="$HOSTWL" Xwayland ":$XN" -geometry "${W}x${H}" -noreset > "$OUT/xwayland.log" 2>&1 & x=$!
++for i in $(seq 75); do [ -S "/tmp/.X11-unix/X$XN" ] && break; sleep 0.2; done
++fi
+ dbus-run-session -- bash -euo pipefail -c '"'"'
+ [ -n "$SEED" ] && bash -euo pipefail -c "$SEED" >> "$OUT/seed.log" 2>&1
+ if [ "$NESTED_HOST" = winit ]; then
+-- 
+2.98.0
+

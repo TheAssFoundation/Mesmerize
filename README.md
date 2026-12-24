@@ -127,15 +127,16 @@ Some components, patches, integration work and experimental features remain unpu
 
 This is not yet a production-ready general-purpose release.
 
-### Milestone: 23 December 2026
+### Milestone: 24 December 2026
 
 Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the packages under [`packaging/`](packaging):
 
 | Package | Version | What it adds |
 |---|---|---|
 | `mesmerize-cosmic-session` | 1:1.12.0.mz6 | One login entry, "Mesmerize", which uses the HDR-capable compositor when it is installed. Process recovery: the session supervises its components by policy (restart budgets, quarantine, health, a recovery ledger, a switch in Settings). [Policy](docs/architecture/process-recovery.md), [audit and test status](docs/architecture/process-ownership.md) |
-| `mesmerize-cosmic-hdr` | 1.12.0+hdr1.mz13 | HDR compositor (cosmic-hdr) with VRR pacing, Automatic VRR, a compositor crash fix, the Mineral Glass lens on blurred surfaces and behind desktop widgets, the Appearance settings, the Process protection page and a display scale dropdown. [Patches](packaging/mesmerize-cosmic-hdr) |
+| `mesmerize-cosmic-hdr` | 1.12.0+hdr1.mz14 | HDR compositor (cosmic-hdr) with VRR pacing, Automatic VRR, a compositor crash fix, the Mineral Glass lens on blurred surfaces and behind desktop widgets (tinted and shadowed like other glass), a glass Mineral Kite pointer, the Appearance settings, the Process protection page and a display scale dropdown. [Patches](packaging/mesmerize-cosmic-hdr) |
 | `mesmerize-cosmic-settings-daemon` | 1:1.12.0.mz4 | GTK, KDE and Qt apps follow the COSMIC theme (mz4 sources: [not yet reproducible from this repository](packaging/mesmerize-cosmic-settings-daemon/mz4-local)) |
+| `mesmerize-cosmic-applets` | 1:1.12.0.mz1 | Taskbar (app list): window previews open when the pointer rests on an icon, as in KDE. [Patch](packaging/mesmerize-cosmic-applets) |
 | `mesmerize-cosmic-files` | 1:1.12.0.mz2 | Live wallpaper menu on the desktop; desktop icons no longer crash when the display scale changes |
 | `cosmic-ext-flux-git` ([recipe](packaging/mesmerize-cosmic-ext-flux)) | 3.1.1.r34.cc9897d-5 | Flux video wallpaper: no crash on a display scale change, cross-fade (0.5 s) from the first frame of the new video, drawn per video frame instead of per display refresh |
 | `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz2, 8.3.6.mz1 | Desktop clipboard keys in the terminal |

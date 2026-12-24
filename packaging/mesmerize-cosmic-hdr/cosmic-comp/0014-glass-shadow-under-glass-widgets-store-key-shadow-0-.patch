@@ -1,0 +1,356 @@
+From bef69098e72315955ffc3aec9575fa098d01bf7a Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Thu, 24 Dec 2026 00:10:37 -0500
+Subject: [PATCH 14/14] glass: shadow under glass widgets (store key shadow, 0
+ to 1)
+
+AI-assisted (Claude).
+---
+ src/backend/render/glass.rs  |   4 +
+ src/backend/render/mod.rs    |  17 +++
+ src/backend/render/shadow.rs | 255 ++++++++++++++++++++---------------
+ 3 files changed, 168 insertions(+), 108 deletions(-)
+
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 0f6c26147..24ee5dae4 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -42,6 +42,8 @@ pub struct Glass {
+     /// Glass body for the Mineral Kite pointer (store key `cursor_glass`, default on). Only that
+     /// theme, and only while the pointer is drawn into the frame.
+     pub cursor_glass: bool,
++    /// Shadow under glass widgets, 0 (none) to 1 (store key `shadow`).
++    pub shadow: f32,
+     pub widget_radius: u8,
+ }
+ 
+@@ -101,6 +103,7 @@ impl Default for Glass {
+             reveal: 1.0,
+             cursor_plane: false,
+             cursor_glass: true,
++            shadow: 0.0,
+             widget_radius: WIDGET_RADIUS,
+         }
+     }
+@@ -161,6 +164,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         reveal: number("reveal", 0.0, 1.0, d.reveal),
+         cursor_plane: read("cursor_plane").is_some_and(|text| text.trim() == "true"),
+         cursor_glass: read("cursor_glass").is_none_or(|text| text.trim() != "false"),
++        shadow: number("shadow", 0.0, 1.0, d.shadow),
+         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
+     }
+ }
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 9098f4381..53719cdbe 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -1038,6 +1038,23 @@ where
+                                 .map(Into::into),
+                         );
+                     }
++                    if glass.shadow > 0.0 {
++                        let shadow = with_states(layer.wl_surface(), |states| {
++                            ShadowShader::widget_element(
++                                renderer,
++                                states,
++                                padded.as_local(),
++                                widget_radii,
++                                glass.shadow,
++                                scale,
++                                theme.cosmic().is_dark,
++                            )
++                        });
++                        elements.extend(
++                            crop_to_output(WorkspaceRenderElement::Window(shadow.into()))
++                                .map(Into::into),
++                        );
++                    }
+                 }
+             }
+             Stage::OverrideRedirect { surface, location } => {
+diff --git a/src/backend/render/shadow.rs b/src/backend/render/shadow.rs
+index 87fdd2e32..e7b6ea3af 100644
+--- a/src/backend/render/shadow.rs
++++ b/src/backend/render/shadow.rs
+@@ -20,7 +20,7 @@ use crate::{
+ pub static SHADOW_SHADER: &str = include_str!("./shaders/shadow.frag");
+ pub struct ShadowShader(pub GlesPixelProgram);
+ 
+-#[derive(Debug, PartialEq)]
++#[derive(Debug, PartialEq, Clone, Copy)]
+ pub struct ShadowParameters {
+     geo: Rectangle<i32, Local>,
+     scale: f64,
+@@ -57,15 +57,6 @@ impl ShadowShader {
+             radius,
+             dark_mode,
+         };
+-        let ceil = |logical: f64| (logical * scale).ceil() / scale;
+-
+-        let mut geo = geo.to_f64();
+-        let fractional_pixel = scale.ceil() / scale;
+-        geo.loc.x += fractional_pixel;
+-        geo.loc.y += fractional_pixel;
+-        geo.size.w -= fractional_pixel * 2.;
+-        geo.size.h -= fractional_pixel * 2.;
+-
+         let user_data = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer())
+             .egl_context()
+             .user_data();
+@@ -79,107 +70,155 @@ impl ShadowShader {
+             .filter(|(old_params, _)| &params == old_params)
+             .is_none()
+         {
+-            let shader = Self::get(renderer);
+-
+-            let softness = 25.;
+-            let spread = 5.;
+-            let offset = [0., 5.];
+-            let color = [0., 0., 0., if dark_mode { 0.45 } else { 0.35 }];
+-            let radius = radius.map(|r| ceil(r as f64));
+-
+-            let width = softness;
+-            let sigma = width / 2.;
+-            let width = ceil(sigma * 3.);
+-
+-            let offset = Point::new(ceil(offset[0]), ceil(offset[1]));
+-            let spread = ceil(spread.abs()).copysign(spread);
+-            let offset = offset - Point::new(spread, spread);
+-
+-            let box_size = if spread >= 0. {
+-                geo.size + Size::new(spread, spread).upscale(2.)
+-            } else {
+-                geo.size - Size::new(-spread, -spread).upscale(2.)
+-            };
+-
+-            let win_radius = radius;
+-            let radius = radius.map(|r| if r > 0. { r.saturating_add(spread) } else { 0. });
+-            let shader_size = box_size + Size::from((width, width)).upscale(2.);
+-            let mut shader_geo = Rectangle::new(Point::from((-width, -width)), shader_size);
+-
+-            let window_geo = Rectangle::new(Point::new(0., 0.) - offset - shader_geo.loc, geo.size);
+-            let area_size = Vec2::new(shader_geo.size.w as f32, shader_geo.size.h as f32);
+-            let geo_loc = Vec2::new(-shader_geo.loc.x as f32, -shader_geo.loc.y as f32);
+-            shader_geo.loc += offset + geo.loc;
+-
+-            let input_to_geo = Mat3::from(
+-                Affine2::from_scale(area_size)
+-                    * Affine2::from_translation(Vec2::new(
+-                        -geo_loc.x / area_size.x,
+-                        -geo_loc.y / area_size.y,
+-                    )),
+-            );
+-
+-            let window_geo_loc = Vec2::new(window_geo.loc.x as f32, window_geo.loc.y as f32);
+-            let window_input_to_geo = Mat3::from(
+-                Affine2::from_scale(area_size)
+-                    * Affine2::from_translation(Vec2::new(
+-                        -window_geo_loc.x / area_size.x,
+-                        -window_geo_loc.y / area_size.y,
+-                    )),
+-            );
+-
+-            let element = PixelShaderElement::new(
+-                shader,
+-                shader_geo.to_i32_up().as_logical(),
+-                None,
+-                alpha,
+-                vec![
+-                    Uniform::new("shadow_color", color),
+-                    Uniform::new("sigma", sigma as f32),
+-                    Uniform::new(
+-                        "input_to_geo",
+-                        UniformValue::Matrix3x3 {
+-                            matrices: vec![*AsRef::<[f32; 9]>::as_ref(&input_to_geo)],
+-                            transpose: false,
+-                        },
+-                    ),
+-                    Uniform::new("geo_size", [box_size.w as f32, box_size.h as f32]),
+-                    Uniform::new(
+-                        "corner_radius",
+-                        [
+-                            radius[0] as f32,
+-                            radius[1] as f32,
+-                            radius[2] as f32,
+-                            radius[3] as f32,
+-                        ],
+-                    ),
+-                    Uniform::new(
+-                        "window_input_to_geo",
+-                        UniformValue::Matrix3x3 {
+-                            matrices: vec![*AsRef::<[f32; 9]>::as_ref(&window_input_to_geo)],
+-                            transpose: false,
+-                        },
+-                    ),
+-                    Uniform::new(
+-                        "window_geo_size",
+-                        [window_geo.size.w as f32, window_geo.size.h as f32],
+-                    ),
+-                    Uniform::new(
+-                        "window_corner_radius",
+-                        [
+-                            win_radius[0] as f32,
+-                            win_radius[1] as f32,
+-                            win_radius[2] as f32,
+-                            win_radius[3] as f32,
+-                        ],
+-                    ),
+-                ],
+-                Kind::Unspecified,
+-            );
+-
++            let element = Self::build(renderer, &params);
+             cache.insert(key.clone(), (params, element));
+         }
+ 
+         cache.get(&key).unwrap().1.clone()
+     }
++
++    /// Mesmerize: the shadow under a glass widget (a layer surface), kept with the surface.
++    pub fn widget_element<R: AsGlowRenderer>(
++        renderer: &R,
++        states: &smithay::wayland::compositor::SurfaceData,
++        geo: Rectangle<i32, Local>,
++        radius: [u8; 4],
++        alpha: f32,
++        scale: f64,
++        dark_mode: bool,
++    ) -> PixelShaderElement {
++        type Kept = RefCell<Option<(ShadowParameters, PixelShaderElement)>>;
++        let params = ShadowParameters {
++            geo,
++            scale,
++            alpha,
++            radius,
++            dark_mode,
++        };
++        let kept = states.data_map.get_or_insert::<Kept, _>(|| RefCell::new(None));
++        let mut kept = kept.borrow_mut();
++        if kept.as_ref().is_none_or(|(old, _)| old != &params) {
++            let element = Self::build(renderer, &params);
++            *kept = Some((params, element));
++        }
++        kept.as_ref().unwrap().1.clone()
++    }
++
++    fn build<R: AsGlowRenderer>(renderer: &R, params: &ShadowParameters) -> PixelShaderElement {
++        let ShadowParameters {
++            geo,
++            scale,
++            alpha,
++            radius,
++            dark_mode,
++        } = *params;
++        let ceil = |logical: f64| (logical * scale).ceil() / scale;
++
++        let mut geo = geo.to_f64();
++        let fractional_pixel = scale.ceil() / scale;
++        geo.loc.x += fractional_pixel;
++        geo.loc.y += fractional_pixel;
++        geo.size.w -= fractional_pixel * 2.;
++        geo.size.h -= fractional_pixel * 2.;
++
++        let shader = Self::get(renderer);
++
++        let softness = 25.;
++        let spread = 5.;
++        let offset = [0., 5.];
++        let color = [0., 0., 0., if dark_mode { 0.45 } else { 0.35 }];
++        let radius = radius.map(|r| ceil(r as f64));
++
++        let width = softness;
++        let sigma = width / 2.;
++        let width = ceil(sigma * 3.);
++
++        let offset = Point::new(ceil(offset[0]), ceil(offset[1]));
++        let spread = ceil(spread.abs()).copysign(spread);
++        let offset = offset - Point::new(spread, spread);
++
++        let box_size = if spread >= 0. {
++            geo.size + Size::new(spread, spread).upscale(2.)
++        } else {
++            geo.size - Size::new(-spread, -spread).upscale(2.)
++        };
++
++        let win_radius = radius;
++        let radius = radius.map(|r| if r > 0. { r.saturating_add(spread) } else { 0. });
++        let shader_size = box_size + Size::from((width, width)).upscale(2.);
++        let mut shader_geo = Rectangle::new(Point::from((-width, -width)), shader_size);
++
++        let window_geo = Rectangle::new(Point::new(0., 0.) - offset - shader_geo.loc, geo.size);
++        let area_size = Vec2::new(shader_geo.size.w as f32, shader_geo.size.h as f32);
++        let geo_loc = Vec2::new(-shader_geo.loc.x as f32, -shader_geo.loc.y as f32);
++        shader_geo.loc += offset + geo.loc;
++
++        let input_to_geo = Mat3::from(
++            Affine2::from_scale(area_size)
++                * Affine2::from_translation(Vec2::new(
++                    -geo_loc.x / area_size.x,
++                    -geo_loc.y / area_size.y,
++                )),
++        );
++
++        let window_geo_loc = Vec2::new(window_geo.loc.x as f32, window_geo.loc.y as f32);
++        let window_input_to_geo = Mat3::from(
++            Affine2::from_scale(area_size)
++                * Affine2::from_translation(Vec2::new(
++                    -window_geo_loc.x / area_size.x,
++                    -window_geo_loc.y / area_size.y,
++                )),
++        );
++
++        let element = PixelShaderElement::new(
++            shader,
++            shader_geo.to_i32_up().as_logical(),
++            None,
++            alpha,
++            vec![
++                Uniform::new("shadow_color", color),
++                Uniform::new("sigma", sigma as f32),
++                Uniform::new(
++                    "input_to_geo",
++                    UniformValue::Matrix3x3 {
++                        matrices: vec![*AsRef::<[f32; 9]>::as_ref(&input_to_geo)],
++                        transpose: false,
++                    },
++                ),
++                Uniform::new("geo_size", [box_size.w as f32, box_size.h as f32]),
++                Uniform::new(
++                    "corner_radius",
++                    [
++                        radius[0] as f32,
++                        radius[1] as f32,
++                        radius[2] as f32,
++                        radius[3] as f32,
++                    ],
++                ),
++                Uniform::new(
++                    "window_input_to_geo",
++                    UniformValue::Matrix3x3 {
++                        matrices: vec![*AsRef::<[f32; 9]>::as_ref(&window_input_to_geo)],
++                        transpose: false,
++                    },
++                ),
++                Uniform::new(
++                    "window_geo_size",
++                    [window_geo.size.w as f32, window_geo.size.h as f32],
++                ),
++                Uniform::new(
++                    "window_corner_radius",
++                    [
++                        win_radius[0] as f32,
++                        win_radius[1] as f32,
++                        win_radius[2] as f32,
++                        win_radius[3] as f32,
++                    ],
++                ),
++            ],
++            Kind::Unspecified,
++        );
++
++        element
++    }
+ }
+-- 
+2.98.0
+
