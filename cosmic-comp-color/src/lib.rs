@@ -7,6 +7,7 @@
 
 pub mod description;
 pub mod edid;
+pub mod expand;
 pub mod icc;
 pub mod matrix;
 pub mod pipeline;

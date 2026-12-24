@@ -89,6 +89,7 @@ use smithay::{
 use smithay_egui::EguiState;
 
 pub mod animations;
+pub mod auto_hdr;
 pub mod color;
 pub mod cursor;
 pub mod element;
@@ -929,6 +930,9 @@ where
                 ..
             } => {
                 let _panel = glass::PanelGuard::set(layer.namespace());
+                let _auto_hdr = auto_hdr::OwnerGuard::layer(
+                    layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
+                );
                 let mut geometry = popup.geometry().as_global();
                 geometry.loc += location;
 
@@ -973,6 +977,9 @@ where
                 workspace_idx,
             } => {
                 let _panel = glass::PanelGuard::set(layer.namespace());
+                let _auto_hdr = auto_hdr::OwnerGuard::layer(
+                    layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
+                );
                 let mut geometry = layer.geometry().as_global();
                 geometry.loc += location;
                 let geometry = geometry.to_local(output).as_logical();
@@ -1090,6 +1097,7 @@ where
             }
             Stage::OverrideRedirect { surface, location } => {
                 if let Some(wl_surface) = surface.wl_surface() {
+                    let _auto_hdr = auto_hdr::OwnerGuard::window(&surface.class(), false);
                     let mut geometry = surface.geometry().as_global();
                     geometry.loc += location;
 

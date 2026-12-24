@@ -764,6 +764,8 @@ impl State {
         let color_management_state = ColorManagementState::new::<Self>(dh);
         let color_representation_state = ColorRepresentationState::new::<Self>(dh);
         let corner_radius_state = CornerRadiusState::new::<Self>(dh);
+        // Mesmerize Auto HDR goes by what a surface says it shows (game, video)
+        smithay::wayland::content_type::ContentTypeState::new::<Self>(dh);
         let data_device_state = DataDeviceState::new::<Self>(dh);
         let dmabuf_state = DmabufState::new();
         let fractional_scale_state = FractionalScaleManagerState::new::<State>(dh);
