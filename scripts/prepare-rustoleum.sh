@@ -31,7 +31,11 @@ if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
     git fsck --full
 fi
 [[ "${1:-}" != --history-only ]] || exit 0
-git diff --quiet "$base" -- .gitmodules || die 'Review the changed submodule sources before setup.'
+# Component sources must be the ones Epoch names. The only accepted difference: the entry for simple-wrapper is gone
+# (Epoch lists it in .gitmodules but pins no component for it).
+want="$(git config --blob "$base:.gitmodules" --get-regexp '^submodule\..*\.(path|url)$' | grep -v '^submodule\.simple-wrapper\.')"
+have="$(git config -f .gitmodules --get-regexp '^submodule\..*\.(path|url)$')"
+[[ "$want" == "$have" ]] || die 'Review the changed submodule sources before setup.'
 git ls-tree HEAD | awk '$1=="160000" {print $3"  "$4}' | diff -u docs/epoch-1.12.0-pins.txt -
 git diff --quiet --cached --ignore-submodules=none -- .gitmodules || die 'Review staged submodule metadata first.'
 while read -r object component; do
