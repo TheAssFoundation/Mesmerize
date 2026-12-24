@@ -1,8 +1,10 @@
 # Mesmerize
 
-**Version:** development snapshot of 23 December 2026 ([milestone](#milestone-23-december-2026)), based on [COSMIC Epoch 1.12.0](https://github.com/pop-os/cosmic-epoch/tree/8653f82a0094894ef69c685923e5f78371b70f8c)
+**Version:** development snapshot of 24 December 2026 ([milestone](#milestone-24-december-2026)), based on [COSMIC Epoch 1.12.0](https://github.com/pop-os/cosmic-epoch/tree/8653f82a0094894ef69c685923e5f78371b70f8c)
 
 ### Smooth. Pure. Assle.
+
+*Looks expensive. Costs nothing. Runs like Ass.*
 
 **An independent, Rust-first Linux desktop project by The Ass Foundation.**
 
@@ -167,7 +169,13 @@ Do not replace a working desktop session or display manager without preserving a
 
 Complete installation documentation will accompany qualified public builds.
 
+Every Mesmerize change to an upstream component is a tracked patch series that is checked against its exact upstream revision: [sources, patches and upstream updates](docs/UPSTREAM-UPDATES.md) (`scripts/verify-patches.sh`).
+
 Starting points: [source preparation](scripts/prepare-rustoleum.sh), [upstream build notes](README.upstream.md), [component pins](docs/epoch-1.12.0-pins.txt), [process recovery policy](docs/architecture/process-recovery.md) and [packaging](packaging/).
+
+## Contributing
+
+Everyone is welcome: humans, bots and AI-assisted developers alike. Contributions are judged on whether they work. See [CONTRIBUTING.md](CONTRIBUTING.md); what is open or unverified is listed in [BACKLOG.md](BACKLOG.md).
 
 ## History
 
@@ -188,3 +196,7 @@ Independent software development, experimental engineering and an unreasonable i
 Serious engineering. Unserious branding.
 
 **Smooth. Pure. Assle.**
+
+*Looks expensive. Costs nothing. Runs like Ass.*
+
+**Assle — Smell Different.**

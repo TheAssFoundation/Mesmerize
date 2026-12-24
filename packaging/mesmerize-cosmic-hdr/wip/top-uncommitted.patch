@@ -1,0 +1,237 @@
+diff --git a/packaging/arch-mesmerize/pointer-trace.sh b/packaging/arch-mesmerize/pointer-trace.sh
+new file mode 100755
+index 000000000..b43164eb1
+--- /dev/null
++++ b/packaging/arch-mesmerize/pointer-trace.sh
+@@ -0,0 +1,39 @@
++#!/bin/bash
++# SPDX-License-Identifier: GPL-3.0-only
++# Pointer trace for cosmic-settings on the real desktop. Run in an open terminal, then click.
++#
++#   pointer-trace.sh                      log to ~/pointer-trace-<time>.log, show pointer events
++#
++# Every Wayland event the settings client receives for the pointer (wl_pointer enter/leave/motion/button,
++# seat frames, popups) is printed with a timestamp to the terminal and to the log. Ctrl+C stops the trace
++# and cosmic-settings with it. Close any cosmic-settings window first: a second launch only raises the
++# existing window and produces no trace.
++#
++# Optional, in a second terminal, the raw kernel side of the same clicks (needs your sudo password):
++#   sudo libinput debug-events
++set -u
++
++# pgrep -x matches on the 15-character process name, which cosmic-settings-daemon shares, so compare the
++# executable path instead.
++for pid in $(pgrep -x cosmic-settings 2>/dev/null); do
++    if [ "$(basename "$(readlink "/proc/$pid/exe" 2>/dev/null)")" = "cosmic-settings" ]; then
++        echo "cosmic-settings is already running (pid $pid). Close it first, then run this again." >&2
++        exit 1
++    fi
++done
++
++LOG="$HOME/pointer-trace-$(date +%Y%m%d-%H%M%S).log"
++echo "Logging to $LOG"
++echo "Reproduce: open Desktop > Appearance, expand Application appearance, turn on"
++echo "'Match apps to the desktop theme', then click 'Compatibility details' (click it twice)."
++echo "Stop with Ctrl+C."
++echo
++
++WAYLAND_DEBUG=1 cosmic-settings 2>&1 \
++    | python3 -u -c '
++import sys, time
++for line in sys.stdin:
++    print("%.6f %s" % (time.time(), line.rstrip("\n")), flush=True)
++' \
++    | tee "$LOG" \
++    | grep --line-buffered -E 'wl_pointer|wl_seat|xdg_popup|button'
+diff --git a/packaging/install-files.sh b/packaging/install-files.sh
+index 5a3d92c1e..bc332935f 100755
+--- a/packaging/install-files.sh
++++ b/packaging/install-files.sh
+@@ -10,7 +10,7 @@
+ #   SETTINGS    built cosmic-settings with the HDR controls         optional
+ #   APPLET      built cosmic-hdr-applet, the panel applet           optional
+ #   DESTDIR     staging directory; empty installs into the system
+-#   BINDIR      cosmic-hdr, start-cosmic-hdr and the applet   default /usr/bin
++#   BINDIR      cosmic-hdr, start-mesmerize and the applet   default /usr/bin
+ #   LIBDIR      cosmic-comp and cosmic-settings     default /usr/lib/cosmic-hdr
+ #   SESSIONDIR  the login entry                     default /usr/share/wayland-sessions
+ #   DATADIR     man pages, shell completions, and the applet's
+@@ -47,7 +47,7 @@ for dir in "$BINDIR" "$LIBDIR" "$SESSIONDIR" "$DATADIR"; do
+         /*) ;;
+         *) fail "not an absolute path: $dir" ;;
+     esac
+-    # start-cosmic-hdr refuses any other characters in its install path
++    # start-mesmerize refuses any other characters in its install path
+     case $dir in
+         *[!A-Za-z0-9/._+-]*) fail "unusable characters in $dir" ;;
+     esac
+@@ -70,7 +70,7 @@ grep -q -a 'cosmic-comp HDR report' "$COMP" || fail "$COMP is not an HDR build o
+ 
+ tmp=$(mktemp -d)
+ trap 'rm -rf "$tmp"' EXIT
+-# The COSMIC release the forks are built on: start-cosmic-hdr compares the
++# The COSMIC release the forks are built on: start-mesmerize compares the
+ # distribution's COSMIC with it at every login.
+ base_commit=$(awk '$1 == "cosmic-comp" { print $4 }' "$HERE/upstream")
+ base=$(awk '$1 == "cosmic-comp" { print $5 }' "$HERE/upstream")
+@@ -83,14 +83,15 @@ case $base in
+     *[!A-Za-z0-9._@-]* | '') fail "packaging/upstream: unusable name for cosmic-comp's base: $base" ;;
+ esac
+ sed -e "s#@LIBDIR@#${LIBDIR%/}#" -e "s#@BASE@#$base#" -e "s#@BASE_COMMIT@#$base_commit#" \
+-    "$HERE/start-cosmic-hdr" > "$tmp/start-cosmic-hdr"
+-sed "s#@BINDIR@#${BINDIR%/}#" "$HERE/cosmic-hdr.desktop" > "$tmp/cosmic-hdr.desktop"
++    "$HERE/start-mesmerize" > "$tmp/start-mesmerize"
++sed "s#@BINDIR@#${BINDIR%/}#" "$HERE/mesmerize-hdr.desktop" > "$tmp/mesmerize-hdr.desktop"
++sed "s#@BINDIR@#${BINDIR%/}#" "$HERE/mesmerize.desktop" > "$tmp/mesmerize.desktop"
+ sed "s#@BINDIR@#${BINDIR%/}#" "$HERE/cosmic-hdr-applet.desktop" > "$tmp/cosmic-hdr-applet.desktop"
+-if grep -q '@[A-Z_]*@' "$tmp/start-cosmic-hdr" "$tmp/cosmic-hdr.desktop" \
++if grep -q '@[A-Z_]*@' "$tmp/start-mesmerize" "$tmp/mesmerize-hdr.desktop" "$tmp/mesmerize.desktop" \
+     "$tmp/cosmic-hdr-applet.desktop"; then
+     fail "placeholder left in the start script, the login entry or the applet's entry"
+ fi
+-sh -n "$tmp/start-cosmic-hdr"
++sh -n "$tmp/start-mesmerize"
+ 
+ install -Dm0755 "$COMP" "$DESTDIR$LIBDIR/cosmic-comp"
+ if [ -n "$SETTINGS" ]; then
+@@ -106,12 +107,13 @@ if [ -n "$APPLET" ]; then
+     install -Dm0644 "$APPLET_ICON" \
+         "$DESTDIR$DATADIR/icons/hicolor/scalable/apps/cosmic-hdr-applet-symbolic.svg"
+ fi
+-install -Dm0755 "$tmp/start-cosmic-hdr" "$DESTDIR$BINDIR/start-cosmic-hdr"
+-install -Dm0644 "$tmp/cosmic-hdr.desktop" "$DESTDIR$SESSIONDIR/cosmic-hdr.desktop"
++install -Dm0755 "$tmp/start-mesmerize" "$DESTDIR$BINDIR/start-mesmerize"
++install -Dm0644 "$tmp/mesmerize.desktop" "$DESTDIR$SESSIONDIR/mesmerize.desktop"
++install -Dm0644 "$tmp/mesmerize-hdr.desktop" "$DESTDIR$SESSIONDIR/mesmerize-hdr.desktop"
+ 
+ # Where each shell and man look by themselves.
+ install -Dm0644 "$HERE/man/cosmic-hdr.1" "$DESTDIR$DATADIR/man/man1/cosmic-hdr.1"
+-install -Dm0644 "$HERE/man/start-cosmic-hdr.1" "$DESTDIR$DATADIR/man/man1/start-cosmic-hdr.1"
++install -Dm0644 "$HERE/man/start-mesmerize.1" "$DESTDIR$DATADIR/man/man1/start-mesmerize.1"
+ install -Dm0644 "$HERE/completions/cosmic-hdr.bash" \
+     "$DESTDIR$DATADIR/bash-completion/completions/cosmic-hdr"
+ install -Dm0644 "$HERE/completions/_cosmic-hdr" "$DESTDIR$DATADIR/zsh/site-functions/_cosmic-hdr"
+diff --git a/packaging/mesmerize-hdr.desktop b/packaging/mesmerize-hdr.desktop
+index 6a8140daa..45cad4bdd 100644
+--- a/packaging/mesmerize-hdr.desktop
++++ b/packaging/mesmerize-hdr.desktop
+@@ -1,6 +1,6 @@
+ [Desktop Entry]
+-Name=COSMIC (HDR)
+-Comment=COSMIC desktop with the native HDR compositor build
+-Exec=@BINDIR@/start-cosmic-hdr
++Name=MesmerizeHDR
++Comment=Mesmerize with the native HDR compositor; HDR is switched on per display in Settings
++Exec=@BINDIR@/start-mesmerize --hdr
+ Type=Application
+ DesktopNames=COSMIC
+diff --git a/packaging/mesmerize.desktop b/packaging/mesmerize.desktop
+new file mode 100644
+index 000000000..6a5b76075
+--- /dev/null
++++ b/packaging/mesmerize.desktop
+@@ -0,0 +1,6 @@
++[Desktop Entry]
++Name=Mesmerize
++Comment=COSMIC desktop with the Mesmerize settings and theme (HDR off)
++Exec=@BINDIR@/start-mesmerize
++Type=Application
++DesktopNames=COSMIC
+diff --git a/packaging/start-mesmerize b/packaging/start-mesmerize
+index aa0be21a8..04bf45ff9 100755
+--- a/packaging/start-mesmerize
++++ b/packaging/start-mesmerize
+@@ -16,13 +16,24 @@
+ # still starts with the HDR compositor, and the user is told once, with a
+ # notification, that it may misbehave until this package catches up.
+ #
+-#   start-cosmic-hdr --check    say what a login would do; starts nothing
+-#   start-cosmic-hdr --print    print the script a login would run
+-#   start-cosmic-hdr --notify   send that notification if it is due (a login
++#   start-mesmerize --check    say what a login would do; starts nothing
++#   start-mesmerize --print    print the script a login would run
++#   start-mesmerize --notify   send that notification if it is due (a login
+ #                               does this by itself)
+ 
+ # Directory with the HDR build's cosmic-comp (and cosmic-settings); set when
+ # this file is installed.
++# Mesmerize: one script for both login entries. Mesmerize (the default) starts stock COSMIC, the compositor
++# the distribution ships; "--hdr" (MesmerizeHDR) starts the HDR compositor. Without --hdr this script never
++# looks at the HDR build, so a machine without HDR is never put in its session.
++MODE=plain
++HDR_FLAG=
++if [ "$1" = "--hdr" ]; then
++    MODE=hdr
++    HDR_FLAG="--hdr "
++    shift
++fi
++
+ LIBDIR=@LIBDIR@
+ STOCK=${COSMIC_HDR_STOCK_START:-/usr/bin/start-cosmic}
+ COMP=$LIBDIR/cosmic-comp
+@@ -35,9 +46,9 @@ BASE_COMMIT=@BASE_COMMIT@
+ STOCK_COMP=${COSMIC_HDR_STOCK_COMP:-$(dirname "$STOCK")/cosmic-comp}
+ 
+ note() {
+-    echo "start-cosmic-hdr: $*" >&2
++    echo "start-mesmerize: $*" >&2
+     if command -v logger >/dev/null 2>&1; then
+-        logger -t start-cosmic-hdr -p user.warning -- "$*" || true
++        logger -t start-mesmerize -p user.warning -- "$*" || true
+     fi
+ }
+ 
+@@ -127,7 +138,7 @@ step_text() {
+             ;;
+     esac
+ }
+-ADVICE="The HDR session can misbehave until cosmic-hdr is updated to match. The login entry \"COSMIC\" without HDR is not affected."
++ADVICE="MesmerizeHDR can misbehave until cosmic-hdr is updated to match. Mesmerize (without HDR) is not affected."
+ 
+ # notify SUMMARY BODY: a desktop notification. Fails while nothing shows them.
+ notify() {
+@@ -143,6 +154,26 @@ notify() {
+     fi
+ }
+ 
++# Mesmerize: stock COSMIC, exactly as the distribution starts it. Only the flags below are ours.
++if [ "$MODE" = plain ]; then
++    case $1 in
++        --check)
++            if [ -r "$STOCK" ]; then
++                echo "Mesmerize: stock COSMIC through $STOCK, HDR off (MesmerizeHDR is the HDR login)"
++                exit 0
++            fi
++            echo "Mesmerize: $STOCK is missing; nothing to start" >&2
++            exit 1
++            ;;
++        --print)
++            echo "exec $STOCK \"\$@\""
++            exit 0
++            ;;
++        --notify) exit 0 ;;
++        *) exec "$STOCK" "$@" ;;
++    esac
++fi
++
+ case $1 in
+     --check)
+         if [ -n "$why" ]; then
+@@ -178,7 +209,7 @@ case $1 in
+         exit 0
+         ;;
+     --print)
+-        [ -z "$why" ] || { echo "start-cosmic-hdr: $why" >&2; exit 1; }
++        [ -z "$why" ] || { echo "start-mesmerize: $why" >&2; exit 1; }
+         printf '%s\n' "$script"
+         exit 0
+         ;;
+@@ -196,7 +227,7 @@ fi
+ # The same step start-cosmic takes: get the environment of a login shell.
+ # Done here because the script below is not a file that could be run again.
+ if [ -n "$SHELL" ] && [ "$1" != "--in-login-shell" ]; then
+-    exec "$SHELL" -l -c "$0 --in-login-shell"
++    exec "$SHELL" -l -c "$0 ${HDR_FLAG}--in-login-shell"
+ fi
+ 
+ if [ "$step" = differs ]; then

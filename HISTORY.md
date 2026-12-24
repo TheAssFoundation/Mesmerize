@@ -43,6 +43,17 @@ Parts of the Mesmerize work were written with AI assistance (Claude, Codex), rev
 - Internal COSMIC names (binaries, configuration namespaces, D-Bus interfaces) are unchanged.
 - Mesmerize contains COSMIC-derived code and says so. It is not affiliated with or endorsed by System76.
 
+## Source preservation and safe maintenance (24 December 2026)
+
+- Every Mesmerize change to upstream code is a tracked patch series with its exact upstream base and resulting tree in
+  `packaging/series.tsv`, checked by `scripts/verify-patches.sh`. This includes the whole HDR, VRR, cursor and glass
+  work on cosmic-hdr, which until then existed only in one local checkout.
+- Component pointers in the repository were set back to the upstream Epoch 1.12.0 pins; five had drifted to local
+  commits that a fresh clone could not fetch.
+- The maintenance scripts inherited from cosmic-epoch, which force-push and hard-reset component checkouts, were
+  retired behind a guard. `scripts/release-tag.sh` replaces them: preflight by default, never forces.
+- `CONTRIBUTING.md` (open to human and AI-assisted contributions) and `BACKLOG.md` were added.
+
 ## Licences and credit
 
 The repository's [LICENSE](LICENSE) (GPL-3.0) and every component's own licence, copyright notices and author

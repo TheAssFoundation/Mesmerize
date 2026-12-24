@@ -1,0 +1,113 @@
+From b2e1f0052d3903f95446866b6398f2b2a91b8e70 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Tue, 22 Dec 2026 08:43:26 -0500
+Subject: [PATCH 2/2] input: implicit grab keeps the press target until every
+ button is up
+
+- track held buttons as a set (duplicate press or missed release cannot stick the grab)
+- a release goes to the press target even if focus drifted meanwhile
+- focus refresh (update_focus_state) keeps the press target while a button is held
+---
+ src/input/mod.rs       | 40 ++++++++++++++++++++++++++++++++++------
+ src/shell/focus/mod.rs |  2 ++
+ 2 files changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index ae7006ae..92ff2dbb 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -119,7 +119,9 @@ pub struct HeldPointerFocus(std::sync::Mutex<HeldPointerState>);
+ 
+ #[derive(Default)]
+ struct HeldPointerState {
+-    buttons: u32,
++    /// Buttons currently down, by evdev code. A set, not a count: a duplicated press or a
++    /// missed release must not leave the grab stuck on after the button is let go.
++    buttons: Vec<u32>,
+     focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
+ }
+ 
+@@ -127,7 +129,7 @@ struct HeldPointerState {
+ pub(crate) fn held_pointer_focus(seat: &Seat<State>) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
+     let held = seat.user_data().get::<HeldPointerFocus>()?;
+     let state = held.0.lock().ok()?;
+-    if state.buttons > 0 {
++    if !state.buttons.is_empty() {
+         state.focus.clone()
+     } else {
+         None
+@@ -1107,14 +1109,20 @@ impl State {
+                 }
+ 
+                 let ptr = seat.get_pointer().unwrap();
+-                // Implicit grab bookkeeping: remember where the first press landed, count held buttons.
++                // The press target while this button is still held (read before a release clears it).
++                let release_target = if event.state() == ButtonState::Released {
++                    held_pointer_focus(&seat)
++                } else {
++                    None
++                };
++                // Implicit grab bookkeeping: remember where the first press landed, track held buttons.
+                 seat.user_data().insert_if_missing(HeldPointerFocus::default);
+                 if let Some(held) = seat.user_data().get::<HeldPointerFocus>()
+                     && let Ok(mut held) = held.0.lock()
+                 {
+                     match event.state() {
+                         ButtonState::Pressed => {
+-                            if held.buttons == 0 {
++                            if held.buttons.is_empty() {
+                                 let shell = self.common.shell.read();
+                                 held.focus = State::surface_under(
+                                     ptr.current_location().as_global(),
+@@ -1123,13 +1131,33 @@ impl State {
+                                 )
+                                 .map(|(target, pos)| (target, pos.as_logical()));
+                             }
+-                            held.buttons += 1;
++                            if !held.buttons.contains(&button) {
++                                held.buttons.push(button);
++                            }
+                         }
+                         ButtonState::Released => {
+-                            held.buttons = held.buttons.saturating_sub(1);
++                            held.buttons.retain(|b| *b != button);
++                            if held.buttons.is_empty() {
++                                held.focus = None;
++                            }
+                         }
+                     }
+                 }
++                // A release always goes to the press target: if focus drifted meanwhile (popup moved,
++                // focus refreshed), move it back first so the client that got the press gets the release.
++                if let Some((target, loc)) = release_target
++                    && ptr.current_focus().as_ref() != Some(&target)
++                {
++                    ptr.motion(
++                        self,
++                        Some((target, loc)),
++                        &smithay::input::pointer::MotionEvent {
++                            location: ptr.current_location(),
++                            serial,
++                            time: event.time(),
++                        },
++                    );
++                }
+                 if pass_event {
+                     ptr.button(
+                         self,
+diff --git a/src/shell/focus/mod.rs b/src/shell/focus/mod.rs
+index 3f513752..f3403d8c 100644
+--- a/src/shell/focus/mod.rs
++++ b/src/shell/focus/mod.rs
+@@ -467,6 +467,8 @@ fn update_focus_state(
+ 
+                 let focus = State::surface_under(new_pos, &output, &shell)
+                     .map(|(focus, loc)| (focus, loc.as_logical()));
++                // Implicit grab: a focus refresh while a button is held keeps the press target.
++                let focus = crate::input::held_pointer_focus(seat).or(focus);
+                 //drop here to avoid multiple borrows
+                 mem::drop(shell);
+                 seat.get_pointer().unwrap().motion(
+-- 
+2.98.0
+

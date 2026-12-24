@@ -1,0 +1,53 @@
+# Mesmerize backlog
+
+Everything that is open, unverified or only partly done. An item leaves this list only when it has been checked, and
+the check is named. Newest reconciliation: 24 December 2026 (against the repository, the installed packages listed in
+the README milestone, and the maintainer's session notes).
+
+Status words: **open** (not started or not finished), **unverified** (built or installed, not yet seen working where it
+matters), **blocked** (waiting on something named), **decision** (needs the maintainer's choice).
+
+## Repository and source preservation
+
+| Item | Status | Detail |
+|---|---|---|
+| Uncommitted compositor work: implicit pointer grab for the HDR compositor | open | Saved as [`packaging/mesmerize-cosmic-hdr/wip/`](packaging/mesmerize-cosmic-hdr/wip) (a stash and two uncommitted diffs). Not built, not tested, not part of any package. Finish and move into the numbered series, or drop. |
+| Uncommitted packaging edits in cosmic-hdr (two login entries, `pointer-trace.sh`) | decision | Saved in the same `wip/` folder. The two-entry login idea was replaced by the single "Mesmerize" entry; keep `pointer-trace.sh`, drop the rest? |
+| `mesmerize-cosmic-settings-daemon` mz4 cannot be built from this repository | open | The installed mz4 needs a patched libcosmic through a local path. Sources are tracked and verified (`cosmic-settings-daemon`, `libcosmic` in `packaging/series.tsv`); the PKGBUILD in the repository is still mz3. Needs a PKGBUILD that applies the libcosmic patch during the build. |
+| `mesmerize-iced` patch (slider keeps the drag outside the surface) | open | Tracked and verified as a patch on pop-os/iced; no package applies it yet. |
+| `mesmerize-cosmic-comp` patches (implicit pointer grab for the stock compositor) | open | Tracked and verified; no PKGBUILD. The stock compositor is not what the session runs when the HDR package is installed. |
+| `mesmerize-cosmic-terminal`: OSC 133 prompt marks | open | In progress in another work session (untracked `packaging/mesmerize-cosmic-terminal/patches/`); not committed here on purpose. Gutter drawing, build wiring and the shell hook are not done. |
+| `mesmerize-readline` series is not in `packaging/series.tsv` | open | Its upstream checkout lives outside this repository, so `verify-patches.sh` does not check it. The patch and its tests are tracked. |
+| Component checkouts show as modified in `git status` | by design | The repository records the upstream pins (`docs/epoch-1.12.0-pins.txt`); working checkouts sit on patched branches. Never commit a component pointer that upstream does not have: `scripts/prepare-rustoleum.sh --check` catches it. |
+| GitHub rules that block force-pushes and tag changes | see evidence | Rule set on the repository; the maintainer can lift it in the repository settings when a deliberate rewrite is wanted. |
+| CI on GitHub | open | No workflow runs. `scripts/verify-patches.sh --fetch` and `scripts/test-maintenance.sh` are the candidates. Upstream's workflows are kept, inactive, in `docs/upstream-github/`. |
+| `iced-glass-tester`, `Documents/MesmerWidget`, `Documents/MesmerPaper` | decision | Untracked folders in the maintainer's checkout (a shader test app with a 941 MB build folder; two near-empty folders). Track the tester's source, move it to its own repository, or leave local? |
+| `FILETREE.md`, `SESSION.md` | by design | Kept local (they hold machine-specific notes). The public equivalents are this file, `HISTORY.md` and the README. |
+| Flux patches offered upstream | open | Two patches under `packaging/mesmerize-cosmic-ext-flux`; not yet reported to franz-net/cosmic-ext-flux. |
+
+## Desktop
+
+| Item | Status | Detail |
+|---|---|---|
+| HDR cursor plane cuts the pointer off at the bottom | open | Cause not found. Workaround in use: the pointer is drawn into the frame. Reported: [FisiFla/cosmic-hdr#2](https://github.com/FisiFla/cosmic-hdr/issues/2). |
+| Menu and tooltip flicker ("import for wrong devices" in the journal) | open | Not reproduced, not fixed. |
+| Compositor crash fix for out-of-bounds SHM buffers | unverified | Installed; no bad client has exercised it since. |
+| Taskbar hover previews, glass pointer, widget tint and shadow (mz14, applets mz1) | unverified | Tested nested only: not on the real screen, not with many windows or a side panel, pointer glass not at 150 % scale. |
+| Glass lens on a real frosted surface | unverified | Seen nested only. |
+| Automatic VRR (compositor mz6 and later) | unverified | No recorded live check of the three VRR modes on the TV since it was built. |
+| Process protection | unverified | Not tested in a virtual machine (every component, only user input disables it). |
+| Clipboard history: Super+V, start at login, images | unverified | Copy surviving the source app and the history popup were seen working. |
+| Login screen | open | Placeholder SDDM theme; the Mesmerize login screen (same clock, glass pane) is not started. Real login screen unverified. |
+| HDR switch revert timer | open | Not built. |
+| Recovery page in Settings, safe mode, restart-on-hang, session preservation across a compositor restart | open | Not built. |
+| `cosmic-files-applet` panic "Create pixel map" during a scale change | open | The supervisor restarts it; `mesmerize-cosmic-files` mz2 fixed the same fault for desktop icons only. |
+| Mesmer Glass store read by the eww widgets and the cursor theme | open | The compositor reads it; the others do not yet. |
+| Game-side VRR pacing option | open | Decided as a later, separate option. |
+| Video wallpaper inside COSMIC Settings | decision | Probably superseded by Kron Shuffle with Flux. |
+
+## Verified in this reconciliation (24 December 2026)
+
+- The repository is standalone on GitHub (not a fork); local and remote `main` are the same commit; the upstream history is an ancestor of `main`.
+- 13 patch series apply to their recorded upstream revisions and reproduce the exact source trees of the maintainer's checkouts (`scripts/verify-patches.sh`).
+- The four cosmic-hdr series rebuild from GitHub alone (`scripts/hdr-source.sh`).
+- The retired upstream scripts refuse to run; `scripts/release-tag.sh` refuses every unsafe case in a fixture (`scripts/test-maintenance.sh`, 30 checks).

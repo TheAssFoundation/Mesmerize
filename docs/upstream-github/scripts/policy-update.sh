@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# RETIRED IN MESMERIZE. This is System76's cosmic-epoch maintenance script, kept only as a record of upstream practice.
+# It force-pushes and hard-resets inside the component checkouts, which would overwrite Mesmerize work and history.
+# Mesmerize uses scripts/release-tag.sh and scripts/verify-patches.sh instead. Do not remove this guard.
+echo "$0: retired upstream script; it is not safe for the Mesmerize repository (see docs/UPSTREAM-UPDATES.md)" >&2
+exit 1
 
 set -e
 

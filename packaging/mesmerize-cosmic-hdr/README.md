@@ -13,6 +13,9 @@ are kept here as patch series, one folder per cosmic-hdr branch, so that upstrea
 | `top/` | `main` (8a5313f8) | Arch packaging (`packaging/arch-mesmerize`), nested UI test tools, live VRR check |
 
 `PKGBUILD` is the one the installed package was built from (in a cosmic-hdr checkout that has these commits).
+To build from this repository alone: `scripts/build-hdr-from-patches.sh OUTDIR` (fetches the four upstream branches at the
+revisions in `packaging/series.tsv`, applies these series, checks the resulting trees, runs makepkg in RAM).
+Unfinished work that is not in any build is kept in [`wip/`](wip).
 Tested on one machine (RX 9070 XT, RADV, 4K 120 Hz HDMI TV with VRR). The SHM fix has not been exercised by
 a real bad client since it was installed; the other changes are in daily use.
 

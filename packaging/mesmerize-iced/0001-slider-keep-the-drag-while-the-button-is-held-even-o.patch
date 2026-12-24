@@ -1,0 +1,59 @@
+From be851fef53ae46b4c1b0bc1247c76a173b22bc10 Mon Sep 17 00:00:00 2001
+From: no stealmydata <6ryj2yjntt@privaterelay.appleid.com>
+Date: Tue, 22 Dec 2026 07:04:28 -0500
+Subject: [PATCH] slider: keep the drag while the button is held, even outside
+ the surface
+
+A drag ended on CursorLeft and on moving outside the viewport. Now the drag
+ends only on button release; locate() clamps to the range ends.
+---
+ widget/src/slider.rs | 22 +++++++---------------
+ 1 file changed, 7 insertions(+), 15 deletions(-)
+
+diff --git a/widget/src/slider.rs b/widget/src/slider.rs
+index de8ea65c0..f53f6886c 100644
+--- a/widget/src/slider.rs
++++ b/widget/src/slider.rs
+@@ -449,11 +449,11 @@ where
+                         shell.capture_event();
+                     }
+                 }
++                // A drag ends only when the button is released. Leaving or re-entering the
++                // surface keeps the grip, so the value follows the pointer while it is held.
+                 Event::Mouse(mouse::Event::ButtonReleased(
+                     mouse::Button::Left,
+                 ))
+-                | Event::Mouse(mouse::Event::CursorLeft)
+-                | Event::Mouse(mouse::Event::CursorEntered)
+                 | Event::Touch(touch::Event::FingerLifted { .. })
+                 | Event::Touch(touch::Event::FingerLost { .. }) => {
+                     if state.is_dragging {
+@@ -466,20 +466,12 @@ where
+                 Event::Mouse(mouse::Event::CursorMoved { .. })
+                 | Event::Touch(touch::Event::FingerMoved { .. }) => {
+                     if state.is_dragging {
+-                        let position = cursor.land().position();
+-                        let outside = position.is_none_or(|position| {
+-                            !viewport.contains(position)
+-                        });
+-
+-                        if outside {
+-                            if let Some(on_release) = self.on_release.clone() {
+-                                shell.publish(on_release);
+-                            }
+-                            state.is_dragging = false;
+-                        } else {
+-                            let _ = position.and_then(locate).map(change);
+-                            shell.capture_event();
++                        // Outside the viewport the position still locates: locate() clamps to the
++                        // range ends, so the value stays at min or max while the button is held.
++                        if let Some(position) = cursor.land().position() {
++                            let _ = locate(position).map(change);
+                         }
++                        shell.capture_event();
+                     }
+                 }
+                 Event::Mouse(mouse::Event::WheelScrolled { delta })
+-- 
+2.98.0
+
