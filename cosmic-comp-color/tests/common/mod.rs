@@ -32,6 +32,8 @@ pub struct Gpu {
     renderer: GlesRenderer,
     /// A second texture (R, G, B, A bytes; nearest, repeating) on unit 1 for `draw_picture`.
     pub table: Option<(Vec<u8>, (i32, i32))>,
+    /// A third texture (R, G, B, A bytes; linear) on unit 5 for `draw_picture`.
+    pub mask: Option<(Vec<u8>, (i32, i32))>,
     /// What `bake` drew.
     baked: Vec<GlesTexture>,
 }
@@ -141,7 +143,7 @@ impl Gpu {
         let probe: Result<GlesTexture, _> =
             renderer.create_buffer(Fourcc::Abgr16161616f, Size::from((1, 1)));
         probe.map_err(|e| format!("no RGBA16F render target: {e}"))?;
-        let mut gpu = Gpu { renderer, table: None, baked: Vec::new() };
+        let mut gpu = Gpu { renderer, table: None, mask: None, baked: Vec::new() };
         gpu.set_filter(TextureFilter::Nearest);
         Ok(gpu)
     }
@@ -256,17 +258,19 @@ impl Gpu {
     }
 
     fn set_table(&mut self) -> Result<(), String> {
-        if let Some((bytes, size)) = self.table.take() {
+        let table = self.table.take().map(|t| (t, ffi::TEXTURE1, ffi::NEAREST, ffi::REPEAT));
+        let mask = self.mask.take().map(|t| (t, ffi::TEXTURE5, ffi::LINEAR, ffi::CLAMP_TO_EDGE));
+        for ((bytes, size), unit, filter, wrap) in table.into_iter().chain(mask) {
             self.renderer
                 .with_context(|gl| unsafe {
                     let mut id = 0;
                     gl.GenTextures(1, &mut id);
-                    gl.ActiveTexture(ffi::TEXTURE1);
+                    gl.ActiveTexture(unit);
                     gl.BindTexture(ffi::TEXTURE_2D, id);
-                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::NEAREST as i32);
-                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::NEAREST as i32);
-                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
-                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::REPEAT as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, filter as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, filter as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, wrap as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, wrap as i32);
                     gl.TexImage2D(ffi::TEXTURE_2D, 0, ffi::RGBA as i32, size.0, size.1, 0, ffi::RGBA,
                         ffi::UNSIGNED_BYTE, bytes.as_ptr() as *const _);
                     gl.ActiveTexture(ffi::TEXTURE0);

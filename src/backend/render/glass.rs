@@ -80,17 +80,20 @@ pub const KITE_THEME: &str = "MineralKiteMesh";
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Look {
     pub tint: [f32; 4],
+    /// The pointer rather than a pane.
     pub kite: bool,
+    /// The pointer is not the arrow: its outline is in a mask, and it is this thick (`pointer_glass::Mask`).
+    pub mask: Option<f32>,
 }
 
 impl Look {
     /// The tint of a COSMIC glass container: `rgba` not premultiplied, as the theme gives it.
     pub fn tinted(rgba: [f32; 4]) -> Self {
         let a = rgba[3].clamp(0.0, 1.0);
-        Look { tint: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a], kite: false }
+        Look { tint: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a], ..Look::default() }
     }
 
-    pub const KITE: Look = Look { tint: [0.0; 4], kite: true };
+    pub const KITE: Look = Look { tint: [0.0; 4], kite: true, mask: None };
 }
 
 /// How much of the pointer image's body stays when the body is clear glass.
@@ -167,10 +170,15 @@ impl Glass {
         self.sweep && self.material.is_some_and(|material| material.key() == "labradorite")
     }
 
-    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, grain.
+    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer, 2 to 3 its other shapes), view angle of the stone, grain.
     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
-        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, self.grain(look)]
+        let shape = match look.mask {
+            Some(thickness) if look.kite => 2.0 + thickness.clamp(0.0, 1.0),
+            _ if look.kite => 1.0,
+            _ => 0.0,
+        };
+        [self.reveal, shape, view, self.grain(look)]
     }
 
     /// Whether the pointer of cursor theme `theme` gets a glass body now, and how much of its image's body
@@ -476,6 +484,7 @@ mod tests {
         assert_eq!(glass.uniforms3(Look::default())[0], 0.5);
         assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(from(&[]).uniforms3(Look::KITE)[1], 1.0);
+        assert_eq!(from(&[]).uniforms3(Look { mask: Some(0.25), ..Look::KITE })[1], 2.25);
     }
 
     #[test]

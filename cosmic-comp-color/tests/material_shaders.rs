@@ -7,6 +7,8 @@
 mod common;
 #[path = "../../src/backend/render/materials.rs"]
 mod materials;
+#[path = "../../src/backend/render/pointer_glass.rs"]
+mod pointer_glass;
 
 use common::{Gpu, Uniform, UniformName, UniformType, UniformValue};
 use cosmic_comp_color::primaries::{BT709, BT2020, Chromaticities, rgb_to_rgb};
@@ -33,6 +35,8 @@ struct Pane {
     baked: bool,
     /// The body of the glass pointer instead of a pane.
     pointer: bool,
+    /// The pointer is not the arrow: the thickness of the shape in `Gpu::mask`.
+    shape: Option<f32>,
     /// Clear glass (LiquidGL) instead of a material, with this refraction and no colour fringe.
     clear: Option<f32>,
     /// How much of the backdrop above the pane is on the display, in px.
@@ -45,7 +49,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
 
 impl Pane {
     fn new(material: Option<Material>) -> Self {
-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, clear: None, above: 1.0e4 }
+        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4 }
     }
 
     /// The pane over `backdrop`, which reaches `margin` px further on every side.
@@ -62,14 +66,15 @@ impl Pane {
             "labradorite" => 9.0,
             _ => 4.0,
         };
+        let radius = if self.pointer { 0.0 } else { 24.0 };
         let values = vec![
             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
-            ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
+            ("corner_radius", UniformValue::_4f(radius, radius, radius, radius)),
             ("input_to_geo", matrix(to_geo)),
             ("noise", UniformValue::_1f(0.0)),
             ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
             ("lens2", UniformValue::_4f(2.0, 0.0, 0.0, m)),
-            ("lens3", UniformValue::_4f(1.0, if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
+            ("lens3", UniformValue::_4f(1.0, if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
             ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
             ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
@@ -79,6 +84,7 @@ impl Pane {
             ("mat_bake2", UniformValue::_1i(4)),
             ("mat_bake_size", UniformValue::_2f(geo.0, geo.1)),
             ("mat_layer", UniformValue::_1f(0.0)),
+            ("glass_mask", UniformValue::_1i(5)),
             ("mat_to_srgb", matrix(rgb_to_rgb(self.frame, &BT709).to_cols_f32())),
             ("mat_from_srgb", matrix(rgb_to_rgb(&BT709, self.frame).to_cols_f32())),
             ("color_tf", UniformValue::_1f(off.tf)),
@@ -384,6 +390,106 @@ fn the_pointer_is_made_of_every_material() {
             assert!(d.len() > 700 && mean > 0.01, "{}: {} px, {mean}", pane.name(), d.len());
         }
     });
+}
+
+/// The pictures of the X cursor file `data` whose nominal size is `size`: width, hot spot and B, G, R, A bytes.
+fn cursor_pictures(data: &[u8], size: u32) -> Vec<(usize, Vec<u8>)> {
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    (0..word(12) as usize)
+        .map(|n| 16 + 12 * n)
+        .filter(|at| word(*at) == 0xfffd_0002 && word(at + 4) == size)
+        .map(|at| word(at + 8) as usize)
+        .map(|at| (word(at + 16) as usize, data[at + 36..][..4 * (word(at + 16) * word(at + 20)) as usize].to_vec()))
+        .collect()
+}
+
+/// Every pointer shape has a body of the chosen glass inside its outline, nothing of it outside, and none of the
+/// theme's own colour. `CURSOR_THEME=DIR` takes the shapes from the files in DIR (a theme's `cursors` folder),
+/// otherwise a ring and a thin bar stand in. `SHAPE_PICTURES=DIR` writes one sheet per material.
+#[test]
+#[ignore = "requires EGL"]
+fn every_pointer_shape_is_glass() {
+    let _guard = common::lock();
+    let size = 48;
+    let mut shapes = Vec::new();
+    if let Ok(dir) = std::env::var("CURSOR_THEME") {
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_type().unwrap().is_file()).collect();
+        files.sort_by_key(|file| file.file_name());
+        for file in files {
+            let pictures = cursor_pictures(&std::fs::read(file.path()).unwrap(), size as u32);
+            shapes.extend(pictures.into_iter().step_by(24).map(|(_, p)| (file.file_name().into_string().unwrap(), p)));
+        }
+    } else {
+        let draw = |inside: &dyn Fn(f32, f32) -> bool| -> Vec<u8> {
+            let at = |i: usize| ((i % 48) as f32 - 23.5, (i / 48) as f32 - 23.5);
+            (0..48 * 48).flat_map(|i| if inside(at(i).0, at(i).1) { [90, 110, 190, 255] } else { [0; 4] }).collect()
+        };
+        shapes.push(("ring".to_string(), draw(&|x, y| (10.0..20.0).contains(&x.hypot(y)))));
+        shapes.push(("bar".to_string(), draw(&|x, y| x.abs() < 3.0 && y.abs() < 20.0)));
+    }
+    let columns = 12;
+    let count = Gpu::on_every_node(|_, gpu| {
+        let mut gone = 0;
+        let glasses = [None, Some("moldavite"), Some("labradorite"), Some("jade"), Some("obsidian"), Some("ruby"), Some("patina"), Some("milky-opal")];
+        for key in glasses {
+            gpu.table = table();
+            let mut sheet: Vec<Vec<[f32; 3]>> = Vec::new();
+            for (name, picture) in &shapes {
+                let mask = pointer_glass::mask(picture, size);
+                gpu.mask = Some((mask.rgba.clone(), (size as i32, size as i32)));
+                let pane = Pane {
+                    size: (size as i32, size as i32),
+                    margin: 20,
+                    pointer: true,
+                    shape: Some(mask.thickness),
+                    baked: false,
+                    clear: key.is_none().then_some(0.12),
+                    ..Pane::new(key.and_then(Material::from_key))
+                };
+                let wallpaper = pane.wallpaper();
+                let body = pane.draw(gpu, &wallpaper, 1).0;
+                let mut relief = picture.clone();
+                pointer_glass::relief(&mut relief, if key.is_some() { 0.08 } else { 0.34 });
+                let mut changed = (0, 0);
+                let mut tile = Vec::new();
+                for (i, (glass, behind)) in body.iter().zip(&wallpaper).enumerate() {
+                    let (x, y) = ((i % 88) as i32 - 20, (i / 88) as i32 - 20);
+                    let inside = (0..48).contains(&x) && (0..48).contains(&y);
+                    let at = if inside { (y * 48 + x) as usize * 4 } else { 0 };
+                    let alpha = if inside { picture[at + 3] } else { 0 };
+                    assert!(glass.iter().all(|c| c.is_finite()), "{name}");
+                    if alpha < 80 {
+                        assert!(glass[3] < 0.01, "{name}, {key:?}: glass outside the shape at {x}, {y}");
+                    } else if alpha == 255 {
+                        assert!(glass[3] > 0.99, "{name}, {key:?}: a hole at {x}, {y}: {}", glass[3]);
+                        let far = (0..3).map(|i| (glass[i] - behind[i]).abs()).fold(0.0, f32::max);
+                        changed = (changed.0 + 1, changed.1 + usize::from(far > 0.02));
+                    }
+                    let top = if inside { [2, 1, 0, 3].map(|c| f32::from(relief[at + c]) / 255.0) } else { [0.0; 4] };
+                    tile.push([0, 1, 2].map(|i| {
+                        let under = glass[i] + behind[i] * (1.0 - glass[3]);
+                        top[i] + under * (1.0 - top[3])
+                    }));
+                }
+                if key.is_some() {
+                    assert!(changed.1 * 2 > changed.0, "{name}, {key:?}: looks like the wallpaper, {changed:?}");
+                }
+                gone += 1;
+                sheet.push(tile);
+            }
+            if let Ok(dir) = std::env::var("SHAPE_PICTURES") {
+                let rows = sheet.len().div_ceil(columns);
+                let mut out = format!("P6\n{} {}\n255\n", 88 * columns, 88 * rows).into_bytes();
+                for (y, x) in (0..88 * rows).flat_map(|y| (0..88 * columns).map(move |x| (y, x))) {
+                    let pixel = sheet.get(y / 88 * columns + x / 88).map_or([0.0; 3], |tile| tile[y % 88 * 88 + x % 88]);
+                    out.extend(pixel.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+                }
+                std::fs::write(format!("{dir}/{}.ppm", key.unwrap_or("clear")), out).unwrap();
+            }
+        }
+        assert_eq!(gone, glasses.len() * shapes.len());
+    });
+    assert!(count > 0);
 }
 
 /// Labradorite's pointer is never a dark blot: some plate on it flashes at every angle of the sweep.

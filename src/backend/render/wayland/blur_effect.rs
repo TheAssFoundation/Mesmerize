@@ -32,6 +32,7 @@ use tracing::{info, trace, warn};
 
 use crate::{
     backend::render::{
+        pointer_glass,
         color, element::AsGlowRenderer, glass,
         materials::{self, Material, Pattern},
         wayland::clipped_surface::CLIPPING_SHADER,
@@ -151,6 +152,7 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
         ("mat_bake2", UniformType::_1i),
         ("mat_bake_size", UniformType::_2f),
         ("mat_layer", UniformType::_1f),
+        ("glass_mask", UniformType::_1i),
     ]
     .into_iter()
     .map(|(name, ty)| UniformName::new(name, ty))
@@ -350,6 +352,22 @@ fn noise_texture(gles: &mut GlesRenderer) -> Result<GlesTexture, GlesError> {
     Ok(texture)
 }
 
+/// The outline of a pointer shape as a texture.
+pub fn mask_texture<R: AsGlowRenderer>(
+    renderer: &mut R,
+    mask: &pointer_glass::Mask,
+    size: Size<i32, Buffer>,
+) -> Result<GlesTexture, GlesError> {
+    let gles = BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut());
+    let texture = gles.import_memory(&mask.rgba, Fourcc::Abgr8888, size, false)?;
+    gles.with_context(|gl| unsafe {
+        gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+        texture_parameters(gl, ffi::LINEAR, ffi::CLAMP_TO_EDGE);
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+    })?;
+    Ok(texture)
+}
+
 unsafe fn texture_parameters(gl: &ffi::Gles2, filter: u32, wrap: u32) {
     unsafe {
         gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, filter as i32);
@@ -429,6 +447,8 @@ pub struct BlurState {
     /// The lens uniforms last drawn with: a change is damage.
     pub lens: [[f32; 4]; 5],
     pub material: Option<Material>,
+    /// The mask of the pointer shape last drawn.
+    pub mask: Option<u32>,
     pub commit: CommitCounter,
 }
 
@@ -446,6 +466,7 @@ impl Default for BlurState {
             region: Vec::new(),
             lens: [[0.; 4]; 5],
             material: None,
+            mask: None,
             commit: CommitCounter::default(),
         }
     }
@@ -553,25 +574,32 @@ impl BlurElement {
         )
     }
 
-    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle.
+    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle, `mask` the outline and
+    /// thickness of a shape that is not the arrow.
     pub fn kite<R: ImportAll + AsGlowRenderer>(
         renderer: &mut R,
         state: &mut BlurState,
         geometry: Rectangle<f64, Logical>,
         output_scale: f64,
         strength: usize,
+        mask: Option<(GlesTexture, f32)>,
     ) -> Result<Option<Self>, R::Error> {
-        let region = vec![Rectangle::from_size(geometry.size.to_i32_round())];
-        Self::internal_look(
-            renderer,
-            state,
-            geometry,
-            &region,
-            output_scale,
-            [0; 4],
-            strength,
-            glass::Look::KITE,
-        )
+        let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
+        let look = glass::Look { mask: mask.as_ref().map(|(_, thickness)| *thickness), ..glass::Look::KITE };
+        let mask = mask.map(|(texture, _)| texture);
+        // another shape or frame may have the same uniforms
+        let id = mask.as_ref().map(|texture| texture.tex_id());
+        if state.mask != id {
+            state.mask = id;
+            state.commit.increment();
+        }
+        let mut element =
+            Self::internal_look(renderer, state, geometry, &region, output_scale, [0; 4], strength, look)?;
+        if let Some((element, mask)) = element.as_mut().zip(mask) {
+            element.textures.push(mask);
+            element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
+        }
+        Ok(element)
     }
 
     pub fn internal<R: ImportAll + AsGlowRenderer>(

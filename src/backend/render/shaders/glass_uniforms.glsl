@@ -3,7 +3,7 @@
 // the blurred copy reaches past the surface.
 uniform vec4 lens;
 uniform vec4 lens2;
-// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), view angle of the stone, how much
+// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer, 2 to 3: glass_mask), view angle of the stone, how much
 // finer its grain is.
 uniform vec4 lens3;
 // lens4: tint over the blurred backdrop, premultiplied.
@@ -34,6 +34,28 @@ vec3 kite_shape(vec2 q, vec2 size) {
     kite_edge(q, vec2(0.30, 0.97) * size, vec2(0.09, 0.84) * size, d, n);
     kite_edge(q, vec2(0.09, 0.84) * size, vec2(0.02, 0.03) * size, d, n);
     return vec3(d, n);
+}
+
+// The outline of every other pointer shape, from its picture (pointer_glass.rs).
+uniform sampler2D glass_mask;
+
+// The pointer shape at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
+vec4 pointer_shape(vec2 q, vec2 size) {
+    if (lens3.y < 1.5) {
+        vec3 kite = kite_shape(q, size);
+        return vec4(kite, smoothstep(-0.5, 0.5, kite.x));
+    }
+    vec2 uv = q / size;
+    vec2 in_picture = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+    vec4 mask = texture2D(glass_mask, uv);
+    // below the dark outline the glass ends a little earlier than the picture, so that no rim of it shows outside
+    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0,
+        smoothstep(0.35, 0.95, mask.a) * in_picture.x * in_picture.y);
+}
+
+// How far across a pointer of short side `short_side` is where it is thickest, on the scale of the arrow (1).
+float pointer_thickness() {
+    return lens3.y < 1.5 ? 1.0 : clamp((lens3.y - 2.0) / 0.62, 0.12, 1.0);
 }
 
 // How deep `p` (from the centre) lies inside the rounded box of half size `b`: 0 at the rim. At the rim this is the

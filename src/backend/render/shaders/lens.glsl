@@ -4,10 +4,10 @@
     vec2 kite_n = vec2(0.0, 1.0);
     if (lens3.y > 0.5) {
         vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
-        vec3 kite = kite_shape(q, geo_size);
-        kite_d = kite.x;
-        kite_n = kite.yz;
-        lens_clip = smoothstep(-0.5, 0.5, kite_d);
+        vec4 shape = pointer_shape(q, geo_size);
+        kite_d = shape.x;
+        kite_n = shape.yz;
+        lens_clip = shape.w;
     }
     if (lens2.w > 0.0) {
         vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
@@ -20,9 +20,10 @@
         vec2 bend;
         if (lens3.y > 0.5) {
             // the pointer is small: the whole body bends, strongest at the rim
-            float edge = 1.0 - smoothstep(0.0, 0.42 * short_side, kite_d);
+            float across = pointer_thickness() * short_side;
+            float edge = 1.0 - smoothstep(0.0, 0.42 * across, kite_d);
             base = lens_magnify(p, b, 1.0e6);
-            bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * short_side;
+            bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * across;
         } else {
             float d = max(lens_depth(p, b, corner_radius), 0.0);
             float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);

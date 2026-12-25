@@ -232,9 +232,10 @@ const STAGE: &str = r"    {
         vec3 box;
         if (lens3.y > 0.5) {
             // The pointer is small: its rim takes up more of it, and the grain is finer.
-            box = kite_shape(local, geo_size);
-            clip = smoothstep(-0.5, 0.5, box.x);
-            box.x = -box.x;
+            vec4 shape = pointer_shape(local, geo_size);
+            // a thin stroke has the rim of the arrow, not one as thick as itself
+            box = vec3(-shape.x / pointer_thickness(), shape.yz);
+            clip = shape.w;
             size *= 3.0;
         } else {
             box = mat_box(p, 0.5 * geo_size, corner_radius);

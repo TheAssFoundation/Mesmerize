@@ -95,6 +95,7 @@ pub mod cursor;
 pub mod element;
 pub mod glass;
 pub mod materials;
+pub mod pointer_glass;
 pub mod shadow;
 pub mod wayland;
 use self::element::{AsGlowRenderer, CosmicElement};

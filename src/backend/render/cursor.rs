@@ -3,7 +3,12 @@
 use crate::{
     backend::render::{
         element::AsGlowRenderer,
-        wayland::{SurfaceRenderElement, blur_effect::BlurElement, push_render_elements_from_surface_tree},
+        glass, pointer_glass,
+        wayland::{
+            SurfaceRenderElement,
+            blur_effect::{BlurElement, mask_texture},
+            push_render_elements_from_surface_tree,
+        },
     },
     shell::focus::target::KeyboardFocusTarget,
     utils::prelude::*,
@@ -17,11 +22,13 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            ImportAll, ImportMem, Renderer,
+            ContextId, ImportAll, ImportMem, Renderer,
             element::{
                 Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             },
+            gles::GlesTexture,
+            utils::{CommitCounter, with_renderer_surface_state},
         },
     },
     desktop::utils::bbox_from_surface_tree,
@@ -34,19 +41,24 @@ use smithay::{
             RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
-        wayland_server::protocol::wl_surface,
+        wayland_server::protocol::{wl_shm, wl_surface},
     },
     render_elements,
     utils::{
         Buffer as BufferCoords, Logical, Monotonic, Physical, Point, Rectangle, Scale, Size, Time,
         Transform,
     },
-    wayland::compositor::{get_role, with_states},
+    wayland::{
+        compositor::{get_role, with_states},
+        shm::with_buffer_contents,
+    },
 };
 use std::{
     collections::{HashMap, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     io::Read,
-    sync::Mutex,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tracing::warn;
@@ -489,7 +501,9 @@ pub struct CursorStateInner {
     glass_images: Option<f32>,
     glass_blur: crate::backend::render::wayland::blur_effect::BlurState,
 
-    cursors: HashMap<CursorIcon, Cursor>,
+    cursors: HashMap<Shape, Cursor>,
+    /// The pictures of the glass theme, to recognise them in what clients draw themselves.
+    known: Option<KnownPictures>,
     current_image: Option<Image>,
     image_cache: Vec<CachedFrame>,
 
@@ -509,12 +523,121 @@ pub struct CursorStateInner {
     rest_started: Option<Instant>,
 }
 
+/// What a cursor is a picture of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Shape {
+    Icon(CursorIcon),
+    /// Mesmerize: this file of the theme (some X11 shapes have no [`CursorIcon`]).
+    File(PathBuf),
+}
+
+/// The pictures of a cursor theme by a hash of their pixels, read on a thread of its own. Clients that do not ask
+/// for a shape by name (GTK 3, everything on Xwayland) send a copy of the theme's picture instead.
+type KnownPictures = Arc<OnceLock<HashMap<u64, PathBuf>>>;
+
+fn picture_hash(width: usize, rows: impl Iterator<Item = impl AsRef<[u8]>>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    width.hash(&mut hasher);
+    for row in rows {
+        hasher.write(row.as_ref());
+    }
+    hasher.finish()
+}
+
+fn read_pictures(theme: &CursorTheme) -> KnownPictures {
+    let known = KnownPictures::default();
+    let Some(folder) = theme.load_icon("left_ptr").and_then(|path| path.parent().map(PathBuf::from)) else {
+        return known;
+    };
+    let result = known.clone();
+    let read = move || {
+        let mut pictures = HashMap::new();
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            // the other names of a shape are links to it
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let images = std::fs::read(entry.path()).ok().and_then(|data| parse_xcursor(&data));
+            for image in images.into_iter().flatten().filter(|image| image.width > 0) {
+                let width = image.width as usize;
+                pictures.insert(picture_hash(width, image.pixels_rgba.chunks_exact(4 * width)), entry.path());
+            }
+        }
+        _ = result.set(pictures);
+    };
+    if let Err(err) = std::thread::Builder::new().name("cursor-theme".into()).spawn(read) {
+        warn!(?err, "Cannot read the cursor theme for its glass");
+    }
+    known
+}
+
+/// The theme file that `surface` shows a copy of, remembered until the client sends another picture.
+fn known_picture(surface: &wl_surface::WlSurface, known: &KnownPictures) -> Option<PathBuf> {
+    type Seen = Mutex<Option<(CommitCounter, Option<PathBuf>)>>;
+    let pictures = known.get()?;
+    let (commit, buffer) =
+        with_renderer_surface_state(surface, |state| (state.current_commit(), state.buffer().cloned()))?;
+    let seen = with_states(surface, |states| {
+        states.data_map.get_or_insert_threadsafe::<Seen, _>(Default::default).lock().unwrap().clone()
+    });
+    if let Some((_, file)) = seen.filter(|(at, _)| *at == commit) {
+        return file;
+    }
+    let file = with_buffer_contents(&*buffer?, |data, len, info| {
+        let (width, height) = (usize::try_from(info.width).ok()?, usize::try_from(info.height).ok()?);
+        let (stride, offset) = (usize::try_from(info.stride).ok()?, usize::try_from(info.offset).ok()?);
+        // no cursor of a theme is larger, and a client's picture is hashed once for each commit
+        if info.format != wl_shm::Format::Argb8888 || !(1..=512).contains(&width) || !(1..=512).contains(&height) {
+            return None;
+        }
+        if stride < 4 * width || offset.checked_add(stride.checked_mul(height)?)? > len {
+            return None;
+        }
+        // copied row by row: the client may write to this memory at any time
+        let rows = (0..height).map(|y| {
+            let mut row = vec![0u8; 4 * width];
+            unsafe { std::ptr::copy_nonoverlapping(data.add(offset + y * stride), row.as_mut_ptr(), row.len()) };
+            row
+        });
+        pictures.get(&picture_hash(width, rows)).cloned()
+    })
+    .ok()
+    .flatten();
+    with_states(surface, |states| {
+        *states.data_map.get_or_insert_threadsafe::<Seen, _>(Default::default).lock().unwrap() =
+            Some((commit, file.clone()));
+    });
+    file
+}
+
 /// A rasterized cursor frame, keyed by `(shape, pixel size, frame index)`.
 struct CachedFrame {
-    key: (CursorIcon, u32, usize),
+    key: (Shape, u32, usize),
     image: Image,
+    /// Mesmerize: the outline for the glass body, and its texture in the renderer that drew it last.
+    mask: Option<pointer_glass::Mask>,
+    mask_texture: Option<(ContextId<GlesTexture>, GlesTexture)>,
     buffer: MemoryRenderBuffer,
     unmagnified: bool,
+}
+
+impl CachedFrame {
+    /// The outline texture and thickness for the glass body: `Some(None)` for the arrow, which needs none, `None` if
+    /// there is no texture to be had.
+    fn mask_for<R: AsGlowRenderer>(&mut self, renderer: &mut R) -> Option<Option<(GlesTexture, f32)>> {
+        let Some(mask) = &self.mask else {
+            return Some(None);
+        };
+        let context = renderer.glow_renderer().context_id();
+        if self.mask_texture.as_ref().is_none_or(|(id, _)| *id != context) {
+            let size = Size::from((self.image.width as i32, self.image.height as i32));
+            let texture = mask_texture(renderer, mask, size)
+                .inspect_err(|err| warn!(?err, "No outline for the glass pointer"))
+                .ok()?;
+            self.mask_texture = Some((context, texture));
+        }
+        self.mask_texture.as_ref().map(|(_, texture)| Some((texture.clone(), mask.thickness)))
+    }
 }
 
 /// One sampled pointer position on the recent motion path.
@@ -560,11 +683,25 @@ impl CursorStateInner {
     }
 
     pub fn get_named_cursor(&mut self, shape: CursorIcon) -> &Cursor {
+        self.get_cursor(&Shape::Icon(shape))
+    }
+
+    fn get_cursor(&mut self, shape: &Shape) -> &Cursor {
         let cursor_theme = &self.cursor_theme;
         let cursor_size = self.cursor_size;
-        self.cursors
-            .entry(shape)
-            .or_insert_with(|| Cursor::load(cursor_theme, shape, cursor_size))
+        self.cursors.entry(shape.clone()).or_insert_with(|| {
+            let icon = match shape {
+                Shape::Icon(icon) => *icon,
+                Shape::File(path) => {
+                    let images = std::fs::read(path).ok().and_then(|data| parse_xcursor(&data));
+                    if let Some(images) = images.filter(|images| !images.is_empty()) {
+                        return Cursor { kind: CursorKind::Xcursor(images), size: cursor_size };
+                    }
+                    CursorIcon::Default
+                }
+            };
+            Cursor::load(cursor_theme, icon, cursor_size)
+        })
     }
 
     pub fn size(&self) -> u32 {
@@ -578,6 +715,7 @@ impl CursorStateInner {
         self.cursor_theme = theme;
         self.cursor_size = size;
         self.cursors.clear();
+        self.known = None;
         self.image_cache.clear();
         self.current_image = None;
     }
@@ -770,6 +908,7 @@ impl CursorStateInner {
             glass_blur: Default::default(),
 
             cursors: HashMap::new(),
+            known: None,
             current_image: None,
             image_cache: Vec::new(),
 
@@ -835,20 +974,32 @@ pub fn draw_cursor<R>(
         CursorImageStatus::Named(named_cursor) => Some(named_cursor),
         _ => None,
     });
-    if let Some(current_cursor) = named_cursor {
-        if !draw_default && current_cursor == CursorIcon::Default {
-            return;
-        }
+    if !draw_default && named_cursor == Some(CursorIcon::Default) {
+        return;
+    }
 
-        // Mesmerize: the kite pointer has a glass body while it is drawn into the frame.
-        // Only the arrow: the lens is cut to its outline. Other shapes keep the theme's look.
-        let kite_theme = crate::backend::render::glass::current().kite(&state.cursor_theme_name);
+    // Mesmerize: the kite pointer has a glass body while it is drawn into the frame, all of its shapes, also those
+    // that a client copied from the theme.
+    let kite_theme = glass::current().kite(&state.cursor_theme_name);
+    let shape = match (named_cursor, &cursor_status) {
+        (Some(icon), _) => Some(Shape::Icon(icon)),
+        (None, CursorImageStatus::Surface(surface)) if kite_theme.is_some() => {
+            let known = state.known.get_or_insert_with(|| read_pictures(&state.cursor_theme));
+            known_picture(surface, known).map(Shape::File)
+        }
+        _ => None,
+    };
+    if let Some(current_cursor) = shape {
         if kite_theme != state.glass_images {
             state.glass_images = kite_theme;
             state.image_cache.clear();
             state.current_image = None;
         }
-        let kite = kite_theme.filter(|_| current_cursor == CursorIcon::Default);
+        let kite = kite_theme;
+        let arrow = match &current_cursor {
+            Shape::Icon(icon) => *icon == CursorIcon::Default,
+            Shape::File(path) => path.file_name().is_some_and(|name| name == "left_ptr"),
+        };
 
         let output_scale = scale.x.max(scale.y);
         let integer_scale = (output_scale * buffer_scale).ceil() as u32;
@@ -858,7 +1009,7 @@ pub fn draw_cursor<R>(
         // Pick the frame to display without rasterizing, so a cache hit avoids
         // any SVG rendering. The `&Cursor` borrow is scoped to this block.
         let frame_idx = {
-            let cursor = state.get_named_cursor(current_cursor);
+            let cursor = state.get_cursor(&current_cursor);
             cursor.frame_index(size_px, time.as_millis())
         };
         let key = (current_cursor, size_px, frame_idx);
@@ -868,11 +1019,17 @@ pub fn draw_cursor<R>(
             Some(index) => index,
             None => {
                 let mut image = {
-                    let cursor = state.get_named_cursor(current_cursor);
+                    let cursor = state.get_cursor(&key.0);
                     cursor.render_frame(size_px, frame_idx)
                 };
+                let mut mask = None;
                 if let Some(body) = kite {
-                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba, body);
+                    if arrow {
+                        glass::kite_image(&mut image.pixels_rgba, body);
+                    } else {
+                        mask = Some(pointer_glass::mask(&image.pixels_rgba, image.width as usize));
+                        pointer_glass::relief(&mut image.pixels_rgba, body);
+                    }
                 }
                 let actual_scale = (image.size / state.size()).max(1);
                 let buffer = MemoryRenderBuffer::from_slice(
@@ -886,6 +1043,8 @@ pub fn draw_cursor<R>(
                 state.image_cache.push(CachedFrame {
                     key,
                     image,
+                    mask,
+                    mask_texture: None,
                     buffer,
                     unmagnified: size_px == unmagnified_px,
                 });
@@ -935,12 +1094,14 @@ pub fn draw_cursor<R>(
         // below the image: the backdrop, bent by the lens and cut to the pointer's outline
         if kite.is_some()
             && blur_strength > 0
+            && let Some(mask) = state.image_cache[index].mask_for(renderer)
             && let Ok(Some(body)) = BlurElement::kite(
                 renderer,
                 &mut state.glass_blur,
                 kite_geometry,
                 output_scale,
                 blur_strength.clamp(1, 2),
+                mask,
             )
         {
             push(
