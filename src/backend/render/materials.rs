@@ -234,8 +234,8 @@ const STAGE: &str = r"    {
         float grain = lens3.w;
         vec2 cut = vec2(0.0);
 #if MATERIAL == 8
-        // the pointer is cut from a plate that flashes; the first one is dark
-        if (lens3.y > 0.5) cut = vec2(368.0, 40.0);
+        // the pointer is cut where some plate flashes at every angle of the sweep
+        if (lens3.y > 0.5) cut = vec2(1040.0, 720.0);
 #endif
         color = vec4(mat_shade(local * grain + cut, size * grain, box.x * grain, box.yz,
             (v_coords * extent + shift) * grain, extent * grain), 1.0) * clip;

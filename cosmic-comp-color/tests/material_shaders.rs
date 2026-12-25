@@ -51,7 +51,12 @@ impl Pane {
         let m = self.margin as f32;
         let to_geo = [sx, 0.0, 0.0, 0.0, sy, 0.0, -m / geo.0, -m / geo.1, 1.0];
         let off = DecodeUniforms::OFF;
-        let grain = if self.pointer { 4.0 } else { 1.0 };
+        // as KITE_GRAIN and KITE_GRAIN_LABRADORITE in glass.rs
+        let grain = match self.name() {
+            _ if !self.pointer => 1.0,
+            "labradorite" => 9.0,
+            _ => 4.0,
+        };
         let values = vec![
             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
             ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
@@ -270,6 +275,47 @@ fn the_pointer_is_made_of_every_material() {
             let mean = d.iter().sum::<f32>() / d.len() as f32;
             println!("{:<20} pointer: {} px, {mean:.3} from the wallpaper", pane.name(), d.len());
             assert!(d.len() > 700 && mean > 0.01, "{}: {} px, {mean}", pane.name(), d.len());
+        }
+    });
+}
+
+/// Labradorite's pointer is never a dark blot: some plate on it flashes at every angle of the sweep.
+/// `POINTER_PICTURES=DIR` writes one sweep, 270 pictures, as DIR/NNN.ppm.
+#[test]
+#[ignore = "requires EGL"]
+fn the_labradorite_pointer_always_flashes() {
+    let _guard = common::lock();
+    Gpu::on_every_node(|_, gpu| {
+        gpu.table = table();
+        let at = |view: f32| Pane {
+            size: (24, 24),
+            margin: 20,
+            pointer: true,
+            baked: false,
+            view,
+            ..Pane::new(Material::from_key("labradorite"))
+        };
+        let wallpaper = at(0.0).wallpaper();
+        let mut least = f32::MAX;
+        for step in 0..=20 {
+            let picture = at(step as f32 / 10.0 - 1.0).draw(gpu, &wallpaper, 1).0;
+            let body: Vec<_> = picture.iter().filter(|p| p[3] > 0.99).collect();
+            let blue = body.iter().filter(|p| p[2] > 0.45 && p[2] > p[0] + 0.15).count();
+            let part = blue as f32 / body.len() as f32;
+            println!("view {:>4.1}: {:.0} % of the body flashes", step as f32 / 10.0 - 1.0, 100.0 * part);
+            least = least.min(part);
+        }
+        assert!(least > 0.10, "dark at some angle: {least}");
+        if let Ok(dir) = std::env::var("POINTER_PICTURES") {
+            for n in 0..270 {
+                let pane = at((n as f32 / 270.0 * std::f32::consts::TAU).sin());
+                let picture = pane.draw(gpu, &wallpaper, 1).0;
+                let mut out = b"P6\n64 64\n255\n".to_vec();
+                for (p, b) in picture.iter().zip(&wallpaper) {
+                    out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
+                }
+                std::fs::write(format!("{dir}/{n:03}.ppm"), out).unwrap();
+            }
         }
     });
 }

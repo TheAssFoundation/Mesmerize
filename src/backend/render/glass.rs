@@ -98,6 +98,8 @@ const KITE_BODY: f32 = 0.34;
 const KITE_BODY_STONE: f32 = 0.08;
 /// A stone's grain is made for panels and wider than the pointer: there it is this much finer.
 const KITE_GRAIN: f32 = 4.0;
+/// Labradorite's plates are large and each flashes at its own angle: finer, so that one of them always does.
+const KITE_GRAIN_LABRADORITE: f32 = 9.0;
 
 /// Make the body of the kite pointer image see-through and keep its dark outline and its light
 /// facet lines. `bgra`: premultiplied B, G, R, A bytes; `body`: how much of the body stays.
@@ -168,7 +170,7 @@ impl Glass {
     /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, grain.
     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
-        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, if look.kite { KITE_GRAIN } else { 1.0 }]
+        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, self.grain(look)]
     }
 
     /// Whether the pointer of cursor theme `theme` gets a glass body now, and how much of its image's body
@@ -183,6 +185,15 @@ impl Glass {
         if look.kite && self.material.is_none() { Glass { lens: true, ..self } } else { self }
     }
 
+    /// How much finer than on a panel the grain of the stone is.
+    fn grain(&self, look: Look) -> f32 {
+        match self.material {
+            _ if !look.kite => 1.0,
+            Some(material) if material.key() == "labradorite" => KITE_GRAIN_LABRADORITE,
+            _ => KITE_GRAIN,
+        }
+    }
+
     /// Whether the text on the surface being drawn is light.
     fn dark_here(&self) -> bool {
         ON_PANEL.get().and_then(|panel| self.panels_dark[panel]).unwrap_or(self.dark)
@@ -194,7 +205,7 @@ impl Glass {
             self.refraction / REFRACTION,
             self.aberration / ABERRATION,
             if self.dark_here() { 1.0 } else { 0.0 },
-            if look.kite { KITE_GRAIN } else { 1.0 } / scale.max(0.01) as f32,
+            self.grain(look) / scale.max(0.01) as f32,
         ]
     }
 
