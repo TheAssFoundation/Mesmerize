@@ -54,7 +54,8 @@ if [ "$NESTED_HOST" = headless ]; then
   [ -x "$HEADLESS" ] || { echo "refusing: no headless host at $HEADLESS" >&2; exit 1; }
   mkdir -m700 "$S/hostrun"
   XDG_RUNTIME_DIR="$S/hostrun" "$HEADLESS" "$S/hostsock" > "$OUT/headless.log" 2>&1 & hp=$!
-  trap 'kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; rm -rf -- "$S"' EXIT
+  # the host leaves when its child does
+  trap 'kill -TERM "$(cat "$S/hostsock.pid")" 2>/dev/null || kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; rm -rf -- "$S"' EXIT
   for _ in $(seq 75); do [ -s "$S/hostsock" ] && break; sleep 0.2; done
   [ -s "$S/hostsock" ] || { echo "the headless host did not start, see $OUT/headless.log" >&2; exit 1; }
   HOSTWL=$(cat "$S/hostsock"); NESTED_HOST=xwayland
