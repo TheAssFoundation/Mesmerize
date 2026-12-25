@@ -81,7 +81,7 @@ use smithay::{
         },
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Clock, Monotonic, Physical, Point, Rectangle, Transform},
+    utils::{Clock, Monotonic, Physical, Point, Rectangle, Time, Transform},
     wayland::{
         dmabuf::{DmabufFeedbackBuilder, get_dmabuf},
         image_copy_capture::{
@@ -193,6 +193,8 @@ pub struct SurfaceThreadState {
     /// Why the output is or is not paced, as last logged.
     pace_reason: &'static str,
     frame_callback_seq: usize,
+    /// Start of a drawn frame that had nothing new to show; it counts as shown at the next (estimated) vblank.
+    empty_frame: Option<Time<Monotonic>>,
     thread_sender: Sender<SurfaceCommand>,
 
     output: Output,
@@ -357,6 +359,8 @@ const HDR_MAX_FAILURES: u8 = 3;
 
 #[derive(Debug)]
 pub enum SurfaceCommand {
+    /// A frame started at this time is on its way to the display.
+    FrameShown(Time<Monotonic>),
     SendFrames(usize),
     RenderStates(RenderElementStates),
     /// What clients and the `hdr_state` key may know about the output's HDR
@@ -414,6 +418,9 @@ impl Surface {
         let output_clone = output.clone();
         let thread_token = evlh
             .insert_source(rx2, move |command, _, state| match command {
+                Event::Msg(SurfaceCommand::FrameShown(latched)) => {
+                    state.frame_shown(&output_clone, latched);
+                }
                 Event::Msg(SurfaceCommand::SendFrames(sequence)) => {
                     if output_clone.mirroring().is_some() {
                         return;
@@ -737,6 +744,7 @@ fn surface_thread(
         sweep: None,
         pace_reason: "",
         frame_callback_seq: 0,
+        empty_frame: None,
         thread_sender,
 
         output,
@@ -1383,6 +1391,10 @@ impl SurfaceThreadState {
             feedback.presented(clock, refresh, sequence as u64, flags);
 
             self.timings.presented(clock);
+            crate::wayland::handlers::frame_pacing::set_frame_time(
+                &self.output,
+                self.timings.avg_frametime(timings::SAMPLE_TIME_WINDOW),
+            );
 
             while let Ok(pending_image_copy_data) = frames.recv() {
                 pending_image_copy_data.send_success_when_ready(
@@ -1415,6 +1427,9 @@ impl SurfaceThreadState {
 
     #[profiling::function]
     fn on_estimated_vblank(&mut self, force: bool) {
+        if let Some(latched) = self.empty_frame.take() {
+            self.send_frame_shown(latched);
+        }
         match mem::replace(&mut self.state, QueueState::Idle) {
             QueueState::Idle => unreachable!(),
             QueueState::Queued(_) => unreachable!(),
@@ -1525,6 +1540,7 @@ impl SurfaceThreadState {
         let Some(compositor) = self.compositor.as_mut() else {
             return Ok(());
         };
+        let latched = self.clock.now();
 
         let render_node = render_node_for_output(
             self.mirroring.as_ref().unwrap_or(&self.output),
@@ -2041,11 +2057,14 @@ impl SurfaceThreadState {
                         }
 
                         if x.is_ok() {
+                            self.empty_frame = None;
+                            self.send_frame_shown(latched);
                             if self.mirroring.is_none() {
                                 self.frame_callback_seq = self.frame_callback_seq.wrapping_add(1);
                                 self.send_frame_callbacks();
                             }
                         } else {
+                            self.empty_frame = Some(latched);
                             // we don't expect a vblank
                             let _ = self.vblank_frame.take();
 
@@ -2123,6 +2142,10 @@ impl SurfaceThreadState {
     fn update_screen_filter(&mut self, filter_config: ScreenFilter) {
         self.screen_filter = filter_config;
         self.postprocess_textures.clear();
+    }
+
+    fn send_frame_shown(&self, latched: Time<Monotonic>) {
+        let _ = self.thread_sender.send(SurfaceCommand::FrameShown(latched));
     }
 
     fn send_frame_callbacks(&mut self) {
