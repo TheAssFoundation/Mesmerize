@@ -93,12 +93,12 @@ impl Manifest {
             .push(XMLNode::Element(text_element("name", &self.name)));
         component.children.push(XMLNode::Element(text_element(
             "summary",
-            "Cosmic theme bundle",
+            "Mesmerize theme bundle",
         )));
         let mut description = Element::new("description");
         description.children.push(XMLNode::Element(text_element(
             "p",
-            "A COSMIC theme bundle carrying the complete look for one mode: the theme, its builder settings, and the background it is shown with.",
+            "A Mesmerize theme bundle carrying the complete look for one mode: the theme, its builder settings, and the background it is shown with.",
         )));
         component.children.push(XMLNode::Element(description));
         component.children.push(XMLNode::Element(text_element(

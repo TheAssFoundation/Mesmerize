@@ -1,11 +1,11 @@
 [Desktop Entry]
-Name=COSMIC Settings
-Comment=Settings application for COSMIC.
+Name=Mesmerize Settings
+Comment=Settings application for Mesmerize.
 Type=Application
 Exec=cosmic-settings
 Terminal=false
 Categories=COSMIC
-Keywords=COSMIC;Settings;
+Keywords=Mesmerize;Settings;
 OnlyShowIn=COSMIC
 Icon=com.system76.CosmicSettings
 StartupNotify=true

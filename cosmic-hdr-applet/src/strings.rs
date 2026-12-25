@@ -6,7 +6,7 @@
 pub const APP_ID: &str = "cosmic-hdr-applet";
 
 pub const TOOLTIP: &str = "HDR";
-pub const NO_HDR_SESSION: &str = "HDR needs the COSMIC (HDR) session. Pick it at the login screen.";
+pub const NO_HDR_SESSION: &str = "HDR needs the Mesmerize session. Pick it at the login screen.";
 pub const NO_DISPLAY: &str = "No connected display can do HDR.";
 pub const REFUSED: &str = "HDR could not be switched on for this display.";
 pub const UNREADABLE: &str = "The stored HDR settings cannot be read, so they are not changed here. Run “cosmic-hdr” in a terminal for details.";

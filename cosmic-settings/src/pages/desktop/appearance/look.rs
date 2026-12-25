@@ -248,7 +248,7 @@ pub fn load(cosmic_icons: String, cosmic_cursor: Option<String>, cosmic_style: S
     let gtk_current = gsettings("gtk-theme");
     let toolkits = vec![
         Toolkit {
-            name: "COSMIC",
+            name: "Mesmerize",
             icons: cosmic_icons,
             cursor: cosmic_cursor.unwrap_or_default(),
             style: cosmic_style,
@@ -458,7 +458,7 @@ pub fn match_cosmic(icons: &str, cursor: Option<&str>) -> Result<(), String> {
 fn write_xcursor_default(dir: &Path, cursor: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let text =
-        format!("[Icon Theme]\nName=Default\nComment=Set by COSMIC Settings\nInherits={cursor}\n");
+        format!("[Icon Theme]\nName=Default\nComment=Set by Mesmerize Settings\nInherits={cursor}\n");
     let tmp = dir.join(".index.theme.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dir.join("index.theme")).map_err(|e| e.to_string())
@@ -561,13 +561,13 @@ mod tests {
             style: String::new(),
         };
         let all = [
-            t("COSMIC", "Mineral-Glass-Icons-Dark", "MineralKiteMesh"),
+            t("Mesmerize", "Mineral-Glass-Icons-Dark", "MineralKiteMesh"),
             t("GTK", "MacTahoe-Icons", "MineralKiteMesh"),
             t("KDE/Qt", "Mineral-Glass-Icons-Dark", ""),
             t("X11 pointer", "", "MineralKiteMesh"),
         ];
         assert_eq!(mismatches(&all), ["GTK"]);
-        let same = [t("COSMIC", "A", ""), t("GTK", "A", "Whatever")];
+        let same = [t("Mesmerize", "A", ""), t("GTK", "A", "Whatever")];
         assert!(mismatches(&same).is_empty());
     }
 
@@ -597,7 +597,7 @@ mod tests {
         };
         let mut look = Look {
             toolkits: vec![
-                tk("COSMIC", "Icons-Dark", "Kite", ""),
+                tk("Mesmerize", "Icons-Dark", "Kite", ""),
                 tk("GTK", "Icons-Dark", "Kite", "adw-gtk3-dark"),
                 tk("KDE/Qt", "Icons-Dark", "Kite", "MineralGlassDark"),
                 tk("X11 pointer", "", "Kite", ""),

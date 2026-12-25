@@ -190,7 +190,7 @@ impl Info {
                 first.make_ascii_uppercase();
             }
             info.desktop_environment = if session.eq_ignore_ascii_case("COSMIC") {
-                format!("COSMIC {}", env!("CARGO_PKG_VERSION"))
+                format!("Mesmerize {}", env!("CARGO_PKG_VERSION"))
             } else {
                 session
             };

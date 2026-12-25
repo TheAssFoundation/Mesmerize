@@ -1,4 +1,4 @@
-app = Impostazioni di COSMIC
+app = Impostazioni di Mesmerize
 dbus-connection-error = Connessione a DBus fallita
 ok = OK
 unknown = Sconosciuto
@@ -285,7 +285,7 @@ control-tint = Tinta per componenti di controllo
 frosted = Effetto "vetro smerigliato" per l'interfaccia
     .desc = Applica un effetto di sfocatura al pannello, la barra delle applicazioni, gli applet, il launcher e la libreria della applicazioni.
 enable-export = Applica questo tema alle app GNOME.
-    .desc = Non tutte le applicazioni supportano l'auto-switch. Le app Non-COSMIC potrebbero dover essere riavviate dopo aver cambiato tema.
+    .desc = Non tutte le applicazioni supportano l'auto-switch. Le app Non-Mesmerize potrebbero dover essere riavviate dopo aver cambiato tema.
 icon-theme = Tema icone
     .desc = Applica icone differenti alle applicazioni.
 text-tint = Tinta per il testo dell'interfaccia

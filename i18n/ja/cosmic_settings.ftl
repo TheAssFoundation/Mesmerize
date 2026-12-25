@@ -1,4 +1,4 @@
-app = COSMIC設定
+app = Mesmerize設定
 unknown = 不明
 
 ## Network & Wireless
@@ -92,7 +92,7 @@ desktop = デスクトップ
 ## Desktop: 外観
 
 appearance = 外観
-    .desc = アクセントカラーとCOSMICのテーマ。
+    .desc = アクセントカラーとMesmerizeのテーマ。
 accent-color = アクセントカラー
 app-background = アプリケーションおよびウィンドウの背景
 auto = 自動的
@@ -124,7 +124,7 @@ control-tint = コントロールコンポーネントティント
 frosted = システムインターフェイスのすりガラス効果
     .desc = パネル、ドック、アプレット、ランチャー、アプリケーションライブラリの背景をぼかします。
 enable-export = このテーマをGNOMEアプリケーションに適用
-    .desc = あるツールキットは自動的な切り替えをサポートしません。 テーマを切り替えると、非COSMICのアプリケーションは再起動が必要の可能性があります。
+    .desc = あるツールキットは自動的な切り替えをサポートしません。 テーマを切り替えると、非Mesmerizeのアプリケーションは再起動が必要の可能性があります。
 icon-theme = アイコンテーマ
     .desc = アプリケーションに他のテーマを適用します。
 text-tint = インターフェイステキストヒント
