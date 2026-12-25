@@ -46,6 +46,7 @@ fn named(id: &str, bus_name: &str) -> ServiceDef {
 			readiness: Readiness::DbusName(bus_name.to_string()),
 			probe: HealthProbe::DbusPing(bus_name.to_string()),
 			requires: Vec::new(),
+			starts_first: false,
 			// Not restarted on a failing probe until that has been
 			// qualified on a real session: reported as degraded instead.
 			restart_on_hang: false,
@@ -114,6 +115,19 @@ fn osd() -> ServiceDef {
 	def
 }
 
+/// Every other component asks this daemon for its settings watchers as soon as
+/// it starts. Started in the same millisecond, they asked before the daemon had
+/// its bus name: at every login each logged "Failed to create watcher" for each
+/// of its settings, and did not see changes until a later retry.
+fn settings_daemon() -> ServiceDef {
+	let mut def = named(
+		"cosmic-settings-daemon",
+		"com.system76.CosmicSettingsDaemon",
+	);
+	def.spec.starts_first = true;
+	def
+}
+
 /// In start order (the order upstream cosmic-session uses).
 pub fn session_services() -> Vec<ServiceDef> {
 	let mut screen_reader = unnamed(SCREEN_READER);
@@ -122,10 +136,7 @@ pub fn session_services() -> Vec<ServiceDef> {
 	screen_reader.spec.autostart = false;
 
 	vec![
-		named(
-			"cosmic-settings-daemon",
-			"com.system76.CosmicSettingsDaemon",
-		),
+		settings_daemon(),
 		notifications(),
 		with_peer(
 			unnamed("cosmic-panel"),

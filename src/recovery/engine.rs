@@ -14,6 +14,8 @@ pub type Millis = u64;
 
 pub const SIGKILL: i32 = 9;
 pub const SIGTERM: i32 = 15;
+/// What a service waits on (`waiting_on`) while the first ones come up.
+pub const START_ORDER: &str = "start order";
 const SIGHUP: i32 = 1;
 const SIGINT: i32 = 2;
 const SIGQUIT: i32 = 3;
@@ -45,6 +47,8 @@ pub struct Policy {
 	pub quarantine_retry_cap_ms: Millis,
 	/// A started service that is not ready after this long is degraded.
 	pub ready_timeout_ms: Millis,
+	/// How long the rest of the session waits for the `starts_first` services.
+	pub first_start_ms: Millis,
 	/// SIGTERM is followed by SIGKILL after this long.
 	pub stop_timeout_ms: Millis,
 	/// Time between health probes of one service.
@@ -71,6 +75,7 @@ impl Default for Policy {
 			quarantine_retry_ms: 300_000,
 			quarantine_retry_cap_ms: 3_600_000,
 			ready_timeout_ms: 15_000,
+			first_start_ms: 1_000,
 			stop_timeout_ms: 3_000,
 			probe_interval_ms: 15_000,
 			probe_timeout_ms: 2_000,
@@ -283,6 +288,10 @@ pub struct Spec {
 	pub probe: HealthProbe,
 	/// Other managed services that must be ready first.
 	pub requires: Vec<String>,
+	/// Started ahead of the rest of the session. The others wait until it is
+	/// ready, but only for `Policy::first_start_ms`: this is an order, not a
+	/// dependency, and a broken service must not hold up the desktop.
+	pub starts_first: bool,
 	/// Restart when the probe keeps failing. Off: mark degraded and report.
 	pub restart_on_hang: bool,
 	/// Exit statuses the service documents as "bad configuration".
@@ -376,6 +385,8 @@ pub struct Engine {
 	/// Start order, as declared.
 	order: Vec<String>,
 	session_ending: bool,
+	/// While the `starts_first` services come up: when the others start anyway.
+	first_start_until: Option<Millis>,
 	/// The user's switch. Off: a failed service is recorded and reported, and
 	/// stays down until it is started by hand or the switch is on again.
 	protection: bool,
@@ -393,6 +404,7 @@ impl Engine {
 			services,
 			order,
 			session_ending: false,
+			first_start_until: None,
 			protection: true,
 		}
 	}
@@ -451,6 +463,7 @@ impl Engine {
 				[s.deadline, reset, prolonged]
 			})
 			.flatten()
+			.chain(self.first_start_until)
 			.min()
 	}
 
@@ -507,22 +520,55 @@ impl Engine {
 	pub fn start_session(&mut self, now: Millis) -> Vec<Action> {
 		let mut out = Vec::new();
 		self.session_ending = false;
-		for id in self.order.clone() {
-			let s = &self.services[&id];
-			if s.desired == Desired::Running
-				&& matches!(
-					s.phase,
-					Phase::Idle
-						| Phase::Stopped
-						| Phase::Finished
-						| Phase::WaitingDependency
-						| Phase::Quarantined
-						| Phase::Backoff
-				) {
+		self.first_start_until = None;
+		let (first, rest): (Vec<String>, Vec<String>) = self
+			.order
+			.iter()
+			.filter(|id| {
+				let s = &self.services[*id];
+				s.desired == Desired::Running
+					&& matches!(
+						s.phase,
+						Phase::Idle
+							| Phase::Stopped
+							| Phase::Finished
+							| Phase::WaitingDependency
+							| Phase::Quarantined
+							| Phase::Backoff
+					)
+			})
+			.cloned()
+			.partition(|id| self.services[id].spec.starts_first);
+		for id in &first {
+			self.launch(id, now, &mut out);
+		}
+		if first.is_empty() {
+			for id in rest {
 				self.launch(&id, now, &mut out);
+			}
+		} else {
+			self.first_start_until = Some(now + self.policy.first_start_ms);
+			for id in rest {
+				if let Some(s) = self.services.get_mut(&id) {
+					s.waiting_on = vec![START_ORDER.to_string()];
+					s.set(Phase::WaitingDependency, now, None);
+				}
 			}
 		}
 		out
+	}
+
+	/// The `starts_first` services are ready, or have had their time: start
+	/// the rest of the session, in the declared order.
+	fn finish_first_start(&mut self, now: Millis, out: &mut Vec<Action>) {
+		self.first_start_until = None;
+		for id in self.order.clone() {
+			let s = &self.services[&id];
+			if s.phase == Phase::WaitingDependency && s.waiting_on.iter().any(|w| w == START_ORDER)
+			{
+				self.launch(&id, now, out);
+			}
+		}
 	}
 
 	/// A dependency outside the managed set is available again.
@@ -546,6 +592,7 @@ impl Engine {
 	pub fn end_session(&mut self, now: Millis) -> Vec<Action> {
 		let mut out = Vec::new();
 		self.session_ending = true;
+		self.first_start_until = None;
 		let stop_timeout = self.policy.stop_timeout_ms;
 		for s in self.services.values_mut() {
 			match s.phase {
@@ -706,6 +753,12 @@ impl Engine {
 			.collect();
 		for dep in waiting {
 			self.launch(&dep, now, &mut out);
+		}
+		if self.first_start_until.is_some()
+			&& self.services.values().all(|s| {
+				!s.spec.starts_first || s.desired == Desired::Stopped || s.phase == Phase::Ready
+			}) {
+			self.finish_first_start(now, &mut out);
 		}
 		// A dependency is back: quarantined dependants get another go.
 		let quarantined: Vec<String> = self
@@ -912,6 +965,9 @@ impl Engine {
 	/// Timers.
 	pub fn tick(&mut self, now: Millis) -> Vec<Action> {
 		let mut out = Vec::new();
+		if self.first_start_until.is_some_and(|until| now >= until) {
+			self.finish_first_start(now, &mut out);
+		}
 		let ids: Vec<String> = self.order.clone();
 		for id in ids {
 			let reset_due = self.reset_due(&self.services[&id]);

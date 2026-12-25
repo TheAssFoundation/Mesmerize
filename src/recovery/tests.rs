@@ -11,6 +11,7 @@ fn spec(id: &str) -> Spec {
 		readiness: Readiness::DbusName(format!("test.{id}")),
 		probe: HealthProbe::DbusPing(format!("test.{id}")),
 		requires: Vec::new(),
+		starts_first: false,
 		restart_on_hang: false,
 		config_exit_codes: vec![78],
 		autostart: true,
@@ -521,6 +522,71 @@ fn slow_start_is_degraded_not_killed() {
 	let actions = sim.engine.ready("a", sim.now);
 	sim.apply(actions);
 	assert_eq!(sim.phase("a"), Phase::Ready);
+}
+
+fn first(id: &str) -> Spec {
+	Spec {
+		starts_first: true,
+		..spec(id)
+	}
+}
+
+#[test]
+fn the_rest_of_the_session_starts_when_the_first_service_is_ready() {
+	let mut sim = Sim::new(vec![spec("b"), first("a"), spec("c")]);
+	sim.auto_healthy = false;
+	sim.start();
+	assert_eq!(sim.spawn_count("a"), 1);
+	assert_eq!(sim.spawn_count("b") + sim.spawn_count("c"), 0);
+	sim.advance(70);
+	let actions = sim.engine.ready("a", sim.now);
+	sim.apply(actions);
+	assert_eq!(
+		sim.spawns,
+		[(0, "a".into()), (70, "b".into()), (70, "c".into())]
+	);
+	// A later restart of "a" is its own business.
+	sim.die("a", signal(11));
+	sim.advance(60_000);
+	assert_eq!(sim.spawn_count("b"), 1);
+}
+
+#[test]
+fn a_first_service_that_never_gets_ready_does_not_hold_up_the_session() {
+	// It hangs before it is ready ...
+	let mut sim = Sim::new(vec![first("a"), spec("b")]);
+	sim.auto_healthy = false;
+	sim.start();
+	sim.advance(sim.engine.policy.first_start_ms - 1);
+	assert_eq!(sim.spawn_count("b"), 0);
+	sim.advance(1);
+	assert_eq!(sim.spawn_count("b"), 1);
+
+	// ... or is not installed.
+	let mut sim = Sim::new(vec![first("a"), spec("b")]);
+	sim.unspawnable.insert("a".to_string());
+	sim.start();
+	sim.advance(sim.engine.policy.first_start_ms);
+	assert_eq!(sim.spawn_count("b"), 1);
+}
+
+#[test]
+fn a_logout_while_the_first_service_comes_up_starts_nothing_more() {
+	let mut sim = Sim::new(vec![first("a"), spec("b")]);
+	sim.auto_healthy = false;
+	sim.start();
+	let actions = sim.engine.end_session(sim.now);
+	sim.apply(actions);
+	sim.advance(60_000);
+	assert_eq!(sim.spawn_count("b"), 0);
+	assert_eq!(sim.phase("b"), Phase::Stopped);
+	sim.die("a", signal(15));
+	// The next session starts in the same order.
+	sim.start();
+	assert_eq!((sim.spawn_count("a"), sim.spawn_count("b")), (2, 0));
+	let actions = sim.engine.ready("a", sim.now);
+	sim.apply(actions);
+	assert_eq!(sim.spawn_count("b"), 1);
 }
 
 #[test]
