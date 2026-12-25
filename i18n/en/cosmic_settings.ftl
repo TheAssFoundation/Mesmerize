@@ -694,6 +694,10 @@ auto-hdr = Auto HDR
     .app-closed = Not open
     .reset = Reset to recommended
 
+tearing = Fullscreen games
+    .enable = Allow tearing
+    .enable-desc = Shows frames at once, for the quickest response in games that turn vertical sync off. The picture can split into bands while it moves. Not used on the desktop, or while variable refresh rate is on.
+
 scheduling = Scheduling
     .manual = Manual schedule
 
