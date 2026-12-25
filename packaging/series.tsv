@@ -1,6 +1,6 @@
 # name	upstream URL	base revision	patch folder	local checkout	resulting tree (git write-tree)
-hdr-top	https://github.com/FisiFla/cosmic-hdr.git	8a5313f8c9be75dc9e5911827ca28b734c1dad9a	packaging/mesmerize-cosmic-hdr/top	upstream/cosmic-hdr	d8941ae108ea367e236a95a50b818c207136469f
-hdr-cosmic-comp	https://github.com/FisiFla/cosmic-hdr.git	c2cba4adca85b30d92df02ca4b47c9aabe15064e	packaging/mesmerize-cosmic-hdr/cosmic-comp	upstream/cosmic-hdr/cosmic-comp	38a266aee5281d23301a21effc15c0504a8e272f
+hdr-top	https://github.com/FisiFla/cosmic-hdr.git	8a5313f8c9be75dc9e5911827ca28b734c1dad9a	packaging/mesmerize-cosmic-hdr/top	upstream/cosmic-hdr	8e38c8579331d93baa60f3f50eadadd41d989d55
+hdr-cosmic-comp	https://github.com/FisiFla/cosmic-hdr.git	c2cba4adca85b30d92df02ca4b47c9aabe15064e	packaging/mesmerize-cosmic-hdr/cosmic-comp	upstream/cosmic-hdr/cosmic-comp	af24934d070464f70a2d0bf838cdbaa952e1dc8c
 hdr-cosmic-settings	https://github.com/FisiFla/cosmic-hdr.git	7946b8b1c7049793f2476a5ac1b4bb35e8d841cf	packaging/mesmerize-cosmic-hdr/cosmic-settings	upstream/cosmic-hdr/cosmic-settings	1385b1d058c22957805bef3a43877060e1f6be6a
 hdr-smithay	https://github.com/FisiFla/cosmic-hdr.git	4180cb02c8e6b96fc25a6b2d5a919152f4c3b297	packaging/mesmerize-cosmic-hdr/smithay	upstream/cosmic-hdr/smithay	7ef29558f0494c02a611d0d94f6d5b0a41f13f02
 flux	https://github.com/franz-net/cosmic-ext-flux.git	cc9897d28e07bca59195a7e4e903c0618c7a3fcd	packaging/mesmerize-cosmic-ext-flux	upstream/cosmic-ext-flux	147ab1f49f8c4d29eb00d8b728389d1786154233

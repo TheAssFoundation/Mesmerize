@@ -61,3 +61,14 @@ If the desktop is frozen and `ctrl+alt+f*` don't work to change to a TTY, [the m
 It is also possible to connect over `ssh` from another computer.
 
 Then `pidof cosmic-comp` can be used to get the PID of the compositor. Then it is possible to investigate further with tools like `gdb`, using `sudo gdb` and then `attach <pid>`.
+
+## Tests run offscreen
+
+Nothing a test starts may appear on the desktop or take the focus. `nested-settings-test.sh` (in the patched cosmic-hdr
+source, `packaging/arch-mesmerize/`) therefore runs its private session on an invisible host by default: `NESTED_HOST=headless`,
+[cage](https://github.com/cage-kiosk/cage) on wlroots' headless backend, drawing on the GPU. `HEADLESS` names the script that
+starts the host. It gets the name of a file, writes the host's Wayland socket to it and its child's process id to the same
+name with `.pid`; stopping that process ends the host.
+
+`NESTED_HOST=winit` and `xwayland` open a window on the desktop. They refuse to run without `NESTED_ON_SCREEN=1`, which is only
+for tests that need the real screen (some of the HDR ones), after asking whoever sits in front of it.

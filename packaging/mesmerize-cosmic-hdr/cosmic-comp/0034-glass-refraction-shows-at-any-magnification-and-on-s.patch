@@ -1,0 +1,249 @@
+From 76c3c669eb8340b54160149715fa829ac43c6619 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:30:11 -0500
+Subject: [PATCH 34/34] glass: refraction shows at any magnification and on
+ stones; magnify is a setting again (0.5 to 2, default 2)
+
+---
+ cosmic-comp-color/tests/material_shaders.rs   | 67 ++++++++++++++++++-
+ src/backend/render/glass.rs                   | 18 +++--
+ src/backend/render/materials.rs               |  5 +-
+ .../render/shaders/glass_uniforms.glsl        | 16 ++++-
+ src/backend/render/shaders/lens.glsl          |  6 +-
+ 5 files changed, 93 insertions(+), 19 deletions(-)
+
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+index 8743a6101..0d2378185 100644
+--- a/cosmic-comp-color/tests/material_shaders.rs
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -41,6 +41,7 @@ struct Pane {
+     clear: Option<f32>,
+     /// How much of the backdrop above the pane is on the display, in px.
+     above: f32,
++    magnify: f32,
+ }
+ 
+ fn matrix(m: [f32; 9]) -> UniformValue {
+@@ -49,7 +50,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
+ 
+ impl Pane {
+     fn new(material: Option<Material>) -> Self {
+-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4 }
++        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4, magnify: 2.0 }
+     }
+ 
+     /// The pane over `backdrop`, which reaches `margin` px further on every side.
+@@ -72,8 +73,8 @@ impl Pane {
+             ("corner_radius", UniformValue::_4f(radius, radius, radius, radius)),
+             ("input_to_geo", matrix(to_geo)),
+             ("noise", UniformValue::_1f(0.0)),
+-            ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
+-            ("lens2", UniformValue::_4f(2.0, 0.0, 0.0, m)),
++            ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12 * self.refraction), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
++            ("lens2", UniformValue::_4f(self.magnify, 0.0, 0.0, m)),
+             ("lens3", UniformValue::_4f(1.0, if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
+             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
+             ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
+@@ -658,3 +659,63 @@ fn times_at_4k() {
+         println!("4K {:<20} {kept:.3} ms, worked out in place {direct:.3} ms, {layers} textures", pane.name());
+     }
+ }
++
++/// A blurred grid of 40 px: shows every bend.
++fn grid(w: i32, h: i32) -> Vec<[f32; 4]> {
++    let line = |v: i32| (1.0 - (((v % 40) as f32 - 20.0).abs() - 2.0).max(0.0) / 5.0).max(0.0);
++    (0..h)
++        .flat_map(|y| (0..w).map(move |x| (x, y, line(x).max(line(y)))))
++        .map(|(x, _, l)| [0.10 + 0.25 * x as f32 / w as f32 + 0.7 * l, 0.22 + 0.65 * l, 0.45 + 0.3 * l, 1.0])
++        .collect()
++}
++
++/// The Refraction and Magnify settings show on a window and on a panel, each at any value of the other. The two pull
++/// opposite ways: with magnify at 2, refraction could once be turned all the way without a visible change at the rim.
++/// `REFRACTION_PICTURES=DIR` writes the panes.
++#[test]
++#[ignore = "requires EGL"]
++fn refraction_and_magnify_each_show() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|_, gpu| {
++        for (key, size) in [None, Some("alexandrite"), Some("moldavite")].into_iter().flat_map(|key| [(key, (900, 600)), (key, (900, 48))]) {
++            let backdrop = grid(size.0 + 100, size.1 + 100);
++            let mut at = |refraction: f32, magnify: f32| {
++                gpu.table = table();
++                let material = key.and_then(Material::from_key);
++                let clear = key.is_none().then_some(refraction);
++                let pane = Pane { size, margin: 50, refraction: refraction / 0.12, clear, magnify, ..Pane::new(material) };
++                let picture = pane.draw(gpu, &backdrop, 1).0;
++                if let Ok(dir) = std::env::var("REFRACTION_PICTURES") {
++                    let mut out = format!("P6\n{} {}\n255\n", size.0 + 100, size.1 + 100).into_bytes();
++                    let seen = picture.iter().zip(&backdrop).flat_map(|(p, b)| [0, 1, 2].map(|i| p[i] + b[i] * (1.0 - p[3])));
++                    out.extend(seen.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
++                    std::fs::write(format!("{dir}/{}-{}-{refraction}-{magnify}.ppm", key.unwrap_or("clear"), size.1), out).unwrap();
++                }
++                picture
++            };
++            let mut rim_change = |a: (f32, f32), b: (f32, f32)| {
++                let (a, b) = (at(a.0, a.1), at(b.0, b.1));
++                let band = (0.12 * size.1 as f32) as i32;
++                let (mut n, mut changed) = (0, 0);
++                for (i, (a, b)) in a.iter().zip(&b).enumerate() {
++                    let (x, y) = (i as i32 % (size.0 + 100) - 50, i as i32 / (size.0 + 100) - 50);
++                    let depth = x.min(y).min(size.0 - 1 - x).min(size.1 - 1 - y);
++                    if (0..=band).contains(&depth) {
++                        n += 1;
++                        changed += i32::from((0..3).any(|i| (a[i] - b[i]).abs() > 0.05));
++                    }
++                }
++                changed as f32 / n as f32
++            };
++            for magnify in [1.0, 1.5, 2.0] {
++                let part = rim_change((0.0, magnify), (0.3, magnify));
++                println!("{key:?} {size:?} magnify {magnify}: refraction 0 to 0.3 changes {:.0} % of the rim", 100.0 * part);
++                assert!(part > if magnify > 1.2 { 0.5 } else { 0.35 }, "{key:?} {size:?}, magnify {magnify}: refraction does nothing, {part}");
++            }
++            let pane = |a: Vec<[f32; 4]>, b: Vec<[f32; 4]>| a.iter().zip(&b).filter(|(a, b)| (0..3).any(|i| (a[i] - b[i]).abs() > 0.05)).count();
++            let part = pane(at(0.12, 1.0), at(0.12, 2.0)) as f32 / (size.0 * size.1) as f32;
++            println!("{key:?} {size:?}: magnify 1 to 2 changes {:.0} % of the pane", 100.0 * part);
++            assert!(part > 0.15, "{key:?} {size:?}: magnify does nothing, {part}");
++        }
++    });
++}
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index cdcb427be..884ddf2ea 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -24,7 +24,7 @@ const BEVEL_WIDTH: f32 = 0.12;
+ /// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
+ const REFRACTION: f32 = 0.12;
+ const MAX_REFRACTION: f32 = 0.3;
+-/// How much the inside of a pane enlarges what is behind it. Not a setting (owner, 25 December 2026).
++/// How much the inside of a pane enlarges what is behind it, unless the user has set it.
+ const MAGNIFY: f32 = 2.0;
+ /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
+ const ABERRATION: f32 = 0.2;
+@@ -54,6 +54,8 @@ pub struct Glass {
+     /// The same for the panel and the dock, where their own setting differs from the desktop's.
+     pub panels_dark: [Option<bool>; 2],
+     pub refraction: f32,
++    /// How much the inside enlarges what is behind it, 0.5 to 2.
++    pub magnify: f32,
+     pub tilt_x: f32,
+     pub tilt_y: f32,
+     /// Colour fringe (chromatic aberration) at the rim, 0 to 1.
+@@ -134,6 +136,7 @@ impl Default for Glass {
+             dark: true,
+             panels_dark: [None; 2],
+             refraction: REFRACTION,
++            magnify: MAGNIFY,
+             tilt_x: 0.0,
+             tilt_y: 0.0,
+             aberration: ABERRATION,
+@@ -221,7 +224,7 @@ impl Glass {
+         let margin = if self.material.is_some() || self.lens { margin.max(0.0) } else { 0.0 };
+         (
+             [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
+-            [MAGNIFY, self.tilt_x, self.tilt_y, margin],
++            [self.magnify, self.tilt_x, self.tilt_y, margin],
+         )
+     }
+ }
+@@ -252,6 +255,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
+         panels_dark: PANELS.map(panel_dark),
+         refraction: number("refraction", 0.0, MAX_REFRACTION, d.refraction),
++        magnify: number("magnify", 0.5, 2.0, d.magnify),
+         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
+         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
+         aberration: number("aberration", 0.0, 1.0, d.aberration),
+@@ -384,15 +388,15 @@ mod tests {
+ 
+     #[test]
+     fn values_are_read_and_clamped() {
+-        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.41"), ("magnify", "0.5"), ("tilt_x", "-3.5")]);
+-        assert_eq!((glass.lens, glass.refraction, glass.tilt_x), (true, 0.3, -3.5));
+-        // no longer a setting: a value left behind by an older applet is ignored
+-        assert_eq!(glass.uniforms(10.0).1[0], MAGNIFY);
++        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.41"), ("magnify", "9"), ("tilt_x", "-3.5")]);
++        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.3, 2.0, -3.5));
++        assert_eq!(from(&[("magnify", "1.25")]).uniforms(10.0).1[0], 1.25);
++        assert_eq!(from(&[]).uniforms(10.0).1[0], MAGNIFY);
+     }
+ 
+     #[test]
+     fn rubbish_falls_back_to_the_default() {
+-        let glass = from(&[("refraction", "NaN"), ("tilt_y", "")]);
++        let glass = from(&[("refraction", "NaN"), ("magnify", "wide"), ("tilt_y", "")]);
+         assert_eq!(glass, Glass::default());
+     }
+ 
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+index 59f356327..df52a3563 100644
+--- a/src/backend/render/materials.rs
++++ b/src/backend/render/materials.rs
+@@ -240,10 +240,11 @@ const STAGE: &str = r"    {
+         } else {
+             box = mat_box(p, 0.5 * geo_size, corner_radius);
+         }
+-        // Magnify and tilt, as for the lens: where the pane looks into the copy.
++        // Magnify, tilt and refraction, as for the lens: where the pane looks into the copy.
+         vec2 b = 0.5 * geo_size;
+         float depth = lens3.y > 0.5 ? 1.0e6 : lens_depth(p, b, corner_radius);
+-        vec2 shift = lens_limit(p, b, lens_magnify(p, b, depth));
++        vec2 bend = lens3.y > 0.5 ? vec2(0.0) : lens_bend(p, b, corner_radius, max(depth, 0.0));
++        vec2 shift = lens_limit(p, b, lens_magnify(p, b, depth) + bend);
+         // All lengths by the same factor: a larger pane seen from further away.
+         float grain = lens3.w;
+         vec2 cut = vec2(0.0);
+diff --git a/src/backend/render/shaders/glass_uniforms.glsl b/src/backend/render/shaders/glass_uniforms.glsl
+index 38414a8fa..1136cc5d6 100644
+--- a/src/backend/render/shaders/glass_uniforms.glsl
++++ b/src/backend/render/shaders/glass_uniforms.glsl
+@@ -91,13 +91,25 @@ vec2 lens_outward(vec2 p, vec2 b, vec4 radii) {
+ }
+ 
+ // Where a pane at `p` looks into the copy because of magnify and tilt, relative to `p`. The enlarged part has the
+-// outline of the pane: nothing moves at the rim, all of it from a quarter of the short side on.
++// outline of the pane: nothing moves at the rim, all of it from a quarter of the short side further in. With refraction
++// it begins inside the bevel: there the two pull opposite ways and would cancel each other.
+ vec2 lens_magnify(vec2 p, vec2 b, float depth) {
+     float short_side = 2.0 * min(b.x, b.y);
+     vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
+     // In a long pane the shift levels off: at the ends of a panel it would be hundreds of pixels within a rim of ten.
+     vec2 from_middle = p / sqrt(1.0 + p * p / (short_side * short_side));
+-    return from_middle * (1.0 / lens2.x - 1.0) * smoothstep(0.0, 0.25 * short_side, depth) - tilt;
++    float begin = lens.z * short_side * clamp(lens.x / 0.3, 0.0, 1.0);
++    return from_middle * (1.0 / lens2.x - 1.0) * smoothstep(begin, 0.25 * short_side + 0.5 * begin, depth) - tilt;
++}
++
++// How far a pane bends what is behind it at `p`, `d` deep: outwards, most at the rim.
++vec2 lens_bend(vec2 p, vec2 b, vec4 radii, float d) {
++    float short_side = 2.0 * min(b.x, b.y);
++    float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
++    float amount = (edge * lens.x + pow(edge, 10.0) * lens.y) * short_side;
++    // Eased towards the end of the copy instead of cut there: a cut smears its last pixels over the rim.
++    float reach = 0.5 * d + 0.9 * lens2.w;
++    return lens_outward(p, b, radii) * amount * reach / max(amount + reach, 0.0001);
+ }
+ 
+ // No sample leaves the blurred copy, and what would lie beyond the edge of the display is mirrored there: a cut would
+diff --git a/src/backend/render/shaders/lens.glsl b/src/backend/render/shaders/lens.glsl
+index 34d790826..8a51b65e9 100644
+--- a/src/backend/render/shaders/lens.glsl
++++ b/src/backend/render/shaders/lens.glsl
+@@ -26,12 +26,8 @@
+             bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * across;
+         } else {
+             float d = max(lens_depth(p, b, corner_radius), 0.0);
+-            float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
+-            float amount = (edge * lens.x + pow(edge, 10.0) * lens.y) * short_side;
+-            // Eased towards the end of the copy instead of cut there: a cut smears its last pixels over the rim.
+-            float reach = d + 0.9 * lens2.w;
+             base = lens_magnify(p, b, d);
+-            bend = lens_outward(p, b, corner_radius) * amount * reach / max(amount + reach, 0.0001);
++            bend = lens_bend(p, b, corner_radius, d);
+         }
+         vec2 chroma = bend * lens.w;
+         color = texture2D(tex, v_coords + lens_limit(p, b, base + bend) * tex_per_px);
+-- 
+2.98.0
+

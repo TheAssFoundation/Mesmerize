@@ -1,0 +1,76 @@
+From be771646041be5aeb8f9c26b24cca80da61ae803 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:30:11 -0500
+Subject: [PATCH 33/34] pointer: read the theme's pictures when it is chosen,
+ not at the first copy, which stayed unglazed
+
+---
+ src/backend/render/cursor.rs | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/src/backend/render/cursor.rs b/src/backend/render/cursor.rs
+index 69c0acfb5..ae1bc249a 100644
+--- a/src/backend/render/cursor.rs
++++ b/src/backend/render/cursor.rs
+@@ -571,6 +571,12 @@ fn read_pictures(theme: &CursorTheme) -> KnownPictures {
+     known
+ }
+ 
++/// The pictures of the theme whose pointer can be glass. Read as soon as it is chosen: read at the first copy, that one
++/// kept the theme's own colours until the pointer moved again.
++fn known_pictures(name: &str, theme: &CursorTheme) -> Option<KnownPictures> {
++    (name == glass::KITE_THEME).then(|| read_pictures(theme))
++}
++
+ /// The theme file that `surface` shows a copy of, remembered until the client sends another picture.
+ fn known_picture(surface: &wl_surface::WlSurface, known: &KnownPictures) -> Option<PathBuf> {
+     type Seen = Mutex<Option<(CommitCounter, Option<PathBuf>)>>;
+@@ -707,12 +713,16 @@ impl CursorStateInner {
+ 
+     /// Reload theme and size (see [`load_cursor_env`]), dropping every cached image.
+     pub fn reload_theme(&mut self, theme: Option<&str>, size: Option<u32>) {
+-        self.cursor_theme_name = load_cursor_env(theme, size).0;
++        let name = load_cursor_env(theme, size).0;
+         let (theme, size) = load_cursor_theme(theme, size);
++        if name != self.cursor_theme_name {
++            // only another theme has other pictures, whatever the size
++            self.known = known_pictures(&name, &theme);
++            self.cursor_theme_name = name;
++        }
+         self.cursor_theme = theme;
+         self.cursor_size = size;
+         self.cursors.clear();
+-        self.known = None;
+         self.image_cache.clear();
+         self.current_image = None;
+     }
+@@ -895,6 +905,7 @@ impl CursorStateInner {
+     pub fn new(theme: Option<&str>, size: Option<u32>) -> CursorStateInner {
+         let cursor_theme_name = load_cursor_env(theme, size).0;
+         let (theme, size) = load_cursor_theme(theme, size);
++        let known = known_pictures(&cursor_theme_name, &theme);
+         CursorStateInner {
+             current_cursor: None,
+ 
+@@ -905,7 +916,7 @@ impl CursorStateInner {
+             glass_blur: Default::default(),
+ 
+             cursors: HashMap::new(),
+-            known: None,
++            known,
+             current_image: None,
+             image_cache: Vec::new(),
+ 
+@@ -981,8 +992,7 @@ pub fn draw_cursor<R>(
+     let shape = match (named_cursor, &cursor_status) {
+         (Some(icon), _) => Some(Shape::Icon(icon)),
+         (None, CursorImageStatus::Surface(surface)) if kite_theme.is_some() => {
+-            let known = state.known.get_or_insert_with(|| read_pictures(&state.cursor_theme));
+-            known_picture(surface, known).map(Shape::File)
++            state.known.as_ref().and_then(|known| known_picture(surface, known)).map(Shape::File)
+         }
+         _ => None,
+     };
+-- 
+2.98.0
+
