@@ -1,0 +1,583 @@
+From 752834f71d4df7146e038b98b5434af7ca18ea21 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 07:03:25 -0500
+Subject: [PATCH] glass: the lens follows the outline of the window, magnify
+ fixed at 2, refraction up to 0.3
+
+Every sample shift was cut to a fixed length from the centre, which drew a round bubble in any window and bent straight
+edges the wrong way. Now depth below the outline decides how much is enlarged, refraction points along the outline's
+normal, and samples are kept inside the copy by place. Beyond the edge of the display they are mirrored.
+
+Written with AI assistance (Claude).
+---
+ cosmic-comp-color/tests/material_shaders.rs   | 108 +++++++++++++++-
+ src/backend/render/glass.rs                   | 122 +++---------------
+ src/backend/render/materials.rs               |  21 ++-
+ .../render/shaders/glass_uniforms.glsl        |  46 ++++++-
+ src/backend/render/shaders/lens.glsl          |  45 +++++++
+ src/backend/render/wayland/blur_effect.rs     |  17 ++-
+ 6 files changed, 242 insertions(+), 117 deletions(-)
+ create mode 100644 src/backend/render/shaders/lens.glsl
+
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+index fbf6acbc4..7cc60634b 100644
+--- a/cosmic-comp-color/tests/material_shaders.rs
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -33,6 +33,10 @@ struct Pane {
+     baked: bool,
+     /// The body of the glass pointer instead of a pane.
+     pointer: bool,
++    /// Clear glass (LiquidGL) instead of a material, with this refraction and no colour fringe.
++    clear: Option<f32>,
++    /// How much of the backdrop above the pane is on the display, in px.
++    above: f32,
+ }
+ 
+ fn matrix(m: [f32; 9]) -> UniformValue {
+@@ -41,7 +45,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
+ 
+ impl Pane {
+     fn new(material: Option<Material>) -> Self {
+-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false }
++        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, clear: None, above: 1.0e4 }
+     }
+ 
+     /// The pane over `backdrop`, which reaches `margin` px further on every side.
+@@ -63,10 +67,11 @@ impl Pane {
+             ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
+             ("input_to_geo", matrix(to_geo)),
+             ("noise", UniformValue::_1f(0.0)),
+-            ("lens", UniformValue::_4f(0.12, 0.03, 0.12, 0.2)),
+-            ("lens2", UniformValue::_4f(1.0, 0.0, 0.0, m)),
++            ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
++            ("lens2", UniformValue::_4f(2.0, 0.0, 0.0, m)),
+             ("lens3", UniformValue::_4f(1.0, if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
+             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
++            ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
+             ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
+             ("mat_noise", UniformValue::_1i(1)),
+             ("mat_bake0", UniformValue::_1i(2)),
+@@ -120,7 +125,11 @@ impl Pane {
+             }
+         }
+         let pattern = if layers > 0 { Pattern::Baked } else { Pattern::Direct };
+-        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS, pattern));
++        let source = match self.material {
++            Some(material) => material.shader(SHADER, LENS, pattern),
++            None if self.clear.is_some() => materials::lens_shader(SHADER, LENS),
++            None => SHADER.to_string(),
++        };
+         if let Ok(dir) = std::env::var("MATERIAL_SOURCES") {
+             std::fs::write(format!("{dir}/{}-{pattern:?}.frag", self.name()), &source).unwrap();
+         }
+@@ -259,6 +268,97 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
+     });
+ }
+ 
++/// Clear glass enlarges what is behind it inside the pane's own outline, not inside a circle, and never looks past
++/// the copy. The backdrop holds its own position, so a picture tells where each pixel looks.
++#[test]
++#[ignore = "requires EGL"]
++fn clear_glass_follows_the_outline_of_the_pane() {
++    let _guard = common::lock();
++    let count = Gpu::on_every_node(|node, gpu| {
++        for size in [(1200, 300), (640, 400), (300, 900), (500, 500), (2400, 56)] {
++            let (w, h, m) = (size.0 + 80, size.1 + 80, 40);
++            let place: Vec<[f32; 4]> = (0..h)
++                .flat_map(|y| (0..w).map(move |x| [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32, 0.0, 1.0]))
++                .collect();
++            // how far from the pane's centre the pixel at (x, y), counted from there too, looks
++            let look = |picture: &[[f32; 4]], x: i32, y: i32| {
++                let c = picture[((y + h / 2) * w + x + w / 2) as usize];
++                assert!((c[3] - 1.0).abs() < 0.001, "{size:?}: a hole at {x}, {y}");
++                (c[0] * w as f32 - w as f32 / 2.0, c[1] * h as f32 - h as f32 / 2.0)
++            };
++            let pane = Pane { size, clear: Some(0.0), ..Pane::new(None) };
++            let picture = pane.draw(gpu, &place, 1).0;
++            let short = size.0.min(size.1);
++            // enlarged twice in the middle; the shift levels off along a long side
++            let near = |v: i32| v as f32 - 0.5 * v as f32 / (1.0 + (v as f32 / short as f32).powi(2)).sqrt();
++            let off = 1.0 + w.max(h) as f32 / 255.0;
++            for (x, y) in [(5, 5), (size.0 / 2 - short * 3 / 10, 0), (0, size.1 / 2 - short * 3 / 10)] {
++                let (sx, sy) = look(&picture, x, y);
++                assert!((sx - near(x)).abs() < off && (sy - near(y)).abs() < off, "{size:?}: {x}, {y} looks at {sx}, {sy}");
++            }
++            // the same depth below any edge moves the same share of the way
++            for depth in [short / 50, short / 10, short / 6].into_iter().filter(|_| short > 100) {
++                let share = |x: i32, y: i32| {
++                    let (sx, sy) = look(&picture, x, y);
++                    let (fx, fy) = (2.0 * (x as f32 - near(x)), 2.0 * (y as f32 - near(y)));
++                    ((x as f32 - sx) * fx + (y as f32 - sy) * fy) / (fx * fx + fy * fy)
++                };
++                let at = [
++                    share(size.0 / 2 - depth, 0),
++                    share(-size.0 / 2 + depth, size.1 / 8),
++                    share(0, size.1 / 2 - depth),
++                    share(size.0 / 8, -size.1 / 2 + depth),
++                ];
++                println!("{node} {size:?} {depth} px deep: {at:.3?}");
++                assert!(at.iter().all(|share| (share - at[0]).abs() < 0.03), "{size:?} at {depth}: {at:?}");
++            }
++            // nothing is squeezed into the rim: a step of one pixel never looks further than four
++            for y in [0, short / 16, -short / 16] {
++                let row: Vec<f32> = (0..size.0 / 2 - 2).map(|x| look(&picture, x, y).0).collect();
++                let most = row.windows(9).map(|p| (p[8] - p[0]).abs() / 8.0).fold(0.0, f32::max);
++                println!("{node} {size:?} row {y}: at most {most:.1} px per px");
++                assert!(most < 4.0, "{size:?}, row {y}: {most}");
++            }
++            // the strongest refraction: outward at the rim, still inside the copy, and no smear: a pixel further in
++            // looks further in (the picture's 8 bits tell places apart by 1 to 5 px)
++            let picture = Pane { size, clear: Some(0.3), ..Pane::new(None) }.draw(gpu, &place, 1).0;
++            let rim: Vec<f32> = (1..7).map(|d| look(&picture, 0, size.1 / 2 - d).1 - (size.1 / 2 - d) as f32).collect();
++            println!("{node} {size:?} at the rim, px outward: {rim:.1?}");
++            assert!(rim[0] > 5.0 && rim[0] < m as f32 && rim[5] - rim[0] < 2.5, "{size:?}: {rim:?}");
++        }
++        // no crease where the outline turns the corner: walking across the diagonal, the place looked at moves evenly
++        let (w, h, m) = (720, 480, 40);
++        let place: Vec<[f32; 4]> =
++            (0..h).flat_map(|y| (0..w).map(move |x| [x as f32 / w as f32, y as f32 / h as f32, 0.0, 1.0])).collect();
++        let picture = Pane { clear: Some(0.3), ..Pane::new(None) }.draw(gpu, &place, 1).0;
++        for depth in [30, 45] {
++            let walk: Vec<f32> = (-12..=12)
++                .map(|i| picture[((m + depth + i) * w + m + depth - i) as usize])
++                .map(|c| c[0] * w as f32 - c[1] * h as f32)
++                .collect();
++            let steps: Vec<f32> = walk.windows(5).map(|p| (p[4] - p[0]) / 4.0).collect();
++            println!("{node} {depth} px from the corner: {steps:.1?}");
++            let usual = steps[4..17].iter().sum::<f32>().abs() / 13.0;
++            assert!(steps[7..14].iter().all(|step| step.abs() > 0.5 * usual), "{depth} px from the corner: {steps:.1?}");
++        }
++        // beyond the edge of the display there is nothing, or only its last row again (green here): none of it shows
++        for above in [0, 16] {
++            let pane = Pane { clear: Some(0.3), above: above as f32, ..Pane::new(None) };
++            let (w, h) = (pane.size.0 + 2 * pane.margin, pane.size.1 + 2 * pane.margin);
++            let cut: Vec<[f32; 4]> = (0..h)
++                .flat_map(|y| (0..w).map(move |_| if y < 40 - above { [0.0, 1.0, 0.0, 1.0] } else { [0.6, 0.0, 0.6, 1.0] }))
++                .collect();
++            let picture = pane.draw(gpu, &cut, 1).0;
++            for (y, x) in (41..100).flat_map(|y| [(y, 60), (y, w / 2), (y, w - 60)]) {
++                let c = picture[(y * w + x) as usize];
++                // the corners are cut round
++                assert!(c[1] < 0.02 && (c[3] < 0.999 || (c[0] - 0.6).abs() < 0.02), "{above} px, {x}, {y}: {c:?}");
++            }
++        }
++    });
++    assert!(count > 0);
++}
++
+ /// The pointer's body is the chosen stone, cut to the arrow's outline.
+ #[test]
+ #[ignore = "requires EGL"]
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 2541f984d..7eed4b3b8 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -3,7 +3,8 @@
+ //! shared store `net.mesmerize.Glass` (cosmic-config layout, one file per key under
+ //! `$XDG_CONFIG_HOME/cosmic/net.mesmerize.Glass/v1/`), and the lens stage that the blur element puts on
+ //! every blurred ("glass") surface. The lens is the edge refraction of liquidGL (naughtyduk/liquidGL,
+-//! MIT) as ported in Mesmer Glass: the backdrop is sampled further out towards the rim of the surface.
++//! MIT) as ported in Mesmer Glass: the backdrop is sampled further out towards the rim of the surface, and
++//! enlarged inside. Both follow the outline of the surface (shaders/glass_uniforms.glsl, lens.glsl).
+ 
+ use std::{
+     cell::Cell,
+@@ -22,8 +23,9 @@ const BEVEL_DEPTH: f32 = 0.03;
+ const BEVEL_WIDTH: f32 = 0.12;
+ /// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
+ const REFRACTION: f32 = 0.12;
+-/// The most refraction: above it the bend reaches past the rim and distorts titles and edges.
+-const MAX_REFRACTION: f32 = 0.2;
++const MAX_REFRACTION: f32 = 0.3;
++/// How much the inside of a pane enlarges what is behind it. Not a setting (owner, 25 December 2026).
++const MAGNIFY: f32 = 2.0;
+ /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
+ const ABERRATION: f32 = 0.2;
+ /// Corner radius of a widget's glass when the widget does not tell the compositor its own.
+@@ -52,7 +54,6 @@ pub struct Glass {
+     /// The same for the panel and the dock, where their own setting differs from the desktop's.
+     pub panels_dark: [Option<bool>; 2],
+     pub refraction: f32,
+-    pub magnify: f32,
+     pub tilt_x: f32,
+     pub tilt_y: f32,
+     /// Colour fringe (chromatic aberration) at the rim, 0 to 1.
+@@ -130,7 +131,6 @@ impl Default for Glass {
+             dark: true,
+             panels_dark: [None; 2],
+             refraction: REFRACTION,
+-            magnify: 1.0,
+             tilt_x: 0.0,
+             tilt_y: 0.0,
+             aberration: ABERRATION,
+@@ -210,11 +210,10 @@ impl Glass {
+     }
+ 
+     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
+-        let neutral = self.refraction == 0.0 && self.magnify == 1.0 && self.tilt_x == 0.0 && self.tilt_y == 0.0;
+-        let margin = if self.material.is_some() || (self.lens && !neutral) { margin.max(0.0) } else { 0.0 };
++        let margin = if self.material.is_some() || self.lens { margin.max(0.0) } else { 0.0 };
+         (
+             [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
+-            [self.magnify, self.tilt_x, self.tilt_y, margin],
++            [MAGNIFY, self.tilt_x, self.tilt_y, margin],
+         )
+     }
+ }
+@@ -245,7 +244,6 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
+         panels_dark: PANELS.map(panel_dark),
+         refraction: number("refraction", 0.0, MAX_REFRACTION, d.refraction),
+-        magnify: number("magnify", 0.5, 2.0, d.magnify),
+         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
+         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
+         aberration: number("aberration", 0.0, 1.0, d.aberration),
+@@ -359,96 +357,9 @@ pub fn strength(theme: usize) -> usize {
+     current().strength(theme)
+ }
+ 
+-/// The blur element's draw shader with the lens stage put in: `source` is clipped_surface.frag.
+-pub fn lens_shader(source: &str) -> String {
+-    const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
+-    const MAIN: &str = "void main() {\n";
+-    assert!(source.contains(SAMPLE) && source.contains(MAIN), "clipped_surface.frag changed: adapt the lens stage");
+-    source.replacen(MAIN, &format!("{LENS_UNIFORMS}{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
+-}
+-
++/// The uniforms and functions that the lens and the materials share.
+ pub const LENS_UNIFORMS: &str = include_str!("shaders/glass_uniforms.glsl");
+ 
+-const LENS_FUNCTIONS: &str = r"
+-float lens_box(vec2 p, vec2 b, float r) {
+-    return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
+-}
+-
+-vec2 lens_normal(vec2 p, vec2 b, float r, vec2 fb) {
+-    vec2 q = abs(p) - b + vec2(r);
+-    vec2 m = max(q, vec2(0.0));
+-    float l = length(m);
+-    if (l <= 0.0) {
+-        return fb;
+-    }
+-    float w = smoothstep(0.0, max(r * 0.5, 1.0), min(m.x, m.y));
+-    if (w <= 0.0) {
+-        return fb;
+-    }
+-    vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+-    return normalize(mix(fb, s * (m / l), w));
+-}
+-
+-// No sample leaves the blurred copy.
+-vec2 lens_limit(vec2 px) {
+-    float len = length(px);
+-    if (len > lens2.w) {
+-        return px * (lens2.w / len);
+-    }
+-    return px;
+-}
+-
+-";
+-
+-const LENS_SAMPLE: &str = r"    vec4 color;
+-    float lens_clip = 1.0;
+-    float kite_d = 1.0e6;
+-    vec2 kite_n = vec2(0.0, 1.0);
+-    if (lens3.y > 0.5) {
+-        vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
+-        vec3 kite = kite_shape(q, geo_size);
+-        kite_d = kite.x;
+-        kite_n = kite.yz;
+-        lens_clip = smoothstep(-0.5, 0.5, kite_d);
+-    }
+-    if (lens2.w > 0.0) {
+-        vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
+-        vec2 g1 = (input_to_geo * vec3(1.0, 1.0, 1.0)).xy;
+-        vec2 tex_per_px = 1.0 / ((g1 - g0) * geo_size);
+-        vec2 geo = (input_to_geo * vec3(v_coords, 1.0)).xy;
+-        vec2 p_px = (geo - vec2(0.5)) * geo_size;
+-        vec2 b_px = 0.5 * geo_size;
+-        float short_side = min(geo_size.x, geo_size.y);
+-        float r = max(max(corner_radius.x, corner_radius.y), max(corner_radius.z, corner_radius.w));
+-        r = min(r, 0.5 * short_side);
+-        float d = -lens_box(p_px, b_px, r);
+-        float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
+-        float amount = edge * lens.x + pow(edge, 10.0) * lens.y;
+-        vec2 dir = lens_normal(p_px, b_px, r, normalize(p_px + vec2(0.000001)));
+-        float centre = smoothstep(0.15, 0.45, length(p_px / short_side));
+-        if (lens3.y > 0.5) {
+-            // the pointer is small: the whole body bends, strongest at the rim
+-            edge = 1.0 - smoothstep(0.0, 0.42 * short_side, kite_d);
+-            amount = edge * max(lens.x, 0.12) * 2.2;
+-            dir = kite_n;
+-            centre = 1.0;
+-        }
+-        vec2 bend = dir * amount * centre * short_side;
+-        vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
+-        vec2 base = p_px / lens2.x - p_px - tilt;
+-        color = texture2D(tex, v_coords + lens_limit(base + bend) * tex_per_px);
+-        if (lens.w > 0.0) {
+-            vec2 chroma = bend * lens.w;
+-            color.r = texture2D(tex, v_coords + lens_limit(base + bend - chroma) * tex_per_px).r;
+-            color.b = texture2D(tex, v_coords + lens_limit(base + bend + chroma) * tex_per_px).b;
+-        }
+-    } else {
+-        color = texture2D(tex, v_coords);
+-    }
+-    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
+-    color *= lens3.x * lens_clip;
+-";
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -465,13 +376,15 @@ mod tests {
+ 
+     #[test]
+     fn values_are_read_and_clamped() {
+-        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.201"), ("magnify", "9"), ("tilt_x", "-3.5")]);
+-        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.2, 2.0, -3.5));
++        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.41"), ("magnify", "0.5"), ("tilt_x", "-3.5")]);
++        assert_eq!((glass.lens, glass.refraction, glass.tilt_x), (true, 0.3, -3.5));
++        // no longer a setting: a value left behind by an older applet is ignored
++        assert_eq!(glass.uniforms(10.0).1[0], MAGNIFY);
+     }
+ 
+     #[test]
+     fn rubbish_falls_back_to_the_default() {
+-        let glass = from(&[("refraction", "NaN"), ("magnify", "wide"), ("tilt_y", "")]);
++        let glass = from(&[("refraction", "NaN"), ("tilt_y", "")]);
+         assert_eq!(glass, Glass::default());
+     }
+ 
+@@ -504,9 +417,8 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn a_neutral_lens_is_switched_off_and_a_set_one_keeps_the_margin() {
+-        let neutral = Glass { refraction: 0.0, ..Glass::default() };
+-        assert_eq!(neutral.uniforms(50.0).1[3], 0.0);
++    fn the_lens_keeps_the_margin_and_plain_blur_has_no_lens() {
++        assert_eq!(from(&[("material", "\"slime\"")]).uniforms(50.0).1[3], 0.0);
+         assert_eq!(Glass::default().uniforms(50.0).1[3], 50.0);
+         assert_eq!(Glass::default().uniforms(50.0).0, [0.12, 0.03, 0.12, 0.2]);
+     }
+@@ -600,9 +512,9 @@ mod tests {
+ 
+     #[test]
+     fn the_lens_stage_fits_the_draw_shader() {
+-        let shader = lens_shader(include_str!("shaders/clipped_surface.frag"));
++        let shader = super::super::materials::lens_shader(include_str!("shaders/clipped_surface.frag"), LENS_UNIFORMS);
+         assert!(shader.contains("uniform vec4 lens2;"));
+-        assert!(shader.contains("lens_limit(base + bend)"));
++        assert!(shader.contains("base + bend"));
+         assert!(!shader.contains("    vec4 color = texture2D(tex, v_coords);\n"));
+     }
+ 
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+index 11434f89f..1fdaca2f5 100644
+--- a/src/backend/render/materials.rs
++++ b/src/backend/render/materials.rs
+@@ -175,8 +175,6 @@ impl Material {
+     /// The draw shader: `source` is clipped_surface.frag, `uniforms` those of glass.rs' stage (they are shared).
+     pub fn shader(self, source: &str, uniforms: &str, pattern: Pattern) -> String {
+         const PRECISION: &str = "precision highp float;\n";
+-        const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
+-        const MAIN: &str = "void main() {\n";
+         for part in [PRECISION, SAMPLE, MAIN] {
+             assert!(source.contains(part), "clipped_surface.frag changed: adapt the material stage");
+         }
+@@ -207,6 +205,18 @@ impl Material {
+     }
+ }
+ 
++/// The draw shader of clear glass (LiquidGL): `source` is clipped_surface.frag with the lens put in.
++pub fn lens_shader(source: &str, uniforms: &str) -> String {
++    assert!(source.contains(SAMPLE) && source.contains(MAIN), "clipped_surface.frag changed: adapt the lens stage");
++    source
++        .replacen(MAIN, &format!("{uniforms}{MAIN}"), 1)
++        .replacen(SAMPLE, include_str!("shaders/lens.glsl"), 1)
++}
++
++/// What the stages are put in place of, in clipped_surface.frag.
++const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
++const MAIN: &str = "void main() {\n";
++
+ const WANTED: &str = "!defined(EXTERNAL) && !defined(NO_ALPHA) && !defined(DEBUG_FLAGS)";
+ 
+ const STAGE: &str = r"    {
+@@ -230,10 +240,9 @@ const STAGE: &str = r"    {
+             box = mat_box(p, 0.5 * geo_size, corner_radius);
+         }
+         // Magnify and tilt, as for the lens: where the pane looks into the copy.
+-        vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * min(geo_size.x, geo_size.y);
+-        vec2 shift = p / lens2.x - p - tilt;
+-        float reach = length(shift);
+-        shift *= min(1.0, lens2.w / max(reach, 0.0001));
++        vec2 b = 0.5 * geo_size;
++        float depth = lens3.y > 0.5 ? 1.0e6 : lens_depth(p, b, corner_radius);
++        vec2 shift = lens_limit(p, b, lens_magnify(p, b, depth));
+         // All lengths by the same factor: a larger pane seen from further away.
+         float grain = lens3.w;
+         vec2 cut = vec2(0.0);
+diff --git a/src/backend/render/shaders/glass_uniforms.glsl b/src/backend/render/shaders/glass_uniforms.glsl
+index 9972465e9..f3f218d33 100644
+--- a/src/backend/render/shaders/glass_uniforms.glsl
++++ b/src/backend/render/shaders/glass_uniforms.glsl
+@@ -1,5 +1,6 @@
+ // Mesmerize glass lens (edge refraction of liquidGL, MIT). lens: refraction, bevel depth, bevel width,
+-// aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
++// aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens): how far
++// the blurred copy reaches past the surface.
+ uniform vec4 lens;
+ uniform vec4 lens2;
+ // lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), view angle of the stone, how much
+@@ -7,6 +8,9 @@ uniform vec4 lens2;
+ uniform vec4 lens3;
+ // lens4: tint over the blurred backdrop, premultiplied.
+ uniform vec4 lens4;
++// lens5: the display's left, top, right and bottom edge, from the centre of the surface. The blurred copy has nothing
++// real beyond them, only the last row of pixels repeated.
++uniform vec4 lens5;
+ 
+ // One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
+ void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
+@@ -31,3 +35,43 @@ vec3 kite_shape(vec2 q, vec2 size) {
+     kite_edge(q, vec2(0.09, 0.84) * size, vec2(0.02, 0.03) * size, d, n);
+     return vec3(d, n);
+ }
++
++// How deep `p` (from the centre) lies inside the rounded box of half size `b`: 0 at the rim. At the rim this is the
++// surface's own outline; further in, its corners get rounder, so there is no crease along the diagonals.
++float lens_depth(vec2 p, vec2 b, vec4 radii) {
++    float r = p.x > 0.0 ? (p.y > 0.0 ? radii.z : radii.y) : (p.y > 0.0 ? radii.w : radii.x);
++    r = min(r, min(b.x, b.y));
++    vec2 q = abs(p) - b + r;
++    float d = r - min(max(q.x, q.y), 0.0) - length(max(q, 0.0));
++    // over this width; it is 0 at the rim and has no crease of its own there either
++    float k = max(r - 0.5 * min(q.x + q.y, 0.0) - length(max(q, 0.0)), 0.0);
++    float h = max(k - abs(q.x - q.y), 0.0) / max(k, 0.0001);
++    return d - 0.25 * h * h * k;
++}
++
++// Outward normal of the outline that runs through `p`. Shorter than 1 where outlines from opposite sides meet.
++vec2 lens_outward(vec2 p, vec2 b, vec4 radii) {
++    vec2 e = vec2(1.0, 0.0);
++    return 0.5 * vec2(lens_depth(p - e.xy, b, radii) - lens_depth(p + e.xy, b, radii),
++        lens_depth(p - e.yx, b, radii) - lens_depth(p + e.yx, b, radii));
++}
++
++// Where a pane at `p` looks into the copy because of magnify and tilt, relative to `p`. The enlarged part has the
++// outline of the pane: nothing moves at the rim, all of it from a quarter of the short side on.
++vec2 lens_magnify(vec2 p, vec2 b, float depth) {
++    float short_side = 2.0 * min(b.x, b.y);
++    vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
++    // In a long pane the shift levels off: at the ends of a panel it would be hundreds of pixels within a rim of ten.
++    vec2 from_middle = p / sqrt(1.0 + p * p / (short_side * short_side));
++    return from_middle * (1.0 / lens2.x - 1.0) * smoothstep(0.0, 0.25 * short_side, depth) - tilt;
++}
++
++// No sample leaves the blurred copy, and what would lie beyond the edge of the display is mirrored there: a cut would
++// smear its last row of pixels over the pane.
++vec2 lens_limit(vec2 p, vec2 b, vec2 shift) {
++    vec2 edge = b + vec2(max(lens2.w - 1.0, 0.0));
++    vec2 at = clamp(p + shift, -edge, edge);
++    at = lens5.xy + abs(at - lens5.xy);
++    at = lens5.zw - abs(lens5.zw - at);
++    return at - p;
++}
+diff --git a/src/backend/render/shaders/lens.glsl b/src/backend/render/shaders/lens.glsl
+new file mode 100644
+index 000000000..26880736a
+--- /dev/null
++++ b/src/backend/render/shaders/lens.glsl
+@@ -0,0 +1,45 @@
++    vec4 color;
++    float lens_clip = 1.0;
++    float kite_d = 1.0e6;
++    vec2 kite_n = vec2(0.0, 1.0);
++    if (lens3.y > 0.5) {
++        vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
++        vec3 kite = kite_shape(q, geo_size);
++        kite_d = kite.x;
++        kite_n = kite.yz;
++        lens_clip = smoothstep(-0.5, 0.5, kite_d);
++    }
++    if (lens2.w > 0.0) {
++        vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
++        vec2 g1 = (input_to_geo * vec3(1.0, 1.0, 1.0)).xy;
++        vec2 tex_per_px = 1.0 / ((g1 - g0) * geo_size);
++        vec2 p = ((input_to_geo * vec3(v_coords, 1.0)).xy - vec2(0.5)) * geo_size;
++        vec2 b = 0.5 * geo_size;
++        float short_side = min(geo_size.x, geo_size.y);
++        vec2 base;
++        vec2 bend;
++        if (lens3.y > 0.5) {
++            // the pointer is small: the whole body bends, strongest at the rim
++            float edge = 1.0 - smoothstep(0.0, 0.42 * short_side, kite_d);
++            base = lens_magnify(p, b, 1.0e6);
++            bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * short_side;
++        } else {
++            float d = max(lens_depth(p, b, corner_radius), 0.0);
++            float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
++            float amount = (edge * lens.x + pow(edge, 10.0) * lens.y) * short_side;
++            // Eased towards the end of the copy instead of cut there: a cut smears its last pixels over the rim.
++            float reach = d + 0.9 * lens2.w;
++            base = lens_magnify(p, b, d);
++            bend = lens_outward(p, b, corner_radius) * amount * reach / max(amount + reach, 0.0001);
++        }
++        vec2 chroma = bend * lens.w;
++        color = texture2D(tex, v_coords + lens_limit(p, b, base + bend) * tex_per_px);
++        if (lens.w > 0.0) {
++            color.r = texture2D(tex, v_coords + lens_limit(p, b, base + bend - chroma) * tex_per_px).r;
++            color.b = texture2D(tex, v_coords + lens_limit(p, b, base + bend + chroma) * tex_per_px).b;
++        }
++    } else {
++        color = texture2D(tex, v_coords);
++    }
++    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
++    color *= lens3.x * lens_clip;
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index 4b66fef88..e14e45c1a 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -113,7 +113,7 @@ impl BlurShaders {
+         )?;
+ 
+         let lens = renderer.compile_custom_texture_shader(
+-            glass::lens_shader(CLIPPING_SHADER),
++            materials::lens_shader(CLIPPING_SHADER, glass::LENS_UNIFORMS),
+             &draw_uniform_names(),
+         )?;
+ 
+@@ -141,6 +141,7 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
+         ("lens2", UniformType::_4f),
+         ("lens3", UniformType::_4f),
+         ("lens4", UniformType::_4f),
++        ("lens5", UniformType::_4f),
+         ("mat", UniformType::_4f),
+         ("mat_to_srgb", UniformType::Matrix3x3),
+         ("mat_from_srgb", UniformType::Matrix3x3),
+@@ -904,6 +905,20 @@ where
+             uniforms.push(matrix("mat_to_srgb", &primaries, &BT709));
+             uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
+             let gles_frame = BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
++            // where the display ends, seen from the centre of the surface
++            let display = gles_frame.output_size().to_f64();
++            let centre = self.geometry.size.to_point().downscale(2.0);
++            let left = src_log.loc.x - dst.loc.x as f64 / scale.x - centre.x;
++            let top = src_log.loc.y - dst.loc.y as f64 / scale.y - centre.y;
++            uniforms.push(Uniform::new(
++                "lens5",
++                [
++                    left as f32,
++                    top as f32,
++                    (left + display.w / scale.x) as f32,
++                    (top + display.h / scale.y) as f32,
++                ],
++            ));
+             if !self.textures.is_empty() {
+                 gles_frame
+                     .with_context(|gl| bind_textures(gl, &self.textures))
+-- 
+2.98.0
+

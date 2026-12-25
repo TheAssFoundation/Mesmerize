@@ -1,7 +1,7 @@
 # mesmerize-cosmic-ext-flux
 
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
-Built from upstream commit cc9897d with three patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
+Built from upstream commit cc9897d with four patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
 
 `0001-…patch` (written with AI assistance; offered upstream: https://github.com/franz-net/cosmic-ext-flux/issues/28):
 
@@ -26,6 +26,16 @@ Built from upstream commit cc9897d with three patches of ours (cross-fade at ups
 - The applet is built with a newer libcosmic (3479b2f, the one the Mesmer Glass applet uses), which asks the
   compositor to blur behind an applet's popup when the theme has frosted applets on. The popup was the only
   one on the panel without glass. Two calls follow the new API; `Cargo.lock` carries the rest.
+
+`0004-…patch` (pkgrel 7, written with AI assistance, not offered yet):
+
+- With tiling on, a single window fills the screen without being maximized, and the video played on behind it.
+  New switch "Pause with only one tiled window" (on by default, D-Bus `SetPauseOnSingleTile`):
+  one tile pauses, two or more play. Windows stacked in one place count as one tile.
+- Only windows on the workspace that is shown count, and minimized ones do not. Before, a fullscreen window on
+  another workspace paused the wallpaper on this one.
+- Closing the only window while it was fullscreen left the wallpaper paused, because the window was still in the
+  list when the player looked.
 
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 
