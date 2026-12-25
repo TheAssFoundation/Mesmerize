@@ -7,6 +7,7 @@ use crate::{
     wayland::handlers::{
         background_effect::ComputedBlurRegionCachedState, compositor::frame_time_filter_fn,
         corner_radius::surface_corners,
+        window_hints::window_icon,
     },
 };
 use std::{
@@ -18,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use cosmic::widget::icon;
 use smithay::{
     backend::{
         drm::DrmNode,
@@ -251,6 +253,17 @@ impl CosmicSurface {
             }),
             WindowSurface::X11(surface) => surface.class().replace('\0', ""),
         }
+    }
+
+    /// The icon the window chose for itself, or else the one of its application.
+    pub fn icon(&self) -> icon::Icon {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                window_icon(toplevel.wl_surface()).map(|handle| icon::icon(handle).size(16))
+            }
+            WindowSurface::X11(_) => None,
+        }
+        .unwrap_or_else(|| icon::from_name(self.app_id()).size(16).icon())
     }
 
     pub fn pending_size(&self) -> Option<Size<i32, Logical>> {

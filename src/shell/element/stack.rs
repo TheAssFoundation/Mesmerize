@@ -1269,7 +1269,7 @@ impl Decorations<CosmicStackInternal, Message> for DefaultDecorations {
                         user_data.insert_if_missing(Id::unique);
                         Tab::new(
                             w.title(),
-                            w.app_id(),
+                            w.icon(),
                             user_data.get::<Id>().unwrap().clone(),
                         )
                         .on_press(Message::PotentialTabDragStart(i))

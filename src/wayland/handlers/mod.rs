@@ -42,6 +42,7 @@ pub mod text_input;
 pub mod toplevel_info;
 pub mod toplevel_management;
 pub mod virtual_keyboard;
+pub mod window_hints;
 pub mod workspace;
 pub mod xdg_activation;
 pub mod xdg_foreign;
