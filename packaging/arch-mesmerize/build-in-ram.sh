@@ -63,5 +63,10 @@ if [ "$status" -eq 0 ] && [ "${#pkgs[@]}" -eq 1 ] && [ -f "${pkgs[0]}" ]; then
   } > "$OUT.partial/receipt.txt" 2>&1
 fi
 mv "$OUT.partial" "$OUT"
+# A package whose tests failed, or never ran (a full RAM disk), is kept but is not a success.
+grep -E '^test-hdr' "$OUT/timing.txt" || true
+if [ "$status" -eq 0 ] && [ "$(grep -cE '^test-hdr (cpu|mesa) exit 0 ' "$OUT/timing.txt")" -ne 2 ]; then
+  echo "TESTS DID NOT PASS: see $OUT/test-hdr-*.log" >&2; status=1
+fi
 echo "out: $OUT  status: $status"
 exit "$status"
