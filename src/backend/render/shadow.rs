@@ -550,7 +550,8 @@ mod tests {
         assert_eq!(under_glass(area, &[], None), None);
         // more padding than surface: no area, no shadow (this ended the session once)
         let gone = Rectangle::new((622, 0).into(), Size::from((-1244, 40)));
-        assert_eq!(under_glass(gone, &whole, None), None);
+        assert_eq!(under_glass(gone, &[Rectangle::from_size(gone.size)], None), None);
+        assert_eq!(under_glass(gone, &[Rectangle::from_size(area.size)], None), None);
         // "everything", as clients say it
         let all = [Rectangle::new((0, 0).into(), (i32::MAX, i32::MAX).into())];
         assert_eq!(under_glass(area, &all, None), Some((area, 1.)));
