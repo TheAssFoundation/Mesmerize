@@ -761,6 +761,17 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
     }
 
     #[profiling::function]
+    fn page_flip_tearing(
+        &mut self,
+        surface: &DrmSurface,
+        supports_fencing: bool,
+        allow_partial_update: bool,
+    ) -> Result<(), crate::backend::drm::error::Error> {
+        debug_assert!(!self.planes.iter().any(|(_, state)| state.needs_test));
+        surface.page_flip_tearing(self.build_planes(surface, supports_fencing, allow_partial_update))
+    }
+
+    #[profiling::function]
     fn build_planes<'a>(
         &'a mut self,
         surface: &'a DrmSurface,
@@ -1043,6 +1054,16 @@ bitflags::bitflags! {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Tearing {
+    /// Frames should be shown right away, see [`DrmCompositor::set_tearing`]
+    wanted: bool,
+    /// The driver refused that for the current configuration of the primary plane
+    refused: bool,
+    /// The pending frame, or else the current one, was shown that way
+    used: bool,
+}
+
 /// Composite an output using a combination of planes and rendering
 ///
 /// see the [`module docs`](crate::backend::drm::compositor) for more information
@@ -1063,6 +1084,7 @@ where
     primary_plane_element_id: Id,
     primary_plane_damage_bag: DamageBag<i32, BufferCoords>,
     supports_fencing: bool,
+    tearing: Tearing,
     reset_pending: bool,
     signaled_fence: Option<Arc<OwnedFd>>,
 
@@ -1250,6 +1272,7 @@ where
                         primary_plane_damage_bag: DamageBag::new(4),
                         primary_is_opaque: is_opaque,
                         reset_pending: true,
+                        tearing: Tearing::default(),
                         signaled_fence,
                         current_frame,
                         pending_frame: None,
@@ -1432,6 +1455,7 @@ where
             primary_plane_damage_bag: DamageBag::new(4),
             primary_is_opaque: is_opaque,
             reset_pending: true,
+            tearing: Tearing::default(),
             signaled_fence,
             current_frame,
             pending_frame: None,
@@ -2549,10 +2573,34 @@ where
         } = self.queued_frame.take().unwrap();
 
         let allow_partial_update = prepared_frame.kind == PreparedFrameKind::Partial;
+        let mut tearing = false;
         let flip = if self.surface.commit_pending() {
             prepared_frame
                 .frame
                 .commit(&self.surface, self.supports_fencing, allow_partial_update, true)
+        } else if self.can_tear(&prepared_frame, allow_partial_update) {
+            let tearing_flip =
+                prepared_frame
+                    .frame
+                    .page_flip_tearing(&self.surface, self.supports_fencing, allow_partial_update);
+            match tearing_flip {
+                Ok(()) => {
+                    tearing = true;
+                    Ok(())
+                }
+                Err(err) => {
+                    // The frame is still good for the next vblank. Don't ask again before the
+                    // primary plane changes, every refusal costs a round trip to the kernel.
+                    debug!("Driver refused a tearing page flip: {}", err);
+                    self.tearing.refused = true;
+                    prepared_frame.frame.page_flip(
+                        &self.surface,
+                        self.supports_fencing,
+                        allow_partial_update,
+                        true,
+                    )
+                }
+            }
         } else {
             prepared_frame
                 .frame
@@ -2562,6 +2610,7 @@ where
         let res = self.handle_flip(&prepared_frame, flip);
 
         if res.is_ok() {
+            self.tearing.used = tearing;
             self.pending_frame = Some(PendingFrame {
                 frame: prepared_frame.frame,
                 user_data,
@@ -2569,6 +2618,50 @@ where
         }
 
         res
+    }
+
+    /// The kernel shows a frame right away only if it differs from the last one in nothing but the
+    /// framebuffer of the primary plane.
+    fn can_tear(&mut self, next: &PreparedFrame<A, F>, allow_partial_update: bool) -> bool {
+        let primary = self.surface.plane();
+        let same_primary = match (
+            next.frame.plane_state(primary),
+            self.current_frame.plane_state(primary),
+        ) {
+            (Some(next), Some(current)) => next.config.is_some() && next.is_compatible(current),
+            _ => false,
+        };
+        if !same_primary {
+            self.tearing.refused = false;
+        }
+        self.tearing.wanted
+            && !self.tearing.refused
+            && allow_partial_update
+            && same_primary
+            && next
+                .frame
+                .planes
+                .iter()
+                .all(|(handle, state)| state.skip || *handle == primary)
+    }
+
+    /// Show the following frames right away instead of at the next vblank, where that is possible.
+    ///
+    /// This saves up to a refresh cycle of latency and tears. Frames the kernel can not show that
+    /// way (e.g. when the cursor plane or the format changes with them) are still shown at vblank.
+    /// Returns whether the device can do this at all.
+    pub fn set_tearing(&mut self, tearing: bool) -> bool {
+        let supported = tearing && self.surface.supports_tearing();
+        if supported != self.tearing.wanted {
+            self.tearing.wanted = supported;
+            self.tearing.refused = false;
+        }
+        supported
+    }
+
+    /// Whether the frame submitted last was shown without waiting for vblank.
+    pub fn frame_tore(&self) -> bool {
+        self.tearing.used
     }
 
     fn handle_flip(

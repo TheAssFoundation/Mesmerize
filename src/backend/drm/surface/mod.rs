@@ -499,11 +499,37 @@ impl DrmSurface {
         event: bool,
     ) -> Result<(), Error> {
         match &*self.internal {
-            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, event),
+            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, event, false),
             DrmSurfaceInternal::Legacy(surf) => {
                 let fb = ensure_legacy_planes(self, planes)?;
                 surf.page_flip(fb, event)
             }
+        }
+    }
+
+    /// Whether [`DrmSurface::page_flip_tearing`] can work at all with this device.
+    ///
+    /// Always `false` when using the legacy DRM api.
+    pub fn supports_tearing(&self) -> bool {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.supports_tearing(),
+            DrmSurfaceInternal::Legacy(_) => false,
+        }
+    }
+
+    /// Like [`DrmSurface::page_flip`] (with an event), but the new framebuffer is shown right away
+    /// instead of at the next vblank, which tears.
+    ///
+    /// The kernel only takes this if nothing but the framebuffer of the primary plane changes, and
+    /// drivers may refuse it for other reasons. Nothing is shown then, so be ready to fall back to
+    /// [`DrmSurface::page_flip`].
+    pub fn page_flip_tearing<'a>(
+        &self,
+        planes: impl IntoIterator<Item = PlaneState<'a>>,
+    ) -> Result<(), Error> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, true, true),
+            DrmSurfaceInternal::Legacy(_) => self.page_flip(planes, true),
         }
     }
 

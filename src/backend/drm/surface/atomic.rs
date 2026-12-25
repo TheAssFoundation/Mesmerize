@@ -1,4 +1,5 @@
 use drm::control::Device as ControlDevice;
+use drm::{Device as _, DriverCapability};
 use drm::control::atomic::AtomicModeReq;
 use drm::control::connector::Interface;
 use drm::control::property::ValueType;
@@ -958,6 +959,12 @@ impl AtomicDrmSurface {
         Ok(())
     }
 
+    pub fn supports_tearing(&self) -> bool {
+        self.fd
+            .get_driver_capability(DriverCapability::AtomicASyncPageFlip)
+            .is_ok_and(|supported| supported == 1)
+    }
+
     pub fn commit_pending(&self) -> bool {
         *self.pending.read().unwrap() != *self.state.read().unwrap()
     }
@@ -1175,6 +1182,7 @@ impl AtomicDrmSurface {
         &self,
         planes: impl IntoIterator<Item = PlaneState<'a>>,
         event: bool,
+        tearing: bool,
     ) -> Result<(), Error> {
         if !self.active.load(Ordering::SeqCst) {
             return Err(Error::DeviceInactive);
@@ -1200,16 +1208,12 @@ impl AtomicDrmSurface {
         // If we would set anything here, that would require a modeset, this would fail,
         // indicating a problem in our assumptions.
         trace!(?planes, "Queueing page flip: {:?}", req);
+        let mut flags = AtomicCommitFlags::NONBLOCK;
+        flags.set(AtomicCommitFlags::PAGE_FLIP_EVENT, event);
+        flags.set(AtomicCommitFlags::PAGE_FLIP_ASYNC, tearing);
         let res = self
             .fd
-            .atomic_commit(
-                if event {
-                    AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
-                } else {
-                    AtomicCommitFlags::NONBLOCK
-                },
-                req.build()?,
-            )
+            .atomic_commit(flags, req.build()?)
             .map_err(|source| {
                 Error::Access(AccessError {
                     errmsg: "Page flip commit failed",
