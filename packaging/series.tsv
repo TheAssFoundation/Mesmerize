@@ -1,9 +1,9 @@
 # name	upstream URL	base revision	patch folder	local checkout	resulting tree (git write-tree)
-hdr-top	https://github.com/FisiFla/cosmic-hdr.git	8a5313f8c9be75dc9e5911827ca28b734c1dad9a	packaging/mesmerize-cosmic-hdr/top	upstream/cosmic-hdr	54f097b81df97ef8f318855bc9d085b9e59df978
-hdr-cosmic-comp	https://github.com/FisiFla/cosmic-hdr.git	c2cba4adca85b30d92df02ca4b47c9aabe15064e	packaging/mesmerize-cosmic-hdr/cosmic-comp	upstream/cosmic-hdr/cosmic-comp	c0b8403033eca0b22c52cdbb423d358415429195
+hdr-top	https://github.com/FisiFla/cosmic-hdr.git	8a5313f8c9be75dc9e5911827ca28b734c1dad9a	packaging/mesmerize-cosmic-hdr/top	upstream/cosmic-hdr	3fbf3a6c600a8ea67fd384a1de57d87caf9c1497
+hdr-cosmic-comp	https://github.com/FisiFla/cosmic-hdr.git	c2cba4adca85b30d92df02ca4b47c9aabe15064e	packaging/mesmerize-cosmic-hdr/cosmic-comp	upstream/cosmic-hdr/cosmic-comp	8ef7015da283458d0857d179c3fd3d74676a9dcd
 hdr-cosmic-settings	https://github.com/FisiFla/cosmic-hdr.git	7946b8b1c7049793f2476a5ac1b4bb35e8d841cf	packaging/mesmerize-cosmic-hdr/cosmic-settings	upstream/cosmic-hdr/cosmic-settings	8358bac9ae8c347fed52b5a157b31f6a58230a03
 hdr-smithay	https://github.com/FisiFla/cosmic-hdr.git	4180cb02c8e6b96fc25a6b2d5a919152f4c3b297	packaging/mesmerize-cosmic-hdr/smithay	upstream/cosmic-hdr/smithay	6095382ca676b36279b56eff7747e4d2b91b71df
-flux	https://github.com/franz-net/cosmic-ext-flux.git	cc9897d28e07bca59195a7e4e903c0618c7a3fcd	packaging/mesmerize-cosmic-ext-flux	upstream/cosmic-ext-flux	3ae25ffb8bd9fe0e6f254b40b14f5d03e984a00c
+flux	https://github.com/franz-net/cosmic-ext-flux.git	cc9897d28e07bca59195a7e4e903c0618c7a3fcd	packaging/mesmerize-cosmic-ext-flux	upstream/cosmic-ext-flux	1c63d1b351a5b7ab0275a016ac78af9c31907843
 cosmic-applets	https://github.com/pop-os/cosmic-applets	c0fca14c85d3f0f2c32065dbc5b3c6382afe89d8	packaging/mesmerize-cosmic-applets	cosmic-applets	7eddfe4cbedf26af1420e4bf396b6bc84ed932f9
 cosmic-session	https://github.com/pop-os/cosmic-session	3eaaa04844de1f5d8b1327471fd6fa8dd6cc3444	packaging/mesmerize-cosmic-session	cosmic-session	8dd0902f92fa0e3b92a433479f8ad3b4297e97c6
 cosmic-files	https://github.com/pop-os/cosmic-files	f120c0cc6f994b577e88943f7cd98dd561561400	packaging/mesmerize-cosmic-files::0001-live-wallpaper-menu.patch,0003-copy-path-in-menu.patch	cosmic-files	12ec18f9625f4c13de1b84ae447137e179307536

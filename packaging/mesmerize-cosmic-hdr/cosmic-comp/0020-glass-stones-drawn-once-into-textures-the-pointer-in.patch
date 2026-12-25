@@ -1,0 +1,1648 @@
+From 627572ec2c0680366091fc1585ebf118eb6954e2 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:13:57 -0500
+Subject: [PATCH] glass: stones drawn once into textures, the pointer in the
+ chosen material
+
+Jade, patina, marble and labradorite worked their pattern out for every
+pixel of every frame. It never changes, so it is drawn once, by the same
+shaders, into two or three textures per output scale, and read back: 0.55
+to 0.68 ms for a 4K layer instead of 2.2 to 4.4 (RX 9070 XT). Backdrop,
+rim, light and labradorite's sweep stay live. The pattern is worked out in
+place as before while a surface is being resized, above 8192 pixels, and
+where the textures cannot be made.
+
+The other stones read their value noise from one table instead of hashing
+four corners per lookup.
+
+The glass pointer has the material of all glass, with a grain made for its
+size; where that is plain blur it stays the lens.
+
+Refraction ends at 0.2: above it the bend reaches past the rim.
+
+Written with AI assistance.
+---
+ cosmic-comp-color/tests/common/mod.rs         |  78 ++++-
+ cosmic-comp-color/tests/material_shaders.rs   | 118 ++++++-
+ src/backend/render/cursor.rs                  |  12 +-
+ src/backend/render/glass.rs                   | 105 +++---
+ src/backend/render/materials.rs               |  99 +++++-
+ .../render/shaders/glass_uniforms.glsl        |  33 ++
+ .../render/shaders/materials/bake.glsl        |  53 +++
+ .../render/shaders/materials/geological.glsl  |  17 +
+ .../render/shaders/materials/import.py        |  66 +++-
+ .../render/shaders/materials/mineral.glsl     |  29 +-
+ .../render/shaders/materials/noise.glsl       |  31 ++
+ .../render/shaders/materials/shade.glsl       |  30 +-
+ src/backend/render/wayland/blur_effect.rs     | 322 ++++++++++++++++--
+ 13 files changed, 857 insertions(+), 136 deletions(-)
+ create mode 100644 src/backend/render/shaders/glass_uniforms.glsl
+ create mode 100644 src/backend/render/shaders/materials/bake.glsl
+ create mode 100644 src/backend/render/shaders/materials/noise.glsl
+
+diff --git a/cosmic-comp-color/tests/common/mod.rs b/cosmic-comp-color/tests/common/mod.rs
+index 17da5ff45..e11d7abd3 100644
+--- a/cosmic-comp-color/tests/common/mod.rs
++++ b/cosmic-comp-color/tests/common/mod.rs
+@@ -30,6 +30,10 @@ pub fn lock() -> MutexGuard<'static, ()> {
+ 
+ pub struct Gpu {
+     renderer: GlesRenderer,
++    /// A second texture (R, G, B, A bytes; nearest, repeating) on unit 1 for `draw_picture`.
++    pub table: Option<(Vec<u8>, (i32, i32))>,
++    /// What `bake` drew.
++    baked: Vec<GlesTexture>,
+ }
+ 
+ impl Gpu {
+@@ -137,7 +141,7 @@ impl Gpu {
+         let probe: Result<GlesTexture, _> =
+             renderer.create_buffer(Fourcc::Abgr16161616f, Size::from((1, 1)));
+         probe.map_err(|e| format!("no RGBA16F render target: {e}"))?;
+-        let mut gpu = Gpu { renderer };
++        let mut gpu = Gpu { renderer, table: None, baked: Vec::new() };
+         gpu.set_filter(TextureFilter::Nearest);
+         Ok(gpu)
+     }
+@@ -251,6 +255,77 @@ impl Gpu {
+             .collect()
+     }
+ 
++    fn set_table(&mut self) -> Result<(), String> {
++        if let Some((bytes, size)) = self.table.take() {
++            self.renderer
++                .with_context(|gl| unsafe {
++                    let mut id = 0;
++                    gl.GenTextures(1, &mut id);
++                    gl.ActiveTexture(ffi::TEXTURE1);
++                    gl.BindTexture(ffi::TEXTURE_2D, id);
++                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::NEAREST as i32);
++                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::NEAREST as i32);
++                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
++                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::REPEAT as i32);
++                    gl.TexImage2D(ffi::TEXTURE_2D, 0, ffi::RGBA as i32, size.0, size.1, 0, ffi::RGBA,
++                        ffi::UNSIGNED_BYTE, bytes.as_ptr() as *const _);
++                    gl.ActiveTexture(ffi::TEXTURE0);
++                })
++                .map_err(|e| e.to_string())?;
++        }
++        Ok(())
++    }
++
++    /// Draws `layers` pictures with one program (uniforms by layer), leaves them on the texture units from 2 and
++    /// returns the time it took, without compiling.
++    pub fn bake(
++        &mut self,
++        frag_src: &str,
++        names: &[UniformName<'static>],
++        layers: &[Vec<Uniform<'static>>],
++        size: (i32, i32),
++    ) -> Result<Duration, String> {
++        self.set_table()?;
++        let any = self
++            .renderer
++            .import_memory(&[255; 4], Fourcc::Abgr8888, Size::from((1, 1)), false)
++            .map_err(|e| e.to_string())?;
++        let program = self.renderer.compile_custom_texture_shader(frag_src, names).map_err(|e| e.to_string())?;
++        self.renderer.with_context(|gl| unsafe { gl.Finish() }).map_err(|e| e.to_string())?;
++        let started = Instant::now();
++        self.baked.clear();
++        for (n, uniforms) in layers.iter().enumerate() {
++            let mut out: GlesTexture =
++                self.renderer.create_buffer(Fourcc::Abgr8888, Size::from(size)).map_err(|e| e.to_string())?;
++            let mut target = self.renderer.bind(&mut out).map_err(|e| e.to_string())?;
++            let dst = Rectangle::<i32, Physical>::from_size(Size::from(size));
++            let mut frame =
++                self.renderer.render(&mut target, dst.size, Transform::Normal).map_err(|e| e.to_string())?;
++            let src = Rectangle::from_size(Size::from((1.0, 1.0)));
++            frame
++                .render_texture_from_to(&any, src, dst, &[dst], &[dst], Transform::Normal, 1.0, Some(&program), uniforms)
++                .map_err(|e| e.to_string())?;
++            let _ = frame.finish().map_err(|e| e.to_string())?;
++            drop(target);
++            self.renderer
++                .with_context(|gl| unsafe {
++                    gl.ActiveTexture(ffi::TEXTURE2 + n as u32);
++                    gl.BindTexture(ffi::TEXTURE_2D, out.tex_id());
++                    for side in [ffi::TEXTURE_MIN_FILTER, ffi::TEXTURE_MAG_FILTER] {
++                        gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::LINEAR as i32);
++                    }
++                    for side in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
++                        gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::CLAMP_TO_EDGE as i32);
++                    }
++                    gl.ActiveTexture(ffi::TEXTURE0);
++                    gl.Finish();
++                })
++                .map_err(|e| e.to_string())?;
++            self.baked.push(out);
++        }
++        Ok(started.elapsed())
++    }
++
+     /// Compiles `frag_src` and draws `input` (`size` texels, row-major, texel (0, 0) top left) 1:1 through it,
+     /// `draws` times. Returns the picture, the time to compile and the GPU's time per draw (wall clock around
+     /// glFinish, the first draw left out).
+@@ -270,6 +345,7 @@ impl Gpu {
+             .renderer
+             .import_memory(&bytes, Fourcc::Abgr16161616f, buf_size, false)
+             .map_err(|e| e.to_string())?;
++        self.set_table()?;
+         let started = Instant::now();
+         let program = self.renderer.compile_custom_texture_shader(frag_src, names).map_err(|e| e.to_string())?;
+         let compiled = started.elapsed();
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+index 503da5c82..936ebcea5 100644
+--- a/cosmic-comp-color/tests/material_shaders.rs
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -10,10 +10,14 @@ mod materials;
+ use common::{Gpu, Uniform, UniformName, UniformType, UniformValue};
+ use cosmic_comp_color::primaries::{BT709, BT2020, Chromaticities, rgb_to_rgb};
+ use cosmic_comp_color::shader::DecodeUniforms;
+-use materials::Material;
++use materials::{Material, Pattern};
+ 
+ const SHADER: &str = include_str!("../../src/backend/render/shaders/clipped_surface.frag");
+-const LENS: &str = "uniform vec4 lens;\nuniform vec4 lens2;\nuniform vec4 lens3;\nuniform vec4 lens4;\n";
++const LENS: &str = include_str!("../../src/backend/render/shaders/glass_uniforms.glsl");
++
++fn table() -> Option<(Vec<u8>, (i32, i32))> {
++    Some((materials::noise_table(), materials::NOISE_SIZE))
++}
+ 
+ struct Pane {
+     size: (i32, i32),
+@@ -24,6 +28,10 @@ struct Pane {
+     view: f32,
+     frame: &'static Chromaticities,
+     material: Option<Material>,
++    /// The stone's pattern from textures, where it has them, as the compositor draws it.
++    baked: bool,
++    /// The body of the glass pointer instead of a pane.
++    pointer: bool,
+ }
+ 
+ fn matrix(m: [f32; 9]) -> UniformValue {
+@@ -32,7 +40,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
+ 
+ impl Pane {
+     fn new(material: Option<Material>) -> Self {
+-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material }
++        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false }
+     }
+ 
+     /// The pane over `backdrop`, which reaches `margin` px further on every side.
+@@ -43,6 +51,7 @@ impl Pane {
+         let m = self.margin as f32;
+         let to_geo = [sx, 0.0, 0.0, 0.0, sy, 0.0, -m / geo.0, -m / geo.1, 1.0];
+         let off = DecodeUniforms::OFF;
++        let grain = if self.pointer { 4.0 } else { 1.0 };
+         let values = vec![
+             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
+             ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
+@@ -50,9 +59,15 @@ impl Pane {
+             ("noise", UniformValue::_1f(0.0)),
+             ("lens", UniformValue::_4f(0.12, 0.03, 0.12, 0.2)),
+             ("lens2", UniformValue::_4f(1.0, 0.0, 0.0, m)),
+-            ("lens3", UniformValue::_4f(1.0, 0.0, self.view, 0.0)),
++            ("lens3", UniformValue::_4f(1.0, if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
+             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
+-            ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, 1.0)),
++            ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
++            ("mat_noise", UniformValue::_1i(1)),
++            ("mat_bake0", UniformValue::_1i(2)),
++            ("mat_bake1", UniformValue::_1i(3)),
++            ("mat_bake2", UniformValue::_1i(4)),
++            ("mat_bake_size", UniformValue::_2f(geo.0, geo.1)),
++            ("mat_layer", UniformValue::_1f(0.0)),
+             ("mat_to_srgb", matrix(rgb_to_rgb(self.frame, &BT709).to_cols_f32())),
+             ("mat_from_srgb", matrix(rgb_to_rgb(&BT709, self.frame).to_cols_f32())),
+             ("color_tf", UniformValue::_1f(off.tf)),
+@@ -69,6 +84,7 @@ impl Pane {
+             .map(|(name, value)| {
+                 let ty = match value {
+                     UniformValue::_1f(_) => UniformType::_1f,
++                    UniformValue::_1i(_) => UniformType::_1i,
+                     UniformValue::_2f(..) => UniformType::_2f,
+                     UniformValue::_4f(..) => UniformType::_4f,
+                     _ => UniformType::Matrix3x3,
+@@ -77,7 +93,25 @@ impl Pane {
+             })
+             .collect();
+         let uniforms: Vec<_> = values.into_iter().map(|(name, value)| Uniform::new(name, value)).collect();
+-        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS));
++        let layers = if self.baked { self.material.map_or(0, |m| m.layers()) } else { 0 };
++        if layers > 0 {
++            let uniforms: Vec<Vec<Uniform<'static>>> = (0..layers)
++                .map(|layer| {
++                    let mut layer_uniforms = uniforms.clone();
++                    layer_uniforms.push(Uniform::new("mat_layer", layer as f32));
++                    layer_uniforms
++                })
++                .collect();
++            let source = self.material.unwrap().shader(SHADER, LENS, Pattern::Bake);
++            let took = gpu
++                .bake(&source, &names, &uniforms, self.size)
++                .unwrap_or_else(|e| panic!("{} into textures: {e}", self.name()));
++            if draws > 1 {
++                println!("{} once into {layers} textures: {:.2} ms", self.name(), took.as_secs_f64() * 1e3);
++            }
++        }
++        let pattern = if layers > 0 { Pattern::Baked } else { Pattern::Direct };
++        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS, pattern));
+         let (picture, compiled, per_draw) = gpu
+             .draw_picture(&source, &names, &uniforms, backdrop, (full.0 as i32, full.1 as i32), draws)
+             .unwrap_or_else(|e| panic!("{}: {e}", self.name()));
+@@ -120,7 +154,7 @@ impl Pane {
+         for (p, b) in picture.iter().zip(backdrop) {
+             out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
+         }
+-        let theme = if self.dark { "dark" } else { "light" };
++        let theme = if self.pointer { "pointer" } else if self.dark { "dark" } else { "light" };
+         std::fs::write(format!("{dir}/{}-{theme}.ppm", self.name()), out).unwrap();
+     }
+ }
+@@ -138,6 +172,7 @@ fn mean_difference(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
+ fn every_material_draws_is_itself_and_keeps_text_readable() {
+     let _guard = common::lock();
+     let count = Gpu::on_every_node(|node, gpu| {
++        gpu.table = table();
+         let plain = Pane::new(None);
+         let wallpaper = plain.wallpaper();
+         let mut seen = vec![("plain", plain.draw(gpu, &wallpaper, 1).0)];
+@@ -183,6 +218,7 @@ fn every_material_draws_is_itself_and_keeps_text_readable() {
+ fn a_wide_gamut_frame_shows_the_same_colours() {
+     let _guard = common::lock();
+     Gpu::on_every_node(|_, gpu| {
++        gpu.table = table();
+         let to = |m: cosmic_comp_color::matrix::Mat3, c: [f32; 4]| {
+             let v = m.mul_vec([0, 1, 2].map(|i| (c[i] as f64).max(0.0).powf(2.2)));
+             [v[0], v[1], v[2]].map(|x| x.max(0.0).powf(1.0 / 2.2) as f32)
+@@ -211,6 +247,62 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
+     });
+ }
+ 
++/// The pointer's body is the chosen stone, cut to the arrow's outline.
++#[test]
++#[ignore = "requires EGL"]
++fn the_pointer_is_made_of_every_material() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|_, gpu| {
++        gpu.table = table();
++        for material in Material::all() {
++            let pane = Pane { size: (48, 48), margin: 20, pointer: true, baked: false, ..Pane::new(Some(material)) };
++            let wallpaper = pane.wallpaper();
++            let picture = pane.draw(gpu, &wallpaper, 1).0;
++            pane.save(&picture);
++            let at = |x: i32, y: i32| picture[((y + 20) * 88 + x + 20) as usize];
++            assert!(picture.iter().flatten().all(|c| c.is_finite() && (-0.001..=1.6).contains(c)), "{}", pane.name());
++            assert!((at(24, 28)[3] - 1.0).abs() < 0.001, "{}: no body", pane.name());
++            for (x, y) in [(46, 2), (2, 46), (46, 46), (-5, 10)] {
++                assert_eq!(at(x, y), [0.0; 4], "{}: outside the arrow at {x}, {y}", pane.name());
++            }
++            let body = picture.iter().zip(&wallpaper).filter(|(p, _)| p[3] > 0.99);
++            let d: Vec<f32> = body.map(|(p, w)| (0..3).map(|i| (p[i] - w[i]).abs()).fold(0.0, f32::max)).collect();
++            let mean = d.iter().sum::<f32>() / d.len() as f32;
++            println!("{:<20} pointer: {} px, {mean:.3} from the wallpaper", pane.name(), d.len());
++            assert!(d.len() > 700 && mean > 0.01, "{}: {} px, {mean}", pane.name(), d.len());
++        }
++    });
++}
++
++/// Read from the textures a stone looks as if it was worked out in place, also in the light theme and mid-sweep.
++#[test]
++#[ignore = "requires EGL"]
++fn a_baked_pattern_is_the_pattern() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|_, gpu| {
++        gpu.table = table();
++        for material in Material::all().filter(|m| m.layers() > 0) {
++            for (dark, view) in [(true, 0.0), (false, 0.0), (true, 0.8)] {
++                // only labradorite is ever seen at an angle
++                if view != 0.0 && material.key() != "labradorite" {
++                    continue;
++                }
++                let baked = Pane { dark, view, ..Pane::new(Some(material)) };
++                let wallpaper = baked.wallpaper();
++                let a = baked.draw(gpu, &wallpaper, 1).0;
++                let b = Pane { baked: false, ..baked }.draw(gpu, &wallpaper, 1).0;
++                let mean = mean_difference(&a, &b);
++                let mut each: Vec<f32> =
++                    a.iter().zip(&b).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max)).collect();
++                each.sort_by(f32::total_cmp);
++                let p99 = each[each.len() * 99 / 100];
++                println!("{:<12} dark {dark} view {view}: mean {mean:.5}, 99 % within {p99:.4}", baked.name());
++                assert!(mean < 0.004 && p99 < 0.03, "{} differs: mean {mean}, p99 {p99}", baked.name());
++            }
++        }
++    });
++}
++
+ /// The sweep: labradorite's flash travels with the view angle, a little at each step, and its stone stays put.
+ /// `SWEEP_PICTURES=DIR` writes one whole sweep, 270 pictures, as DIR/NNN.ppm.
+ #[test]
+@@ -218,6 +310,7 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
+ fn labradorite_flashes_with_the_view_angle() {
+     let _guard = common::lock();
+     Gpu::on_every_node(|node, gpu| {
++        gpu.table = table();
+         let draw = |gpu: &mut Gpu, key: &str, view: f32| {
+             let pane = Pane { view, ..Pane::new(Material::from_key(key)) };
+             let wallpaper = pane.wallpaper();
+@@ -235,6 +328,7 @@ fn labradorite_flashes_with_the_view_angle() {
+     });
+     let Ok(dir) = std::env::var("SWEEP_PICTURES") else { return };
+     let mut gpu = Gpu::new();
++    gpu.table = table();
+     for i in 0..270 {
+         let view = (i as f32 / 270.0 * std::f32::consts::TAU).sin();
+         let pane = Pane { view, ..Pane::new(Material::from_key("labradorite")) };
+@@ -248,19 +342,21 @@ fn labradorite_flashes_with_the_view_angle() {
+     }
+ }
+ 
+-/// `MATERIAL_TIMES=1`: the GPU time of a whole 4K screen of each material (the worst case there is).
++/// `MATERIAL_TIMES=all` or `MATERIAL_TIMES=jade,marble`: the GPU time of a whole 4K screen of each (the worst case there is).
+ #[test]
+ #[ignore = "requires EGL"]
+ fn times_at_4k() {
+-    if std::env::var("MATERIAL_TIMES").is_err() {
+-        return;
+-    }
++    let Ok(wanted) = std::env::var("MATERIAL_TIMES") else { return };
+     let _guard = common::lock();
+     let mut gpu = Gpu::new();
++    gpu.table = table();
+     let whole = |material| Pane { size: (3840, 2160), margin: 0, ..Pane::new(material) };
+     let wallpaper = whole(None).wallpaper();
+     for material in std::iter::once(None).chain(Material::all().map(Some)) {
+         let pane = whole(material);
++        if wanted != "all" && !wanted.split(',').any(|name| name == pane.name()) {
++            continue;
++        }
+         let (_, _, per_draw) = pane.draw(&mut gpu, &wallpaper, 40);
+         println!("4K {:<20} {per_draw:.3} ms", pane.name());
+     }
+diff --git a/src/backend/render/cursor.rs b/src/backend/render/cursor.rs
+index a993987fd..26b433390 100644
+--- a/src/backend/render/cursor.rs
++++ b/src/backend/render/cursor.rs
+@@ -486,7 +486,7 @@ pub struct CursorStateInner {
+     cursor_theme_name: String,
+     cursor_size: u32,
+     /// Mesmerize: the cached images have a glass body (see `glass::kite_image`).
+-    glass_images: bool,
++    glass_images: Option<f32>,
+     glass_blur: crate::backend::render::wayland::blur_effect::BlurState,
+ 
+     cursors: HashMap<CursorIcon, Cursor>,
+@@ -766,7 +766,7 @@ impl CursorStateInner {
+             cursor_size: size,
+             cursor_theme: theme,
+             cursor_theme_name,
+-            glass_images: false,
++            glass_images: None,
+             glass_blur: Default::default(),
+ 
+             cursors: HashMap::new(),
+@@ -848,7 +848,7 @@ pub fn draw_cursor<R>(
+             state.image_cache.clear();
+             state.current_image = None;
+         }
+-        let kite = kite_theme && current_cursor == CursorIcon::Default;
++        let kite = kite_theme.filter(|_| current_cursor == CursorIcon::Default);
+ 
+         let output_scale = scale.x.max(scale.y);
+         let integer_scale = (output_scale * buffer_scale).ceil() as u32;
+@@ -871,8 +871,8 @@ pub fn draw_cursor<R>(
+                     let cursor = state.get_named_cursor(current_cursor);
+                     cursor.render_frame(size_px, frame_idx)
+                 };
+-                if kite {
+-                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba);
++                if let Some(body) = kite {
++                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba, body);
+                 }
+                 let actual_scale = (image.size / state.size()).max(1);
+                 let buffer = MemoryRenderBuffer::from_slice(
+@@ -933,7 +933,7 @@ pub fn draw_cursor<R>(
+         );
+ 
+         // below the image: the backdrop, bent by the lens and cut to the pointer's outline
+-        if kite
++        if kite.is_some()
+             && blur_strength > 0
+             && let Ok(Some(body)) = BlurElement::kite(
+                 renderer,
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 1ebb83015..3c410bc06 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -22,6 +22,8 @@ const BEVEL_DEPTH: f32 = 0.03;
+ const BEVEL_WIDTH: f32 = 0.12;
+ /// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
+ const REFRACTION: f32 = 0.12;
++/// The most refraction: above it the bend reaches past the rim and distorts titles and edges.
++const MAX_REFRACTION: f32 = 0.2;
+ /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
+ const ABERRATION: f32 = 0.2;
+ /// Corner radius of a widget's glass when the widget does not tell the compositor its own.
+@@ -39,7 +41,7 @@ const REFRESH: Duration = Duration::from_millis(200);
+ 
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct Glass {
+-    /// The LiquidGL lens: material "liquid". The pointer's glass body has it whatever the material.
++    /// The LiquidGL lens: material "liquid".
+     pub lens: bool,
+     /// One of the still materials of Mineral Glass. Neither this nor `lens`: plain blur (animated ones).
+     pub material: Option<Material>,
+@@ -90,12 +92,16 @@ impl Look {
+     pub const KITE: Look = Look { tint: [0.0; 4], kite: true };
+ }
+ 
+-/// How much of the pointer image's body stays when the body is glass.
++/// How much of the pointer image's body stays when the body is clear glass.
+ const KITE_BODY: f32 = 0.34;
++/// The same when the body is a stone, which has a colour of its own.
++const KITE_BODY_STONE: f32 = 0.08;
++/// A stone's grain is made for panels and wider than the pointer: there it is this much finer.
++const KITE_GRAIN: f32 = 4.0;
+ 
+ /// Make the body of the kite pointer image see-through and keep its dark outline and its light
+-/// facet lines. `bgra`: premultiplied B, G, R, A bytes.
+-pub fn kite_image(bgra: &mut [u8]) {
++/// facet lines. `bgra`: premultiplied B, G, R, A bytes; `body`: how much of the body stays.
++pub fn kite_image(bgra: &mut [u8], body: f32) {
+     let ramp = |lo: f32, hi: f32, x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+     for pixel in bgra.chunks_exact_mut(4) {
+         let a = f32::from(pixel[3]) / 255.0;
+@@ -105,7 +111,7 @@ pub fn kite_image(bgra: &mut [u8]) {
+         let (b, g, r) = (f32::from(pixel[0]) / 255.0 / a, f32::from(pixel[1]) / 255.0 / a, f32::from(pixel[2]) / 255.0 / a);
+         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+         let line = ramp(0.55, 0.72, lum).max(1.0 - ramp(0.05, 0.14, lum));
+-        let keep = KITE_BODY + (1.0 - KITE_BODY) * line;
++        let keep = body + (1.0 - body) * line;
+         for channel in pixel.iter_mut() {
+             *channel = (f32::from(*channel) * keep).round() as u8;
+         }
+@@ -159,20 +165,22 @@ impl Glass {
+         self.sweep && self.material.is_some_and(|material| material.key() == "labradorite")
+     }
+ 
+-    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, one unused.
++    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, grain.
+     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
+         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
+-        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, 0.0]
++        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, if look.kite { KITE_GRAIN } else { 1.0 }]
+     }
+ 
+-    /// Whether the pointer of cursor theme `theme` gets a glass body now.
+-    pub fn kite(&self, theme: &str) -> bool {
+-        self.cursor_glass && !self.cursor_plane && theme == KITE_THEME
++    /// Whether the pointer of cursor theme `theme` gets a glass body now, and how much of its image's body
++    /// stays on it.
++    pub fn kite(&self, theme: &str) -> Option<f32> {
++        (self.cursor_glass && !self.cursor_plane && theme == KITE_THEME)
++            .then_some(if self.material.is_some() { KITE_BODY_STONE } else { KITE_BODY })
+     }
+ 
+-    /// The lens of the kite pointer: a stone's grain is wider than the pointer, so it stays LiquidGL.
++    /// The pointer has the material of all glass; where that is plain blur it is the lens.
+     pub fn for_look(self, look: Look) -> Self {
+-        if look.kite { Glass { lens: true, material: None, ..self } } else { self }
++        if look.kite && self.material.is_none() { Glass { lens: true, ..self } } else { self }
+     }
+ 
+     /// Whether the text on the surface being drawn is light.
+@@ -181,12 +189,12 @@ impl Glass {
+     }
+ 
+     /// The materials' own uniform `mat` (see host.glsl). `scale` is the output's.
+-    pub fn material_uniform(&self, scale: f64) -> [f32; 4] {
++    pub fn material_uniform(&self, look: Look, scale: f64) -> [f32; 4] {
+         [
+             self.refraction / REFRACTION,
+             self.aberration / ABERRATION,
+             if self.dark_here() { 1.0 } else { 0.0 },
+-            1.0 / scale.max(0.01) as f32,
++            if look.kite { KITE_GRAIN } else { 1.0 } / scale.max(0.01) as f32,
+         ]
+     }
+ 
+@@ -225,7 +233,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         sweep: read("sweep").is_none_or(|text| text.trim() != "false"),
+         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
+         panels_dark: PANELS.map(panel_dark),
+-        refraction: number("refraction", 0.0, 0.3, d.refraction),
++        refraction: number("refraction", 0.0, MAX_REFRACTION, d.refraction),
+         magnify: number("magnify", 0.5, 2.0, d.magnify),
+         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
+         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
+@@ -348,29 +356,9 @@ pub fn lens_shader(source: &str) -> String {
+     source.replacen(MAIN, &format!("{LENS_UNIFORMS}{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
+ }
+ 
+-pub const LENS_UNIFORMS: &str = r"
+-// Mesmerize glass lens (edge refraction of liquidGL, MIT). lens: refraction, bevel depth, bevel width,
+-// aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
+-uniform vec4 lens;
+-uniform vec4 lens2;
+-// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), view angle of the stone, one unused.
+-uniform vec4 lens3;
+-// lens4: tint over the blurred backdrop, premultiplied.
+-uniform vec4 lens4;
+-";
++pub const LENS_UNIFORMS: &str = include_str!("shaders/glass_uniforms.glsl");
+ 
+ const LENS_FUNCTIONS: &str = r"
+-// One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
+-void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
+-    vec2 e = normalize(b - a);
+-    vec2 inward = vec2(-e.y, e.x);
+-    float dist = dot(p - a, inward);
+-    if (dist < d) {
+-        d = dist;
+-        n = -inward;
+-    }
+-}
+-
+ float lens_box(vec2 p, vec2 b, float r) {
+     return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
+ }
+@@ -407,12 +395,9 @@ const LENS_SAMPLE: &str = r"    vec4 color;
+     vec2 kite_n = vec2(0.0, 1.0);
+     if (lens3.y > 0.5) {
+         vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
+-        kite_edge(q, vec2(0.02, 0.03) * geo_size, vec2(0.76, 0.37) * geo_size, kite_d, kite_n);
+-        kite_edge(q, vec2(0.76, 0.37) * geo_size, vec2(0.81, 0.60) * geo_size, kite_d, kite_n);
+-        kite_edge(q, vec2(0.81, 0.60) * geo_size, vec2(0.66, 0.96) * geo_size, kite_d, kite_n);
+-        kite_edge(q, vec2(0.66, 0.96) * geo_size, vec2(0.30, 0.97) * geo_size, kite_d, kite_n);
+-        kite_edge(q, vec2(0.30, 0.97) * geo_size, vec2(0.09, 0.84) * geo_size, kite_d, kite_n);
+-        kite_edge(q, vec2(0.09, 0.84) * geo_size, vec2(0.02, 0.03) * geo_size, kite_d, kite_n);
++        vec3 kite = kite_shape(q, geo_size);
++        kite_d = kite.x;
++        kite_n = kite.yz;
+         lens_clip = smoothstep(-0.5, 0.5, kite_d);
+     }
+     if (lens2.w > 0.0) {
+@@ -469,8 +454,8 @@ mod tests {
+ 
+     #[test]
+     fn values_are_read_and_clamped() {
+-        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.25"), ("magnify", "9"), ("tilt_x", "-3.5")]);
+-        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.25, 2.0, -3.5));
++        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.201"), ("magnify", "9"), ("tilt_x", "-3.5")]);
++        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.2, 2.0, -3.5));
+     }
+ 
+     #[test]
+@@ -489,18 +474,22 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_pointer_stays_liquid() {
++    fn the_pointer_has_the_chosen_material() {
+         let pumice = from(&[("material", "\"pumice\"")]);
+-        assert_eq!(pumice.for_look(Look::KITE).material, None);
+-        assert!(pumice.for_look(Look::KITE).lens);
+-        assert_eq!(pumice.for_look(Look::default()), pumice);
++        assert_eq!(pumice.for_look(Look::KITE), pumice);
++        assert_eq!(pumice.kite(KITE_THEME), Some(KITE_BODY_STONE));
++        // plain blur has no edge of its own: the pointer is the lens
++        let slime = from(&[("material", "\"slime\"")]);
++        assert!(slime.for_look(Look::KITE).lens && !slime.for_look(Look::default()).lens);
++        assert_eq!(slime.kite(KITE_THEME), Some(KITE_BODY));
+     }
+ 
+     #[test]
+     fn materials_are_calibrated_at_the_defaults_and_know_the_theme() {
+-        assert_eq!(from(&[]).material_uniform(2.0), [1.0, 1.0, 1.0, 0.5]);
++        assert_eq!(from(&[]).material_uniform(Look::default(), 2.0), [1.0, 1.0, 1.0, 0.5]);
++        assert_eq!(from(&[]).material_uniform(Look::KITE, 2.0)[3], 0.5 * KITE_GRAIN);
+         let light = from(&[("../../com.system76.CosmicTheme.Mode/v1/is_dark", "false\n"), ("refraction", "0")]);
+-        assert_eq!(light.material_uniform(1.0), [0.0, 1.0, 0.0, 1.0]);
++        assert_eq!(light.material_uniform(Look::default(), 1.0), [0.0, 1.0, 0.0, 1.0]);
+     }
+ 
+     #[test]
+@@ -517,7 +506,7 @@ mod tests {
+         assert!(!from(&[("material", "\"labradorite\""), ("sweep", "false\n")]).sweeping());
+         assert!(!from(&[("material", "\"alexandrite\"")]).sweeping());
+         assert!(!from(&[]).sweeping());
+-        assert!(!from(&[("material", "\"labradorite\"")]).for_look(Look::KITE).sweeping());
++        assert!(from(&[("material", "\"labradorite\"")]).for_look(Look::KITE).sweeping());
+         let still = from(&[("material", "\"labradorite\""), ("sweep", "false")]);
+         assert_eq!(still.uniforms3(Look::default())[2], 0.0);
+     }
+@@ -562,23 +551,23 @@ mod tests {
+         let glass = from(&[("aberration", "0.05"), ("reveal", "0.5")]);
+         assert_eq!(glass.uniforms(10.0).0[3], 0.05);
+         assert_eq!(glass.uniforms3(Look::default())[0], 0.5);
+-        assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 0.0]);
++        assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 1.0]);
+         assert_eq!(from(&[]).uniforms3(Look::KITE)[1], 1.0);
+     }
+ 
+     #[test]
+     fn only_the_kite_pointer_in_the_frame_is_glass() {
+-        assert!(from(&[]).kite("MineralKiteMesh"));
+-        assert!(!from(&[]).kite("Adwaita"));
+-        assert!(!from(&[("cursor_glass", "false")]).kite("MineralKiteMesh"));
+-        assert!(!from(&[("cursor_plane", "true")]).kite("MineralKiteMesh"));
++        assert!(from(&[]).kite("MineralKiteMesh").is_some());
++        assert!(from(&[]).kite("Adwaita").is_none());
++        assert!(from(&[("cursor_glass", "false")]).kite("MineralKiteMesh").is_none());
++        assert!(from(&[("cursor_plane", "true")]).kite("MineralKiteMesh").is_none());
+     }
+ 
+     #[test]
+     fn the_kite_image_keeps_outline_and_lines_and_thins_the_body() {
+         // B, G, R, A premultiplied: outline (black), facet line (near white), body (mid brown), half-covered body, empty
+         let mut px = [0, 0, 0, 255, 240, 240, 230, 255, 70, 80, 120, 255, 35, 40, 60, 128, 0, 0, 0, 0];
+-        kite_image(&mut px);
++        kite_image(&mut px, KITE_BODY);
+         assert_eq!(&px[0..4], &[0, 0, 0, 255]);
+         assert_eq!(&px[4..8], &[240, 240, 230, 255]);
+         assert_eq!(px[11], (255.0 * KITE_BODY).round() as u8);
+@@ -613,7 +602,7 @@ mod tests {
+             ("../../com.system76.CosmicPanel.Panel/v1/background", "Dark"),
+             ("../../com.system76.CosmicPanel.Dock/v1/background", "ThemeDefault"),
+         ]);
+-        let light_text = || glass.material_uniform(1.0)[2];
++        let light_text = || glass.material_uniform(Look::default(), 1.0)[2];
+         assert_eq!(light_text(), 0.0);
+         {
+             let _panel = PanelGuard::set("Panel");
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+index 4f0046245..ce2377209 100644
+--- a/src/backend/render/materials.rs
++++ b/src/backend/render/materials.rs
+@@ -34,11 +34,53 @@ const PALE: [&str; 11] = [
+ const FIRST_GEOLOGICAL: u8 = 16;
+ 
+ const HOST: &str = include_str!("shaders/materials/host.glsl");
++const NOISE: &str = include_str!("shaders/materials/noise.glsl");
+ const OPAL: &str = include_str!("shaders/materials/opal.glsl");
+ const MINERAL: &str = include_str!("shaders/materials/mineral.glsl");
+ const GEOLOGICAL: &str = include_str!("shaders/materials/geological.glsl");
++const BAKE: &str = include_str!("shaders/materials/bake.glsl");
+ const SHADE: &str = include_str!("shaders/materials/shade.glsl");
+ 
++/// What a stone's shader does with its pattern (`BAKE` in bake.glsl).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub enum Pattern {
++    /// Works it out for each pixel.
++    Direct = 0,
++    /// Draws it into a texture (uniform `mat_layer`: which one).
++    Bake = 1,
++    /// Reads it from the textures.
++    Baked = 2,
++}
++
++/// Cells along one side of the noise table.
++const NOISE_CELLS: usize = 512;
++/// Width and height of the noise table in texels.
++pub const NOISE_SIZE: (i32, i32) = (2 * NOISE_CELLS as i32, NOISE_CELLS as i32);
++
++/// The table of noise.glsl: R, G, B, A bytes.
++pub fn noise_table() -> Vec<u8> {
++    let fract = |x: f32| x - x.floor();
++    // mineralHash of mineral.glsl
++    let hash = |x: f32, y: f32| {
++        let p = [x, y, x].map(|v| fract(v * 0.1031));
++        let d = p[0] * (p[1] + 33.33) + p[1] * (p[2] + 33.33) + p[2] * (p[0] + 33.33);
++        let p = p.map(|v| v + d);
++        fract((p[0] + p[1]) * p[2])
++    };
++    let byte = |v: f32| (v * 255.0).round() as u8;
++    let cell = |n: usize| (n % NOISE_CELLS) as f32;
++    let mut table = Vec::with_capacity(8 * NOISE_CELLS * NOISE_CELLS);
++    for y in 0..NOISE_CELLS {
++        for x in 0..NOISE_CELLS {
++            table.extend([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| byte(hash(cell(x + i), cell(y + j)))));
++        }
++        for x in 0..NOISE_CELLS {
++            table.extend([byte(hash(cell(x) + 1.7, cell(y) + 1.7)), byte(hash(cell(x) + 9.3, cell(y) + 9.3)), 0, 255]);
++        }
++    }
++    table
++}
++
+ /// The parameter blocks of one material: optics, detail, surface, flecks, gemstone, extra.
+ type Parameters = [[f32; 4]; 6];
+ 
+@@ -117,31 +159,47 @@ impl Material {
+         }
+     }
+ 
+-    /// The draw shader: `source` is clipped_surface.frag, `lens` glass.rs' stage (its uniforms are shared).
+-    pub fn shader(self, source: &str, uniforms: &str) -> String {
++    /// How many textures this stone's pattern is kept in (bake.glsl); 0: it is cheap enough to work out each time.
++    pub fn layers(self) -> usize {
++        match self.key() {
++            "jade" | "patina" | "marble" => 2,
++            "labradorite" => 3,
++            _ => 0,
++        }
++    }
++
++    /// The draw shader: `source` is clipped_surface.frag, `uniforms` those of glass.rs' stage (they are shared).
++    pub fn shader(self, source: &str, uniforms: &str, pattern: Pattern) -> String {
+         const PRECISION: &str = "precision highp float;\n";
+         const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
+         const MAIN: &str = "void main() {\n";
+         for part in [PRECISION, SAMPLE, MAIN] {
+             assert!(source.contains(part), "clipped_surface.frag changed: adapt the material stage");
+         }
+-        let mut defines = format!("#define MATERIAL {}\n#define PALE {}\n", self.0, u8::from(PALE.contains(&self.key())));
++        let mut defines = format!(
++            "#define MATERIAL {}\n#define PALE {}\n#define BAKE {}\n",
++            self.0,
++            u8::from(PALE.contains(&self.key())),
++            pattern as u8
++        );
+         for (name, v) in ["P_OPTICS", "P_DETAIL", "P_SURFACE", "P_FLECKS", "P_GEMSTONE", "P_EXTRA"].iter().zip(self.parameters()) {
+             defines += &format!("#define {name} vec4({:?}, {:?}, {:?}, {:?})\n", v[0], v[1], v[2], v[3]);
+         }
++        let mineral = MINERAL.replacen("//_BAKE_\n", BAKE, 1);
+         let family = match self.0 {
+             0 => "".to_string(),
+             2 | 3 => OPAL.to_string(),
+-            n if n >= FIRST_GEOLOGICAL => format!("{MINERAL}{GEOLOGICAL}"),
+-            _ => MINERAL.to_string(),
++            n if n >= FIRST_GEOLOGICAL => format!("{NOISE}{mineral}{GEOLOGICAL}"),
++            _ => format!("{NOISE}{mineral}"),
+         };
+         // smithay builds six variants of every program. The blurred copy is always a plain texture with
+         // alpha, so only that variant carries the material; the others stay small and quick to compile.
+         let functions = format!("{uniforms}#if {WANTED}\n{defines}{HOST}{family}{SHADE}#endif\n\n");
++        let stage = if pattern == Pattern::Bake { BAKE_STAGE } else { STAGE };
+         source
+             .replacen(PRECISION, &format!("#extension GL_OES_standard_derivatives : enable\n{PRECISION}"), 1)
+             .replacen(MAIN, &format!("{functions}{MAIN}"), 1)
+-            .replacen(SAMPLE, &format!("    vec4 color;\n#if {WANTED}\n{STAGE}#else\n    color = texture2D(tex, v_coords);\n#endif\n{FINISH}"), 1)
++            .replacen(SAMPLE, &format!("    vec4 color;\n#if {WANTED}\n{stage}#else\n    color = texture2D(tex, v_coords);\n#endif\n{FINISH}"), 1)
+     }
+ }
+ 
+@@ -155,16 +213,39 @@ const STAGE: &str = r"    {
+         vec2 extent = (g1 - g0) * geo_size;
+         vec2 local = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
+         vec2 p = local - 0.5 * geo_size;
+-        vec3 box = mat_box(p, 0.5 * geo_size, corner_radius);
++        vec2 size = geo_size;
++        float clip = 1.0;
++        vec3 box;
++        if (lens3.y > 0.5) {
++            // The pointer is small: its rim takes up more of it, and the grain is finer.
++            box = kite_shape(local, geo_size);
++            clip = smoothstep(-0.5, 0.5, box.x);
++            box.x = -box.x;
++            size *= 3.0;
++        } else {
++            box = mat_box(p, 0.5 * geo_size, corner_radius);
++        }
+         // Magnify and tilt, as for the lens: where the pane looks into the copy.
+         vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * min(geo_size.x, geo_size.y);
+         vec2 shift = p / lens2.x - p - tilt;
+         float reach = length(shift);
+         shift *= min(1.0, lens2.w / max(reach, 0.0001));
+-        color = vec4(mat_shade(local, geo_size, box.x, box.yz, v_coords * extent + shift, extent), 1.0);
++        // All lengths by the same factor: a larger pane seen from further away.
++        float grain = lens3.w;
++        vec2 cut = vec2(0.0);
++#if MATERIAL == 8
++        // the pointer is cut from a plate that flashes; the first one is dark
++        if (lens3.y > 0.5) cut = vec2(368.0, 40.0);
++#endif
++        color = vec4(mat_shade(local * grain + cut, size * grain, box.x * grain, box.yz,
++            (v_coords * extent + shift) * grain, extent * grain), 1.0) * clip;
+     }
+ ";
+ 
++const BAKE_STAGE: &str = r"    gl_FragColor = mat_bake(v_coords * geo_size);
++    return;
++";
++
+ const FINISH: &str = r"    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
+     color *= lens3.x;
+ ";
+@@ -195,7 +276,7 @@ mod tests {
+     #[test]
+     fn a_shader_holds_only_its_family() {
+         let source = include_str!("shaders/clipped_surface.frag");
+-        let shader = |key: &str| Material::from_key(key).unwrap().shader(source, "");
++        let shader = |key: &str| Material::from_key(key).unwrap().shader(source, "", Pattern::Direct);
+         assert!(shader("marble").contains("shadeGeological") && !shader("marble").contains("struct OpalMaterial"));
+         assert!(!shader("jade").contains("GEO_MARBLE"));
+         assert!(!shader("acrylic").contains("mineralGrain"));
+diff --git a/src/backend/render/shaders/glass_uniforms.glsl b/src/backend/render/shaders/glass_uniforms.glsl
+new file mode 100644
+index 000000000..9972465e9
+--- /dev/null
++++ b/src/backend/render/shaders/glass_uniforms.glsl
+@@ -0,0 +1,33 @@
++// Mesmerize glass lens (edge refraction of liquidGL, MIT). lens: refraction, bevel depth, bevel width,
++// aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
++uniform vec4 lens;
++uniform vec4 lens2;
++// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), view angle of the stone, how much
++// finer its grain is.
++uniform vec4 lens3;
++// lens4: tint over the blurred backdrop, premultiplied.
++uniform vec4 lens4;
++
++// One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
++void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
++    vec2 e = normalize(b - a);
++    vec2 inward = vec2(-e.y, e.x);
++    float dist = dot(p - a, inward);
++    if (dist < d) {
++        d = dist;
++        n = -inward;
++    }
++}
++
++// The kite pointer at `q`: distance inside its outline, outward normal.
++vec3 kite_shape(vec2 q, vec2 size) {
++    float d = 1.0e6;
++    vec2 n = vec2(0.0, 1.0);
++    kite_edge(q, vec2(0.02, 0.03) * size, vec2(0.76, 0.37) * size, d, n);
++    kite_edge(q, vec2(0.76, 0.37) * size, vec2(0.81, 0.60) * size, d, n);
++    kite_edge(q, vec2(0.81, 0.60) * size, vec2(0.66, 0.96) * size, d, n);
++    kite_edge(q, vec2(0.66, 0.96) * size, vec2(0.30, 0.97) * size, d, n);
++    kite_edge(q, vec2(0.30, 0.97) * size, vec2(0.09, 0.84) * size, d, n);
++    kite_edge(q, vec2(0.09, 0.84) * size, vec2(0.02, 0.03) * size, d, n);
++    return vec3(d, n);
++}
+diff --git a/src/backend/render/shaders/materials/bake.glsl b/src/backend/render/shaders/materials/bake.glsl
+new file mode 100644
+index 000000000..f19c415c7
+--- /dev/null
++++ b/src/backend/render/shaders/materials/bake.glsl
+@@ -0,0 +1,53 @@
++// The patterns of jade, patina, marble and labradorite do not change from frame to frame, and they were most of
++// the work. They are drawn once (BAKE 1) into up to three textures, by the full shaders of Mineral Glass, and
++// read back for every frame (BAKE 2). What lives stays live: the backdrop, the rim, the light and the sweep.
++// BAKE 0 works everything out per pixel (the glass pointer, and where the textures cannot be made).
++// Pixel n of the textures is pixel n of the surface: a pattern starts at the surface's top left corner.
++// The textures are declared in noise.glsl, ahead of the stones.
++
++MineralBody matJade(vec2 local, float pixelWidth, float seed, vec2 parallax, MineralDetail s) {
++#if BAKE == 2 && MATERIAL == 4
++  vec4 a = texture2D(mat_bake0, local / mat_bake_size);
++  vec4 b = texture2D(mat_bake1, local / mat_bake_size);
++  return MineralBody(a.rgb, vec3(.80, 1., .88) * (.45 + .9 * clamp(s.e.y, 0., 1.)), a.a, b.r, 1., .25 * b.g);
++#else
++  return jadeBody(local, pixelWidth, seed, parallax, s);
++#endif
++}
++
++MineralBody matPatina(vec2 local, float pixelWidth, float seed, MineralDetail s) {
++#if BAKE == 2 && MATERIAL == 5
++  vec4 a = texture2D(mat_bake0, local / mat_bake_size);
++  float oxide = a.a;
++  vec3 sheen = mix(vec3(1., .52, .30) * (.35 + 1.1 * clamp(s.c.z, 0., 1.)),
++    vec3(.45, .82, .70) * (1. - .85 * clamp(s.c.w, 0., 1.)), oxide);
++  // the relief's light is in the colour already
++  return MineralBody(a.rgb / .6, sheen, mix(.90, .84, oxide), mix(.10, .30, oxide), 1.,
++    .25 * texture2D(mat_bake1, local / mat_bake_size).r);
++#else
++  return patinaBody(local, pixelWidth, seed, s);
++#endif
++}
++
++vec3 matLabradorite(vec2 local, float pixelWidth, float seed, float view, float spectralOffset,
++                    out vec3 body, out float fill) {
++#if BAKE == 2 && MATERIAL == 8
++  vec4 a = texture2D(mat_bake0, local / mat_bake_size);
++  vec4 b = texture2D(mat_bake1, local / mat_bake_size);
++  vec4 c = texture2D(mat_bake2, local / mat_bake_size);
++  body = a.rgb;
++  fill = mix(.88, .99, a.a);
++  // From here as labradoriteFlash, at a spectral offset of 0.
++  float angle = .63 * view + (b.r - .5) / .3;
++  float flash = 1. - smoothstep(.01, .48, abs(angle));
++  float halo = 1. - smoothstep(.14, .66, abs(angle));
++  float hue = b.b / .8 + .58 * angle;
++  vec3 fire = mix(vec3(.030,.060,.59), vec3(.014,.27,1.18), smoothstep(.21, .48, hue));
++  fire = mix(fire, vec3(.042,.56,.74), smoothstep(.45, .76, hue));
++  fire = mix(fire, vec3(.76,.36,.060), smoothstep(.77, .86, b.a / .8 + .21 * angle));
++  return (fire * (.85 * flash + .15 * halo) * b.g * 2. + vec3(.21,.26,.29) * (c.r * (.13 + flash) + c.g))
++    * (1. - a.a);
++#else
++  return labradoriteFlash(local, pixelWidth, seed, view, spectralOffset, body, fill);
++#endif
++}
+diff --git a/src/backend/render/shaders/materials/geological.glsl b/src/backend/render/shaders/materials/geological.glsl
+index 738c80ccd..d6d3a2856 100644
+--- a/src/backend/render/shaders/materials/geological.glsl
++++ b/src/backend/render/shaders/materials/geological.glsl
+@@ -478,6 +478,18 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
+       g.scatter = kind == 0 ? .25 : .5;
+       g.light = 1. + .12 * dot(tilt, -key);
+   } else if (profile == GEO_MARBLE) {
++#if BAKE == 2 && MATERIAL == 35
++      ior = 1.58;
++      vec4 stone = texture2D(mat_bake0, local / mat_bake_size);
++      vec4 more = texture2D(mat_bake1, local / mat_bake_size);
++      g.body = stone.rgb;
++      g.fill = .72 + .18 * stone.a;
++      g.bend = (more.rg - .5) * 40.;
++      g.scatter = .65;
++      g.absorption = vec3(.44, .44, .476); // the matrix without its faint mottle
++      g.depth = 1.2 - .4 * more.b;
++      g.roughness = more.a;
++#else
+       // A milky matrix with flowing veins at several depths. Near veins are
+       // crisp; deeper veins are softer and shift with the viewing angle.
+       ior = 1.58;
+@@ -518,6 +530,11 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
+       g.absorption = (vec3(1.) - matrix) * 2. + .3;
+       g.depth = 1.2 - .4 * deep;
+       g.roughness = .06 + .22 * mineralGrain(p * .9 + 21.);
++#if BAKE == 1
++      mat_pack0 = vec4(g.body, veins);
++      mat_pack1 = vec4(.5 + g.bend / 40., deep, g.roughness);
++#endif
++#endif
+   } else if (profile == GEO_BASALT) {
+       ior = 1.60;
+       g.body = vec3(.17, .17, .18) * (.9 + .25 * mineralFineGrain(local, 1.1, pixelWidth) + .1 * broad);
+diff --git a/src/backend/render/shaders/materials/import.py b/src/backend/render/shaders/materials/import.py
+index 72e42b788..1ab25209f 100755
+--- a/src/backend/render/shaders/materials/import.py
++++ b/src/backend/render/shaders/materials/import.py
+@@ -7,7 +7,8 @@
+ 
+ The shaders stay as Mineral Glass has them. Only what GLSL ES 1.00 (the version of smithay's vertex shader,
+ which a program's fragment shader has to share) lacks is rewritten: `switch` becomes if/else and the one
+-transpose() of a constant is written out. Not taken: gem-cut, slime, riptide, retro (AGPL).
++transpose() of a constant is written out, and the noise comes from a table (noise.glsl),
++and the dearest patterns from a texture they are drawn into once (bake.glsl). Not taken: gem-cut, slime, riptide, retro (AGPL).
+ """
+ import re
+ import subprocess
+@@ -72,6 +73,67 @@ def es100(text):
+     return text
+ 
+ 
++def looked_up(text):
++    """Take the random numbers from noise.glsl's table instead of working them out."""
++    grain = "float mineralGrain(vec2 p) {"
++    if grain in text:
++        at = text.index(grain)
++        text = text[:at] + "// mineralGrain: noise.glsl" + text[closing(text, text.index("{", at)) + 1 :]
++    for cell in ("id", "c"):
++        text = text.replace(f"vec2(mineralHash({cell} + 1.7), mineralHash({cell} + 9.3))", f"mineralSite({cell})")
++    return text
++
++
++# What labradorite's flash needs of the pattern, whatever the view angle (read by matLabradorite in bake.glsl).
++LABRADORITE = """#if BAKE == 1
++  float bakedStrength = (.07 + .93 * clear) * max(0., .64 + .96 * (band - .42) + .47 * streak + .33 * grain);
++  float bakedFleck = smoothstep(.70, .92, chips + .73 * grain + .36 * streak);
++  mat_pack0 = vec4(body, broken);
++  mat_pack1 = vec4(.5 + .3 * (-1.49 * (tilt - .5) + .37 * (twin - .5) + dot(plate.offset, vec2(.43,-.24))
++    + .16 * (zoning - .5)), .5 * bakedStrength, .8 * (.32 * tint + .42 * zoning + .26 * density + .14 * streak),
++    .8 * (.34 * tint + .41 * twin + .25 * density + .16 * streak));
++  mat_pack2 = vec4(lip, .41 * bakedFleck
++    + .21 * (1. - smoothstep(0., .84 + aa, abs(split - 1.))) * lengthMask, 0., 1.);
++#endif
++"""
++MARBLE_READ = """
++      ior = 1.58;
++      vec4 stone = texture2D(mat_bake0, local / mat_bake_size);
++      vec4 more = texture2D(mat_bake1, local / mat_bake_size);
++      g.body = stone.rgb;
++      g.fill = .72 + .18 * stone.a;
++      g.bend = (more.rg - .5) * 40.;
++      g.scatter = .65;
++      g.absorption = vec3(.44, .44, .476); // the matrix without its faint mottle
++      g.depth = 1.2 - .4 * more.b;
++      g.roughness = more.a;
++"""
++MARBLE_WRITE = """#if BAKE == 1
++      mat_pack0 = vec4(g.body, veins);
++      mat_pack1 = vec4(.5 + g.bend / 40., deep, g.roughness);
++#endif
++"""
++
++
++def baked(text):
++    """Hooks for bake.glsl: the dear stones' patterns are drawn once into textures and read back."""
++    if "vec3 shadeMineral(" in text:
++        for call, hook in (("= jadeBody(", "= matJade("), ("= patinaBody(", "= matPatina("),
++                           ("= labradoriteFlash(", "= matLabradorite(")):
++            assert text.count(call) == 1, call
++            text = text.replace(call, hook)
++        text = text.replace("vec3 shadeMineral(", "//_BAKE_\nvec3 shadeMineral(")
++        live = "  // The interference peak travels"
++        assert text.count(live) == 1
++        text = text.replace(live, LABRADORITE + live)
++    if "vec3 shadeGeological(" in text:
++        start = text.rindex("(profile == GEO_MARBLE) {") + len("(profile == GEO_MARBLE) {")
++        end = text.rindex("  } else if (profile == GEO_BASALT)")
++        assert start < end and "GEO_" not in text[start:end]
++        text = text[:start] + "\n#if BAKE == 2 && MATERIAL == 35" + MARBLE_READ + "#else" + text[start:end] + MARBLE_WRITE + "#endif\n" + text[end:]
++    return text
++
++
+ def main():
+     args = sys.argv[1:]
+     check = args[:1] == ["--check"]
+@@ -84,7 +146,7 @@ def main():
+         text = "".join((source / part).read_text().rstrip("\n") + "\n\n" for part in parts)
+         text = re.sub(r'^#include "([^"]+)"$', lambda m: (source / m[1]).read_text().rstrip("\n"), text, flags=re.M)
+         head = f"// Written by import.py from Mineral Glass ({', '.join(parts)}, revision {revision}). Do not edit.\n"
+-        text = head + es100(text).rstrip("\n") + "\n"
++        text = head + baked(looked_up(es100(text))).rstrip("\n") + "\n"
+         target = Path(__file__).resolve().parent / name
+         if check:
+             if not target.exists() or target.read_text() != text:
+diff --git a/src/backend/render/shaders/materials/mineral.glsl b/src/backend/render/shaders/materials/mineral.glsl
+index 8d0615b38..5a79421a1 100644
+--- a/src/backend/render/shaders/materials/mineral.glsl
++++ b/src/backend/render/shaders/materials/mineral.glsl
+@@ -160,13 +160,7 @@ float mineralHash(vec2 cell) {
+   return fract((p.x + p.y) * p.z);
+ }
+ 
+-float mineralGrain(vec2 p) {
+-  vec2 cell = floor(p);
+-  vec2 f = fract(p);
+-  vec2 w = f * f * (3. - 2. * f);
+-  return mix(mix(mineralHash(cell), mineralHash(cell + vec2(1.,0.)), w.x),
+-    mix(mineralHash(cell + vec2(0.,1.)), mineralHash(cell + 1.), w.x), w.y);
+-}
++// mineralGrain: noise.glsl
+ 
+ struct AmberInclusion {
+   vec3 transmission;
+@@ -568,7 +562,7 @@ GeoCell geoCells(vec2 p, float jitter) {
+   for (int j = -1; j <= 1; j++) {
+     for (int i = -1; i <= 1; i++) {
+       vec2 id = cell + vec2(float(i), float(j));
+-      vec2 site = id + .5 + jitter * (vec2(mineralHash(id + 1.7), mineralHash(id + 9.3)) - .5);
++      vec2 site = id + .5 + jitter * (mineralSite(id) - .5);
+       vec2 offset = site - p;
+       float distance = length(offset);
+       if (distance < result.f1) {
+@@ -643,6 +637,16 @@ vec3 labradoriteFlash(vec2 local, float pixelWidth, float seed, float view, floa
+   body *= 1. - .72 * broken;
+   fill = mix(.88, .99, broken);
+ 
++#if BAKE == 1
++  float bakedStrength = (.07 + .93 * clear) * max(0., .64 + .96 * (band - .42) + .47 * streak + .33 * grain);
++  float bakedFleck = smoothstep(.70, .92, chips + .73 * grain + .36 * streak);
++  mat_pack0 = vec4(body, broken);
++  mat_pack1 = vec4(.5 + .3 * (-1.49 * (tilt - .5) + .37 * (twin - .5) + dot(plate.offset, vec2(.43,-.24))
++    + .16 * (zoning - .5)), .5 * bakedStrength, .8 * (.32 * tint + .42 * zoning + .26 * density + .14 * streak),
++    .8 * (.34 * tint + .41 * twin + .25 * density + .16 * streak));
++  mat_pack2 = vec4(lip, .41 * bakedFleck
++    + .21 * (1. - smoothstep(0., .84 + aa, abs(split - 1.))) * lengthMask, 0., 1.);
++#endif
+   // The interference peak travels across a plate; neighbouring twins have
+   // different normals. The same boundary clips both the core and its halo.
+   float angle = .63 * view - 1.49 * (tilt - .5) + .37 * (twin - .5)
+@@ -681,7 +685,7 @@ vec2 mineralConchoidal(vec2 p, float amount, out vec2 bend) {
+   for (int j = -1; j <= 1; j++) {
+     for (int i = -1; i <= 1; i++) {
+       vec2 c = cell + vec2(float(i), float(j));
+-      vec2 site = c + .5 + .9 * (vec2(mineralHash(c + 1.7), mineralHash(c + 9.3)) - .5);
++      vec2 site = c + .5 + .9 * (mineralSite(c) - .5);
+       float distance = length(site - q);
+       if (distance < nearest) { nearest = distance; offset = q - site; id = c; }
+     }
+@@ -699,6 +703,7 @@ vec3 mineralLinearSample(vec2 point, vec2 size) {
+   return lgOpticalBackdropLinear(clamp(point / size, 0., 1.));
+ }
+ 
++//_BAKE_
+ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
+                   vec2 screen, vec2 backdropSize, int profile, float bevel,
+                   float refractionBand, float bezel, vec2 chromaticOffset,
+@@ -764,7 +769,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
+   float surfaceLight = 1.;
+   float gloss = 0.;
+   if (profile == JADE) {
+-      MineralBody stone = jadeBody(local, pixelWidth, seed, normal * edge + vec2(viewAngle, 0.), detail);
++      MineralBody stone = matJade(local, pixelWidth, seed, normal * edge + vec2(viewAngle, 0.), detail);
+       body = stone.body;
+       fill = stone.fill;
+       optics.sheen = stone.sheen;
+@@ -776,7 +781,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
+           + mineralLinearSample(lookup - d, backdropSize)), stone.scatter * .7);
+       }
+   } else if (profile == PATINA) {
+-      MineralBody metal = patinaBody(local, pixelWidth, seed, detail);
++      MineralBody metal = matPatina(local, pixelWidth, seed, detail);
+       body = metal.body;
+       fill = metal.fill;
+       optics.sheen = metal.sheen;
+@@ -811,7 +816,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
+       optics.absorption = mix(vec3(.34,.95,2.45), vec3(.12,.54,1.71), swirls);
+       fill -= .12 * swirls;
+   } else if (profile == LABRADORITE) {
+-      internal = labradoriteFlash(local, pixelWidth, seed, viewAngle + .41 * normal.x * edge, detail.a.w, body, fill);
++      internal = matLabradorite(local, pixelWidth, seed, viewAngle + .41 * normal.x * edge, detail.a.w, body, fill);
+   } else if (profile == OBSIDIAN) {
+       float banding = 2. * clamp(detail.b.z, 0., 1.);
+       float flowLine = pow(.5 + .5 * sin(5. * p.y + 3.3 * broad + 1.7 * p.x), 6.);
+diff --git a/src/backend/render/shaders/materials/noise.glsl b/src/backend/render/shaders/materials/noise.glsl
+new file mode 100644
+index 000000000..30064c6ae
+--- /dev/null
++++ b/src/backend/render/shaders/materials/noise.glsl
+@@ -0,0 +1,31 @@
++// The random numbers under every pattern of the stones, looked up instead of worked out again for each pixel of
++// each frame. materials.rs fills the table once (noise_table): 512 x 512 cells, the numbers mineral.glsl's own
++// mineralHash gives, so the stones keep their look. Left half: mineralHash of a cell and of its neighbours to the
++// right, below, and both. Right half: the two numbers that place a crystal in its cell (geoCells).
++uniform sampler2D mat_noise;
++
++float mineralGrain(vec2 p) {
++  vec2 cell = floor(p);
++  vec2 f = p - cell;
++  f = f * f * (3. - 2. * f);
++  vec4 corners = texture2D(mat_noise, (fract(cell / 512.) + .5 / 512.) * vec2(.5, 1.));
++  vec2 rows = mix(corners.rb, corners.ga, f.x);
++  return mix(rows.x, rows.y, f.y);
++}
++
++vec2 mineralSite(vec2 cell) {
++  return texture2D(mat_noise, (fract(cell / 512.) + .5 / 512.) * vec2(.5, 1.) + vec2(.5, 0.)).rg;
++}
++
++// The patterns kept in textures: see bake.glsl.
++#if BAKE == 1
++// Which of the textures is drawn: 0, 1, 2.
++uniform float mat_layer;
++vec4 mat_pack0, mat_pack1, mat_pack2;
++#elif BAKE == 2
++uniform sampler2D mat_bake0;
++uniform sampler2D mat_bake1;
++uniform sampler2D mat_bake2;
++// Logical pixels the textures cover.
++uniform vec2 mat_bake_size;
++#endif
+diff --git a/src/backend/render/shaders/materials/shade.glsl b/src/backend/render/shaders/materials/shade.glsl
+index dc6a55307..8b1d479a0 100644
+--- a/src/backend/render/shaders/materials/shade.glsl
++++ b/src/backend/render/shaders/materials/shade.glsl
+@@ -29,7 +29,8 @@ vec3 mat_shade(vec2 local, vec2 size, float d, vec2 normal, vec2 screen, vec2 ex
+         mat.x, lens3.z, P_DETAIL.xyz, P_FLECKS, P_GEMSTONE, 7.0,
+         MineralDetail(P_DETAIL, P_SURFACE, P_FLECKS, P_GEMSTONE, P_EXTRA));
+ #endif
+-    c = lgOpticalInkContrast(c);
++    // no text on the pointer: there the stone keeps its own tone
++    if (lens3.y < 0.5) c = lgOpticalInkContrast(c);
+     if (inside < bezel) c = lgHighlight(c, inside, normal, bezel, 0.1);
+     return lgOpticalEncode(c);
+ }
+@@ -44,3 +45,30 @@ vec3 mat_box(vec2 p, vec2 b, vec4 radii) {
+     vec2 n = len > 0.001 ? corner / len : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+     return vec3(min(max(q.x, q.y), 0.0) + len - r, n * vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0));
+ }
++
++#if BAKE == 1
++// One of the textures of bake.glsl for the pattern at `local`. A grain of less than one step hides the steps of
++// eight bits in soft gradients.
++vec4 mat_bake(vec2 local) {
++    float px = mat.w;
++    MineralDetail detail = MineralDetail(P_DETAIL, P_SURFACE, P_FLECKS, P_GEMSTONE, P_EXTRA);
++#if MATERIAL == 4
++    MineralBody stone = jadeBody(local, px, 7.0, vec2(0.0), detail);
++    mat_pack0 = vec4(stone.body, stone.fill);
++    mat_pack1 = vec4(stone.scatter, 4.0 * stone.gloss, 0.0, 1.0);
++#elif MATERIAL == 5
++    MineralBody stone = patinaBody(local, px, 7.0, detail);
++    mat_pack0 = vec4(0.6 * stone.body * sqrt(stone.light), (stone.scatter - 0.10) / 0.20);
++    mat_pack1 = vec4(4.0 * stone.gloss, 0.0, 0.0, 1.0);
++#elif MATERIAL == 8
++    vec3 body;
++    float fill;
++    labradoriteFlash(local, px, 7.0, 0.0, 0.0, body, fill);
++#elif MATERIAL == 35
++    shadeGeological(local, vec2(4096.0), -2048.0, vec2(0.0, 1.0), px, vec2(1.0), vec2(2.0), MATERIAL - 16, 1.0, 0.0,
++        1.0, vec2(0.0), 0.0, 0.0, P_SURFACE, P_FLECKS.xy, 0.0);
++#endif
++    vec4 layer = mat_layer < 0.5 ? mat_pack0 : mat_layer < 1.5 ? mat_pack1 : mat_pack2;
++    return layer + (mineralHash(floor(local / px)) - 0.5) / 255.0;
++}
++#endif
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index 8258c077a..4b66fef88 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -3,6 +3,7 @@ use std::{
+     cell::RefCell,
+     collections::HashMap,
+     sync::{LazyLock, Mutex},
++    time::{Duration, Instant},
+ };
+ 
+ use glam::{Affine2, Mat3, Vec2};
+@@ -10,7 +11,7 @@ use smithay::{
+     backend::{
+         allocator::Fourcc,
+         renderer::{
+-            Bind, BlitFrame, Color32F, ContextId, Frame, FrameContext, ImportAll, Offscreen,
++            Bind, BlitFrame, Color32F, ContextId, Frame, FrameContext, ImportAll, ImportMem, Offscreen,
+             Renderer, Texture, TextureFilter,
+             element::{Element, Id, Kind, RenderElement},
+             gles::{
+@@ -31,7 +32,8 @@ use tracing::{info, trace, warn};
+ 
+ use crate::{
+     backend::render::{
+-        color, element::AsGlowRenderer, glass, materials::Material,
++        color, element::AsGlowRenderer, glass,
++        materials::{self, Material, Pattern},
+         wayland::clipped_surface::CLIPPING_SHADER,
+     },
+     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
+@@ -142,6 +144,12 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
+         ("mat", UniformType::_4f),
+         ("mat_to_srgb", UniformType::Matrix3x3),
+         ("mat_from_srgb", UniformType::Matrix3x3),
++        ("mat_noise", UniformType::_1i),
++        ("mat_bake0", UniformType::_1i),
++        ("mat_bake1", UniformType::_1i),
++        ("mat_bake2", UniformType::_1i),
++        ("mat_bake_size", UniformType::_2f),
++        ("mat_layer", UniformType::_1f),
+     ]
+     .into_iter()
+     .map(|(name, ty)| UniformName::new(name, ty))
+@@ -149,43 +157,264 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
+     .collect()
+ }
+ 
+-/// The materials' draw shaders, each compiled when it is first needed. `None`: it does not compile here.
++/// What the materials keep on the GPU, made when it is first needed.
+ #[derive(Default)]
+-pub struct MaterialShaders(RefCell<HashMap<Material, Option<GlesTexProgram>>>);
++pub struct MaterialShaders(RefCell<MaterialCache>);
++
++#[derive(Default)]
++struct MaterialCache {
++    /// `None`: it does not compile here.
++    programs: HashMap<(Material, Pattern), Option<GlesTexProgram>>,
++    /// The noise table that all stones read (noise.glsl).
++    noise: Option<GlesTexture>,
++    /// The patterns drawn into textures (bake.glsl), one entry per output scale.
++    baked: Vec<Baked>,
++    last_bake: Option<Instant>,
++}
++
++/// The pattern of one stone at one output scale. Texel n is pixel n of every surface it is on, so one entry
++/// serves them all, and it is as large as the largest of them.
++#[derive(Debug, Clone)]
++struct Baked {
++    material: Material,
++    scale: f64,
++    size: Size<i32, Buffer>,
++    layers: Vec<GlesTexture>,
++    used: Instant,
++}
++
++/// Patterns grow in steps of this many pixels, so that a window being resized rarely needs a new one.
++const BAKE_STEP: i32 = 1024;
++/// Larger surfaces have their pattern worked out per pixel.
++const BAKE_MAX: i32 = 8192;
++/// Between two of these the pattern is worked out per pixel, which looks the same: a scale or a size that
++/// changes with every frame must not draw a new texture for every frame.
++const BAKE_PAUSE: Duration = Duration::from_millis(250);
++/// Patterns nothing has asked for in this time are dropped when another is made.
++const BAKE_KEEP: Duration = Duration::from_secs(20);
++
++/// What a stone is drawn with: the program and the textures for the units from 1.
++struct Stone {
++    program: GlesTexProgram,
++    textures: Vec<GlesTexture>,
++    /// Logical pixels that the pattern textures cover.
++    covers: (f32, f32),
++}
+ 
+ impl MaterialShaders {
+-    /// The shader of `material`, or `None` if this driver refuses it (the lens is drawn instead).
+-    fn get<R: AsGlowRenderer>(renderer: &mut R, material: Material) -> Option<GlesTexProgram> {
++    /// How to draw `material` on a surface of `size` pixels, or `None` if this driver refuses it (the lens
++    /// is drawn instead). `bake`: its pattern may come from a texture.
++    fn get<R: AsGlowRenderer>(
++        renderer: &mut R,
++        material: Material,
++        size: Size<i32, Buffer>,
++        scale: f64,
++        bake: bool,
++    ) -> Option<Stone> {
+         let gles = BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut());
+-        let known = gles
+-            .egl_context()
+-            .user_data()
+-            .get::<MaterialShaders>()?
+-            .0
+-            .borrow()
+-            .get(&material)
+-            .cloned();
+-        if let Some(program) = known {
+-            return program;
++        // taken out while the renderer is busy with it
++        let mut cache = gles.egl_context().user_data().get::<MaterialShaders>()?.0.take();
++        let stone = cache.stone(gles, material, size, scale, bake);
++        if let Some(shaders) = gles.egl_context().user_data().get::<MaterialShaders>() {
++            shaders.0.replace(cache);
+         }
+-        let started = std::time::Instant::now();
+-        let source = material.shader(CLIPPING_SHADER, glass::LENS_UNIFORMS);
+-        let program = match gles.compile_custom_texture_shader(source, &draw_uniform_names()) {
+-            Ok(program) => {
+-                info!("Glass material {} compiled in {:?}", material.key(), started.elapsed());
+-                Some(program)
+-            }
+-            Err(err) => {
+-                warn!("Glass material {} does not compile, drawing the lens: {err}", material.key());
+-                None
+-            }
+-        };
+-        let shaders = gles.egl_context().user_data().get::<MaterialShaders>()?;
+-        shaders.0.borrow_mut().insert(material, program.clone());
+-        program
++        stone
+     }
+ }
+ 
++impl MaterialCache {
++    fn stone(
++        &mut self,
++        gles: &mut GlesRenderer,
++        material: Material,
++        size: Size<i32, Buffer>,
++        scale: f64,
++        bake: bool,
++    ) -> Option<Stone> {
++        if self.noise.is_none() {
++            self.noise = noise_texture(gles)
++                .inspect_err(|err| warn!("No noise table for the glass materials: {err}"))
++                .ok();
++        }
++        let noise = self.noise.clone()?;
++        if bake
++            && material.layers() > 0
++            && let Some(program) = self.program(gles, material, Pattern::Baked)
++            && let Some(baked) = self.baked(gles, material, size, scale)
++        {
++            let covers = (baked.size.w as f32 / scale as f32, baked.size.h as f32 / scale as f32);
++            let textures = std::iter::once(noise).chain(baked.layers).collect();
++            return Some(Stone { program, textures, covers });
++        }
++        let program = self.program(gles, material, Pattern::Direct)?;
++        Some(Stone { program, textures: vec![noise], covers: (1.0, 1.0) })
++    }
++
++    fn program(
++        &mut self,
++        gles: &mut GlesRenderer,
++        material: Material,
++        pattern: Pattern,
++    ) -> Option<GlesTexProgram> {
++        self.programs
++            .entry((material, pattern))
++            .or_insert_with(|| {
++                let started = Instant::now();
++                let source = material.shader(CLIPPING_SHADER, glass::LENS_UNIFORMS, pattern);
++                gles.compile_custom_texture_shader(source, &draw_uniform_names())
++                    .inspect(|_| {
++                        info!("Glass material {} ({pattern:?}) compiled in {:?}", material.key(), started.elapsed())
++                    })
++                    .inspect_err(|err| {
++                        warn!("Glass material {} ({pattern:?}) does not compile: {err}", material.key())
++                    })
++                    .ok()
++            })
++            .clone()
++    }
++
++    /// The textures of `material` for a surface of `size` pixels, drawn now if there are none that fit.
++    fn baked(
++        &mut self,
++        gles: &mut GlesRenderer,
++        material: Material,
++        size: Size<i32, Buffer>,
++        scale: f64,
++    ) -> Option<Baked> {
++        let now = Instant::now();
++        let known = self.baked.iter().position(|b| b.material == material && b.scale == scale);
++        let old = known.map_or(Size::default(), |n| self.baked[n].size);
++        if let Some(n) = known
++            && size.w <= old.w
++            && size.h <= old.h
++        {
++            self.baked[n].used = now;
++            return Some(self.baked[n].clone());
++        }
++        let step = |new: i32, old: i32| ((new + BAKE_STEP - 1) / BAKE_STEP * BAKE_STEP).max(old);
++        let size = Size::<i32, Buffer>::from((step(size.w, old.w), step(size.h, old.h)));
++        if size.w > BAKE_MAX
++            || size.h > BAKE_MAX
++            || self.last_bake.is_some_and(|at| now - at < BAKE_PAUSE)
++        {
++            return None;
++        }
++        self.last_bake = Some(now);
++        let program = self.program(gles, material, Pattern::Bake)?;
++        let layers = bake(gles, &program, self.noise.as_ref()?, material, size, scale)
++            .inspect_err(|err| warn!("Glass material {} is not kept in textures: {err}", material.key()))
++            .ok()?;
++        info!(
++            "Glass material {} at {scale}: {} textures of {}x{} in {:?}",
++            material.key(),
++            layers.len(),
++            size.w,
++            size.h,
++            now.elapsed()
++        );
++        let baked = Baked { material, scale, size, layers, used: now };
++        self.baked.retain(|b| {
++            b.material == material && b.scale != scale && now - b.used < BAKE_KEEP
++        });
++        self.baked.push(baked.clone());
++        Some(baked)
++    }
++
++    /// Whatever is kept for stones other than `material` is no longer needed.
++    fn forget_others(&mut self, material: Option<Material>) {
++        self.baked.retain(|b| Some(b.material) == material);
++    }
++}
++
++impl MaterialShaders {
++    /// Free the patterns of the stones that are no longer chosen.
++    fn keep_only<R: AsGlowRenderer>(renderer: &R, material: Option<Material>) {
++        let gles = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer());
++        if let Some(shaders) = gles.egl_context().user_data().get::<MaterialShaders>()
++            && let Ok(mut cache) = shaders.0.try_borrow_mut()
++        {
++            cache.forget_others(material);
++        }
++    }
++}
++
++fn noise_texture(gles: &mut GlesRenderer) -> Result<GlesTexture, GlesError> {
++    let size = Size::<i32, Buffer>::from(materials::NOISE_SIZE);
++    let texture = gles.import_memory(&materials::noise_table(), Fourcc::Abgr8888, size, false)?;
++    gles.with_context(|gl| unsafe {
++        gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
++        texture_parameters(gl, ffi::NEAREST, ffi::REPEAT);
++        gl.BindTexture(ffi::TEXTURE_2D, 0);
++    })?;
++    Ok(texture)
++}
++
++unsafe fn texture_parameters(gl: &ffi::Gles2, filter: u32, wrap: u32) {
++    unsafe {
++        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, filter as i32);
++        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, filter as i32);
++        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, wrap as i32);
++        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, wrap as i32);
++    }
++}
++
++/// Bind the textures of a stone to the units from 1; unit 0 stays the current one.
++fn bind_textures(gl: &ffi::Gles2, textures: &[GlesTexture]) {
++    unsafe {
++        for (unit, texture) in (ffi::TEXTURE1..).zip(textures) {
++            gl.ActiveTexture(unit);
++            gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
++        }
++        gl.ActiveTexture(ffi::TEXTURE0);
++    }
++}
++
++/// Draw the pattern of `material` into its textures: pixel n of a surface at output `scale` is texel n.
++fn bake(
++    gles: &mut GlesRenderer,
++    program: &GlesTexProgram,
++    noise: &GlesTexture,
++    material: Material,
++    size: Size<i32, Buffer>,
++    scale: f64,
++) -> Result<Vec<GlesTexture>, GlesError> {
++    let area = Rectangle::from_size(size.to_logical(1, Transform::Normal).to_physical(1));
++    (0..material.layers())
++        .map(|layer| {
++            let mut texture: GlesTexture = gles.create_buffer(Fourcc::Abgr8888, size)?;
++            let mut target = gles.bind(&mut texture)?;
++            let mut frame = gles.render(&mut target, area.size, Transform::Normal)?;
++            frame.with_context(|gl| bind_textures(gl, std::slice::from_ref(noise)))?;
++            // The input is not looked at. All of the target is opaque: what is in the alpha is not coverage.
++            frame.render_texture_from_to(
++                noise,
++                Rectangle::from_size(noise.size().to_f64()),
++                area,
++                &[area],
++                &[area],
++                Transform::Normal,
++                1.0,
++                Some(program),
++                &[
++                    Uniform::new("mat", [1.0, 1.0, 1.0, (1.0 / scale) as f32]),
++                    Uniform::new("mat_noise", UniformValue::_1i(1)),
++                    Uniform::new("mat_layer", layer as f32),
++                    Uniform::new("geo_size", ((size.w as f64 / scale) as f32, (size.h as f64 / scale) as f32)),
++                ],
++            )?;
++            let sync = frame.finish()?;
++            drop(target);
++            gles.wait(&sync)?;
++            gles.with_context(|gl| unsafe {
++                gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
++                texture_parameters(gl, ffi::LINEAR, ffi::CLAMP_TO_EDGE);
++                gl.BindTexture(ffi::TEXTURE_2D, 0);
++            })?;
++            Ok(texture)
++        })
++        .collect()
++}
++
+ type BlurTexture<T> = Mutex<Option<T>>;
+ 
+ #[derive(Debug)]
+@@ -229,6 +458,8 @@ pub struct BlurElement {
+     geometry: Rectangle<f64, Logical>,
+     scaling_shaders: BlurShaders,
+     render_shader: GlesTexProgram,
++    /// The stone's textures, for the units from 1.
++    textures: Vec<GlesTexture>,
+     region: Vec<Rectangle<i32, Logical>>,
+     offset: f64,
+     passes: usize,
+@@ -400,9 +631,17 @@ impl BlurElement {
+ 
+         let mut glass = glass::current().for_look(look);
+         let mut render_shader = BlurShaders::get(renderer).lens;
++        let mut textures = Vec::new();
++        let mut covers = (1.0, 1.0);
++        MaterialShaders::keep_only(renderer, glass.material);
+         if let Some(material) = glass.material {
+-            match MaterialShaders::get(renderer, material) {
+-                Some(program) => render_shader = program,
++            let pixels = Size::from((geo.size.w.ceil() as i32, geo.size.h.ceil() as i32));
++            match MaterialShaders::get(renderer, material, pixels, output_scale, !look.kite) {
++                Some(stone) => {
++                    render_shader = stone.program;
++                    textures = stone.textures;
++                    covers = stone.covers;
++                }
+                 None => {
+                     glass.lens = true;
+                     glass.material = None;
+@@ -413,7 +652,7 @@ impl BlurElement {
+             glass::note_sweep();
+         }
+         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
+-        let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(output_scale)];
++        let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(look, output_scale)];
+         let uniforms = vec![
+             Uniform::new("lens", lens[0]),
+             Uniform::new("lens2", lens[1]),
+@@ -438,6 +677,11 @@ impl BlurElement {
+                 },
+             ),
+             Uniform::new("noise", UniformValue::_1f(NOISE)),
++            Uniform::new("mat_noise", UniformValue::_1i(1)),
++            Uniform::new("mat_bake0", UniformValue::_1i(2)),
++            Uniform::new("mat_bake1", UniformValue::_1i(3)),
++            Uniform::new("mat_bake2", UniformValue::_1i(4)),
++            Uniform::new("mat_bake_size", covers),
+         ]
+         .into_iter()
+         // blurred content is already in the compositor's colour space
+@@ -481,6 +725,7 @@ impl BlurElement {
+             extended_offset,
+             scaling_shaders: BlurShaders::get(renderer),
+             render_shader,
++            textures,
+             offset: state.offset,
+             passes: state.passes,
+             region: region
+@@ -658,8 +903,13 @@ where
+             let mut uniforms = self.uniforms.clone();
+             uniforms.push(matrix("mat_to_srgb", &primaries, &BT709));
+             uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
+-            BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+-                .override_default_tex_program(self.render_shader.clone(), uniforms);
++            let gles_frame = BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
++            if !self.textures.is_empty() {
++                gles_frame
++                    .with_context(|gl| bind_textures(gl, &self.textures))
++                    .map_err(R::from_gles_error)?;
++            }
++            gles_frame.override_default_tex_program(self.render_shader.clone(), uniforms);
+             frame.render_texture_from_to(
+                 tex,
+                 src,
+-- 
+2.98.0
+

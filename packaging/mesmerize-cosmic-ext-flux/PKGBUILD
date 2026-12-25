@@ -1,6 +1,6 @@
 pkgname=cosmic-ext-flux-git
 pkgver=3.1.1.r34.cc9897d
-pkgrel=5
+pkgrel=6
 pkgdesc="Native COSMIC video wallpapers with GStreamer"
 arch=('x86_64')
 url="https://github.com/franz-net/cosmic-ext-flux"
@@ -34,13 +34,16 @@ makedepends=(
 provides=('cosmic-ext-flux')
 conflicts=('cosmic-ext-flux')
 
-# Mesmerize: upstream at a fixed commit plus the frame-size gates and the cross-fade fix (offered upstream).
+# Mesmerize: upstream at a fixed commit plus the frame-size gates and the cross-fade fix (offered upstream),
+# and the applet on a libcosmic that knows frosted popups.
 source=("git+${url}.git#commit=cc9897d28e07bca59195a7e4e903c0618c7a3fcd"
         "0001-daemon-never-read-a-frame-with-a-size-it-does-not-ha.patch"
-        "0002-daemon-cross-fade-redraws-per-video-frame-or-every-1.patch")
+        "0002-daemon-cross-fade-redraws-per-video-frame-or-every-1.patch"
+        "0003-applet-newer-libcosmic-so-that-the-popup-is-frosted-.patch")
 sha256sums=('SKIP'
             'ef2bbfdc9aaa200f81d7b0513854b02d4f2b1c30c840118d1b1518818b4b89da'
-            'b95c14c6d2b3a38fc393b4ed41bc1dc9c88c703c777ce9adefa619c9a89005c2')
+            'b95c14c6d2b3a38fc393b4ed41bc1dc9c88c703c777ce9adefa619c9a89005c2'
+            'a0e0fc56379d396ee137c4e852bc938ee49a79a3102abe7a3335b158fddb857b')
 
 pkgver() {
     cd "$srcdir/cosmic-ext-flux"
@@ -57,6 +60,8 @@ prepare() {
     git apply "$srcdir/0001-daemon-never-read-a-frame-with-a-size-it-does-not-ha.patch"
     git apply --check "$srcdir/0002-daemon-cross-fade-redraws-per-video-frame-or-every-1.patch"
     git apply "$srcdir/0002-daemon-cross-fade-redraws-per-video-frame-or-every-1.patch"
+    git apply --check "$srcdir/0003-applet-newer-libcosmic-so-that-the-popup-is-frosted-.patch"
+    git apply "$srcdir/0003-applet-newer-libcosmic-so-that-the-popup-is-frosted-.patch"
     cargo fetch --locked
 }
 

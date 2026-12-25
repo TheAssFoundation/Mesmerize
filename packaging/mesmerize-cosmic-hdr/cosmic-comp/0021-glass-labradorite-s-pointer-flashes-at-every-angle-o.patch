@@ -1,0 +1,147 @@
+From 3bfb5e2d97e1d49e44624e3ee3ae97fe3cbe2a57 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 00:16:40 -0500
+Subject: [PATCH] glass: labradorite's pointer flashes at every angle of the
+ sweep
+
+The pointer showed one plate, which was dark for most of the sweep. Its
+grain is finer now and it is cut where a plate flashes at each angle.
+
+Written with AI assistance.
+---
+ cosmic-comp-color/tests/material_shaders.rs | 48 ++++++++++++++++++++-
+ src/backend/render/glass.rs                 | 15 ++++++-
+ src/backend/render/materials.rs             |  4 +-
+ 3 files changed, 62 insertions(+), 5 deletions(-)
+
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+index 936ebcea5..08917f135 100644
+--- a/cosmic-comp-color/tests/material_shaders.rs
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -51,7 +51,12 @@ impl Pane {
+         let m = self.margin as f32;
+         let to_geo = [sx, 0.0, 0.0, 0.0, sy, 0.0, -m / geo.0, -m / geo.1, 1.0];
+         let off = DecodeUniforms::OFF;
+-        let grain = if self.pointer { 4.0 } else { 1.0 };
++        // as KITE_GRAIN and KITE_GRAIN_LABRADORITE in glass.rs
++        let grain = match self.name() {
++            _ if !self.pointer => 1.0,
++            "labradorite" => 9.0,
++            _ => 4.0,
++        };
+         let values = vec![
+             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
+             ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
+@@ -274,6 +279,47 @@ fn the_pointer_is_made_of_every_material() {
+     });
+ }
+ 
++/// Labradorite's pointer is never a dark blot: some plate on it flashes at every angle of the sweep.
++/// `POINTER_PICTURES=DIR` writes one sweep, 270 pictures, as DIR/NNN.ppm.
++#[test]
++#[ignore = "requires EGL"]
++fn the_labradorite_pointer_always_flashes() {
++    let _guard = common::lock();
++    Gpu::on_every_node(|_, gpu| {
++        gpu.table = table();
++        let at = |view: f32| Pane {
++            size: (24, 24),
++            margin: 20,
++            pointer: true,
++            baked: false,
++            view,
++            ..Pane::new(Material::from_key("labradorite"))
++        };
++        let wallpaper = at(0.0).wallpaper();
++        let mut least = f32::MAX;
++        for step in 0..=20 {
++            let picture = at(step as f32 / 10.0 - 1.0).draw(gpu, &wallpaper, 1).0;
++            let body: Vec<_> = picture.iter().filter(|p| p[3] > 0.99).collect();
++            let blue = body.iter().filter(|p| p[2] > 0.45 && p[2] > p[0] + 0.15).count();
++            let part = blue as f32 / body.len() as f32;
++            println!("view {:>4.1}: {:.0} % of the body flashes", step as f32 / 10.0 - 1.0, 100.0 * part);
++            least = least.min(part);
++        }
++        assert!(least > 0.10, "dark at some angle: {least}");
++        if let Ok(dir) = std::env::var("POINTER_PICTURES") {
++            for n in 0..270 {
++                let pane = at((n as f32 / 270.0 * std::f32::consts::TAU).sin());
++                let picture = pane.draw(gpu, &wallpaper, 1).0;
++                let mut out = b"P6\n64 64\n255\n".to_vec();
++                for (p, b) in picture.iter().zip(&wallpaper) {
++                    out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
++                }
++                std::fs::write(format!("{dir}/{n:03}.ppm"), out).unwrap();
++            }
++        }
++    });
++}
++
+ /// Read from the textures a stone looks as if it was worked out in place, also in the light theme and mid-sweep.
+ #[test]
+ #[ignore = "requires EGL"]
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 3c410bc06..2541f984d 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -98,6 +98,8 @@ const KITE_BODY: f32 = 0.34;
+ const KITE_BODY_STONE: f32 = 0.08;
+ /// A stone's grain is made for panels and wider than the pointer: there it is this much finer.
+ const KITE_GRAIN: f32 = 4.0;
++/// Labradorite's plates are large and each flashes at its own angle: finer, so that one of them always does.
++const KITE_GRAIN_LABRADORITE: f32 = 9.0;
+ 
+ /// Make the body of the kite pointer image see-through and keep its dark outline and its light
+ /// facet lines. `bgra`: premultiplied B, G, R, A bytes; `body`: how much of the body stays.
+@@ -168,7 +170,7 @@ impl Glass {
+     /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, grain.
+     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
+         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
+-        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, if look.kite { KITE_GRAIN } else { 1.0 }]
++        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, self.grain(look)]
+     }
+ 
+     /// Whether the pointer of cursor theme `theme` gets a glass body now, and how much of its image's body
+@@ -183,6 +185,15 @@ impl Glass {
+         if look.kite && self.material.is_none() { Glass { lens: true, ..self } } else { self }
+     }
+ 
++    /// How much finer than on a panel the grain of the stone is.
++    fn grain(&self, look: Look) -> f32 {
++        match self.material {
++            _ if !look.kite => 1.0,
++            Some(material) if material.key() == "labradorite" => KITE_GRAIN_LABRADORITE,
++            _ => KITE_GRAIN,
++        }
++    }
++
+     /// Whether the text on the surface being drawn is light.
+     fn dark_here(&self) -> bool {
+         ON_PANEL.get().and_then(|panel| self.panels_dark[panel]).unwrap_or(self.dark)
+@@ -194,7 +205,7 @@ impl Glass {
+             self.refraction / REFRACTION,
+             self.aberration / ABERRATION,
+             if self.dark_here() { 1.0 } else { 0.0 },
+-            if look.kite { KITE_GRAIN } else { 1.0 } / scale.max(0.01) as f32,
++            self.grain(look) / scale.max(0.01) as f32,
+         ]
+     }
+ 
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+index ce2377209..b7ab37531 100644
+--- a/src/backend/render/materials.rs
++++ b/src/backend/render/materials.rs
+@@ -234,8 +234,8 @@ const STAGE: &str = r"    {
+         float grain = lens3.w;
+         vec2 cut = vec2(0.0);
+ #if MATERIAL == 8
+-        // the pointer is cut from a plate that flashes; the first one is dark
+-        if (lens3.y > 0.5) cut = vec2(368.0, 40.0);
++        // the pointer is cut where some plate flashes at every angle of the sweep
++        if (lens3.y > 0.5) cut = vec2(1040.0, 720.0);
+ #endif
+         color = vec4(mat_shade(local * grain + cut, size * grain, box.x * grain, box.yz,
+             (v_coords * extent + shift) * grain, extent * grain), 1.0) * clip;
+-- 
+2.98.0
+

@@ -1,7 +1,7 @@
 # mesmerize-cosmic-ext-flux
 
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
-Built from upstream commit cc9897d with two patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
+Built from upstream commit cc9897d with three patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
 
 `0001-…patch` (written with AI assistance; offered upstream: https://github.com/franz-net/cosmic-ext-flux/issues/28):
 
@@ -20,6 +20,12 @@ Built from upstream commit cc9897d with two patches of ours (cross-fade at upstr
   down for the length of the fade and the fade itself stuttered. Now a step is drawn for each new video
   frame and otherwise at most every 16 ms, nothing is redrawn while the new video has no frame yet, and
   the blend runs vectorised on four threads (4K: about 1.5 ms on the reference machine, was 13 ms and more).
+
+`0003-…patch` (pkgrel 6, written with AI assistance, not offered yet):
+
+- The applet is built with a newer libcosmic (3479b2f, the one the Mesmer Glass applet uses), which asks the
+  compositor to blur behind an applet's popup when the theme has frosted applets on. The popup was the only
+  one on the panel without glass. Two calls follow the new API; `Cargo.lock` carries the rest.
 
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 

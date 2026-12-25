@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz19-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz21-1
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -32,6 +32,7 @@ mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` he
 - smithay: © the Smithay contributors, MIT. <https://github.com/Smithay/smithay>
 - Auto HDR (cosmic-comp 0018, cosmic-settings 0006, since mz18): optional brighter highlights for SDR games and video on an HDR output, from the inverse of Report ITU-R BT.2446-1 Method A applied above middle grey; settings store `net.mesmerize.AutoHdr`. Audit, method, checks and limits: `docs/AUTO-HDR.md` in the patched source. Gamescope (BSD-2-Clause) and libplacebo (LGPL-2.1-or-later) were read and compared numerically; no code of theirs is included.
 - Labradorite's live sweep (cosmic-comp 0019, since mz19): the flash travels by itself, store key `sweep`, default on; the switch is in the Mesmer Glass applet. Behaviour as in Mineral Glass, code written anew (its clock is AGPL).
+- Jade, patina, marble and labradorite are drawn once into textures (cosmic-comp 0020 and 0021, since mz20) instead of being worked out for every frame, the other stones read their noise from a table, the glass pointer has the chosen material, and refraction ends at 0.2 (above it the bend reaches past the rim).
 - The material shaders come from Mineral Glass (GPL-3.0; with work adapted from MineralGL and OpalGL by LucipurrsDad).
 - The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in
   [FisiFla/cosmic-hdr#1](https://github.com/FisiFla/cosmic-hdr/issues/1).
