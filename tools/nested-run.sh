@@ -33,6 +33,9 @@ for i in $(seq 1 100); do
 done
 if [ -z "$sock" ]; then echo "NO SOCKET"; kill $pid 2>/dev/null; exit 1; fi
 echo "nested socket: $sock"
+# Services the private bus starts (the desktop portal) need the nested display, or they panic and fill the journal.
+bus=$(tr '\0' '\n' < "/proc/$cpid/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+[ -n "$bus" ] && DBUS_SESSION_BUS_ADDRESS="$bus" WAYLAND_DISPLAY="$sock" dbus-update-activation-environment WAYLAND_DISPLAY
 sleep "${NESTED_SETTLE:-2}"
 WAYLAND_DISPLAY="$sock" DISPLAY= "$@"
 rc=$?

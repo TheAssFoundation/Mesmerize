@@ -78,6 +78,8 @@ for i in $(seq 100); do
 done
 [ -n "$sock" ] || { echo "NO SOCKET" >> "$OUT/run.txt"; kill $c; exit 1; }
 echo "compositor pid $c socket $sock" >> "$OUT/run.txt"
+# Services this private bus starts (the desktop portal) need the nested display, or they panic and fill the journal.
+WAYLAND_DISPLAY="$sock" XDG_CURRENT_DESKTOP=COSMIC dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP 2>> "$OUT/run.txt" || true
 sleep 2
 # The X11 backend opens at its default size; make the output the whole test height (XRESIZE: xresize.c).
 [ -n "${XRESIZE:-}" ] && DISPLAY=":$XN" "$XRESIZE" "$W" "$H" >> "$OUT/run.txt" 2>&1
