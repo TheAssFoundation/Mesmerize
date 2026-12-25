@@ -1484,6 +1484,7 @@ dependencies = [
  "i18n-embed-fl",
  "icu",
  "indexmap 2.14.2",
+ "libc",
  "libcosmic",
  "log",
  "open",

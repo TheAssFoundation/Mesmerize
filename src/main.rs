@@ -214,7 +214,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     // Run the cosmic app
-    cosmic::app::run::<App>(settings, flags)?;
+    if let Err(err) = cosmic::app::run::<App>(settings, flags) {
+        // The display is gone (logout, compositor crash). Not `exit`: the
+        // clipboard thread is still taking down its side of that display, and
+        // crashed in it about once in ten times while the exit handlers ran.
+        log::error!("{err}");
+        unsafe { libc::_exit(1) }
+    }
 
     Ok(())
 }

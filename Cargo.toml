@@ -59,6 +59,7 @@ features = [
 
 [target.'cfg(unix)'.dependencies]
 fork = "0.12"
+libc = "0.2"
 
 [build-dependencies]
 xdgen = "0.1"
