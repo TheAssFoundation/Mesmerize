@@ -32,11 +32,7 @@ impl StatusNotifierWatcher {
         #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
     ) {
         let sender = hdr.sender().unwrap();
-        let service = if service.starts_with('/') {
-            format!("{sender}{service}")
-        } else {
-            service.to_string()
-        };
+        let service = item_address(sender.as_str(), service);
 
         // Ignore duplicate
         if !self.items.iter().any(|(a, b)| (a, b) == (sender, &service)) {
@@ -82,6 +78,17 @@ impl StatusNotifierWatcher {
 
     #[zbus(signal)]
     async fn status_notifier_host_unregistered(ctxt: &SignalEmitter<'_>) -> Result<()>;
+}
+
+/// Bus name and object path of an item, as KDE's watcher announces it: other hosts need both.
+fn item_address(sender: &str, service: &str) -> String {
+    if service.starts_with('/') {
+        format!("{sender}{service}")
+    } else if service.contains('/') {
+        service.to_string()
+    } else {
+        format!("{service}/StatusNotifierItem")
+    }
 }
 
 pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
@@ -138,4 +145,22 @@ pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::item_address;
+
+    #[test]
+    fn items_are_announced_with_their_path() {
+        assert_eq!(
+            item_address(":1.5", "/org/ayatana/NotificationItem/steam"),
+            ":1.5/org/ayatana/NotificationItem/steam"
+        );
+        assert_eq!(
+            item_address(":1.5", "org.kde.StatusNotifierItem-7-1"),
+            "org.kde.StatusNotifierItem-7-1/StatusNotifierItem"
+        );
+        assert_eq!(item_address(":1.5", ":1.5/Item"), ":1.5/Item");
+    }
 }
