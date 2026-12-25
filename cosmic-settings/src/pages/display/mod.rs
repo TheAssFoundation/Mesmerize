@@ -4,6 +4,7 @@
 pub mod arrangement;
 mod auto_hdr;
 mod hdr;
+mod tearing;
 // pub mod night_light;
 
 use crate::{app, pages};
@@ -123,6 +124,8 @@ pub enum Message {
     ScaleChoice(usize),
     /// A change of the Auto HDR settings.
     AutoHdr(AutoHdrMessage),
+    /// Let fullscreen games tear, or not.
+    Tearing(bool),
     /// Turn HDR on or off for the active display.
     Hdr(bool),
     /// Set the SDR brightness of the active display, in nits.
@@ -229,6 +232,8 @@ pub struct Page {
     auto_hdr_windows: BTreeMap<String, bool>,
     /// The two entries of the content scope dropdown.
     auto_hdr_scopes: Vec<String>,
+    /// Fullscreen games may tear.
+    tearing: bool,
 }
 
 /// A change in the Auto HDR section. Each is saved at once: the compositor follows the store.
@@ -287,6 +292,7 @@ impl Default for Page {
             auto_hdr: auto_hdr::Settings::default(),
             auto_hdr_windows: BTreeMap::new(),
             auto_hdr_scopes: Vec::new(),
+            tearing: false,
         }
     }
 }
@@ -342,6 +348,8 @@ impl page::Page<crate::pages::Message> for Page {
             sections.insert(display_configuration()),
             // Mesmerize: Auto HDR
             sections.insert(auto_hdr_section()),
+            // Mesmerize: tearing
+            sections.insert(tearing_section()),
         ])
     }
 
@@ -366,6 +374,7 @@ impl page::Page<crate::pages::Message> for Page {
         self.reload_hdr();
         self.hdr_state = hdr::load_state();
         self.icc_profiles = hdr::load_icc();
+        self.tearing = tearing::load();
         self.auto_hdr = auto_hdr::load();
         self.auto_hdr_windows = auto_hdr::open_windows();
         self.auto_hdr_scopes = vec![fl!("auto-hdr", "scope-media"), fl!("auto-hdr", "scope-all")];
@@ -785,6 +794,11 @@ impl Page {
             }
 
             Message::HdrApply => return self.save_hdr(),
+
+            Message::Tearing(tearing) => {
+                self.tearing = tearing;
+                tearing::save(tearing);
+            }
 
             Message::AutoHdr(change) => {
                 let settings = &mut self.auto_hdr;
@@ -1653,6 +1667,31 @@ pub fn display_arrangement() -> Section<crate::pages::Message> {
                 .class(cosmic::theme::Container::List)
                 .width(Length::Fill)
                 .into()
+        })
+}
+
+/// The section with the tearing switch.
+pub fn tearing_section() -> Section<crate::pages::Message> {
+    crate::slab!(descriptions {
+        _title = fl!("tearing");
+        enable = fl!("tearing", "enable");
+        enable_desc = fl!("tearing", "enable-desc");
+    });
+
+    Section::default()
+        .title(fl!("tearing"))
+        .descriptions(descriptions)
+        .view::<Page>(move |_binder, page, section| {
+            let descriptions = &section.descriptions;
+            widget::settings::section()
+                .title(&section.title)
+                .add(
+                    widget::settings::item::builder(&descriptions[enable])
+                        .description(&descriptions[enable_desc])
+                        .toggler(page.tearing, Message::Tearing),
+                )
+                .apply(Element::from)
+                .map(crate::pages::Message::Displays)
         })
 }
 
