@@ -110,6 +110,12 @@ impl WallpaperInterface {
             .map_err(|_| zbus::fdo::Error::Failed("Command queue full".to_string()))
     }
 
+    async fn set_pause_on_single_tile(&self, enabled: bool) -> zbus::fdo::Result<()> {
+        self.command_tx
+            .try_send(Command::SetPauseOnSingleTile(enabled))
+            .map_err(|_| zbus::fdo::Error::Failed("Command queue full".to_string()))
+    }
+
     async fn set_pause_on_battery(&self, enabled: bool) -> zbus::fdo::Result<()> {
         self.command_tx
             .try_send(Command::SetPauseOnBattery(enabled))

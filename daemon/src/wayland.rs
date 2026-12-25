@@ -23,10 +23,16 @@ use smithay_client_toolkit::{
 };
 use cosmic_client_toolkit::{
     cosmic_protocols::toplevel_info::v1::client::zcosmic_toplevel_handle_v1::State as ToplevelState,
-    delegate_toplevel_info,
-    toplevel_info::{ToplevelInfoHandler, ToplevelInfoState},
-    wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1,
+    cosmic_protocols::workspace::v2::client::zcosmic_workspace_handle_v2::TilingState,
+    delegate_toplevel_info, delegate_workspace,
+    toplevel_info::{ToplevelInfo, ToplevelInfoHandler, ToplevelInfoState},
+    wayland_protocols::ext::{
+        foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1,
+        workspace::v1::client::ext_workspace_handle_v1,
+    },
+    workspace::{WorkspaceHandler, WorkspaceState},
 };
+use crate::cover::{cover, Cover, Place, Switches, Window};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -34,7 +40,7 @@ use std::sync::{
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_output, wl_seat, wl_shm, wl_surface},
-    Connection, QueueHandle,
+    Connection, QueueHandle, WEnum,
 };
 
 /// Video scaling mode.
@@ -75,6 +81,7 @@ pub enum Command {
     SetFpsCap(u32),
     SetPauseOnFullscreen(bool),
     SetPauseOnMaximized(bool),
+    SetPauseOnSingleTile(bool),
     SetPauseOnBattery(bool),
     /// Raw on-battery state from the UPower monitor (not a user setting).
     SetOnBattery(bool),
@@ -93,16 +100,16 @@ enum UserIntent {
 /// Effective playback is "user wants to play AND no auto-pause reason is active".
 #[derive(Debug, Default, Clone, Copy)]
 struct AutoPause {
-    /// A fullscreen (or, if opted in, maximized) toplevel is covering the
-    /// screen (issue #13).
-    covered: bool,
+    /// What covers the screen, of the things the user wants a pause for: a
+    /// fullscreen window (issue #13), a maximized one, a single tiled one.
+    covered: Option<Cover>,
     /// The system is on battery power and pause-on-battery is enabled (issue #1).
     on_battery: bool,
 }
 
 impl AutoPause {
     fn any(&self) -> bool {
-        self.covered || self.on_battery
+        self.covered.is_some() || self.on_battery
     }
 }
 
@@ -197,12 +204,16 @@ struct WallpaperRenderer {
     auto_pause: AutoPause,
     pause_on_fullscreen: bool,
     pause_on_maximized: bool,
+    pause_on_single_tile: bool,
     pause_on_battery: bool,
     /// Raw on-battery state reported by UPower (independent of the setting).
     system_on_battery: bool,
     /// Toplevel-info protocol state; `None` if the compositor doesn't expose it,
     /// in which case fullscreen detection is silently disabled.
     toplevel_info: Option<ToplevelInfoState>,
+    /// Which workspaces are shown, and whether windows are tiled on them.
+    workspaces: Option<WorkspaceState>,
+    workspaces_changed: bool,
 
     // Cross-fade state
     prev_frame: Option<Vec<u8>>,
@@ -272,9 +283,12 @@ pub fn run(
         auto_pause: AutoPause::default(),
         pause_on_fullscreen: true,
         pause_on_maximized: false,
+        pause_on_single_tile: false,
         pause_on_battery: false,
         system_on_battery: false,
         toplevel_info: None,
+        workspaces: None,
+        workspaces_changed: false,
         prev_frame: None,
         prev_decode_w: 0,
         prev_decode_h: 0,
@@ -292,6 +306,9 @@ pub fn run(
         cached_bb: ((0, 0), (0, 0)),
         bb_dirty: true,
     };
+
+    // First the workspaces, so that the windows can refer to them.
+    renderer.workspaces = Some(WorkspaceState::new(&renderer.registry_state, &qh));
 
     // Bind the toplevel-info protocol for fullscreen detection (issue #13).
     // Returns None if the compositor doesn't advertise ext-foreign-toplevel-list,
@@ -335,6 +352,9 @@ pub fn run(
 
         // Dispatch any events that were read
         event_queue.dispatch_pending(&mut renderer)?;
+        if std::mem::take(&mut renderer.workspaces_changed) {
+            renderer.update_window_pause(&qh);
+        }
 
         while let Ok(cmd) = renderer.command_rx.try_recv() {
             renderer.handle_command(cmd, &qh);
@@ -1012,6 +1032,10 @@ impl WallpaperRenderer {
                 self.pause_on_maximized = enabled;
                 self.update_window_pause(qh);
             }
+            Command::SetPauseOnSingleTile(enabled) => {
+                self.pause_on_single_tile = enabled;
+                self.update_window_pause(qh);
+            }
             Command::SetPauseOnBattery(enabled) => {
                 self.pause_on_battery = enabled;
                 self.update_battery_pause(qh);
@@ -1054,8 +1078,8 @@ impl WallpaperRenderer {
             self.request_frame(qh);
         } else if self.auto_pause.any() {
             let mut reasons = Vec::new();
-            if self.auto_pause.covered {
-                reasons.push("a fullscreen/maximized window");
+            if let Some(cover) = self.auto_pause.covered {
+                reasons.push(cover.reason());
             }
             if self.auto_pause.on_battery {
                 reasons.push("on battery power");
@@ -1065,8 +1089,7 @@ impl WallpaperRenderer {
     }
 
     /// Recompute the "covering window" auto-pause reason from current toplevels
-    /// and reconcile if it changed. Pauses on any fullscreen toplevel, plus any
-    /// maximized toplevel when that option is enabled.
+    /// and reconcile if it changed; `cover` has the rules.
     ///
     /// Granularity is global by design: a match on ANY output pauses ALL
     /// outputs. The wallpaper is a single shared decode pipeline, so a
@@ -1075,46 +1098,63 @@ impl WallpaperRenderer {
     /// trade-off (a visible wallpaper on an uncovered monitor also freezes) is
     /// intentional.
     fn update_window_pause(&mut self, qh: &QueueHandle<Self>) {
-        let pause_on_fullscreen = self.pause_on_fullscreen;
-        let pause_on_maximized = self.pause_on_maximized;
-        let covered = self
+        self.update_window_pause_without(qh, None);
+    }
+
+    /// `closing`: a window that is going away but is still in the list.
+    fn update_window_pause_without(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        closing: Option<&ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1>,
+    ) {
+        let windows: Vec<Window> = self
             .toplevel_info
-            .as_ref()
-            .map(|ti| {
-                // Diagnostic: log exactly what the compositor reports for each
-                // toplevel. Auto-pause is only as good as the fullscreen/maximized
-                // state the compositor advertises over cosmic-toplevel-info; some
+            .iter()
+            .flat_map(|info| info.toplevels())
+            .filter(|t| Some(&t.foreign_toplevel) != closing)
+            .map(|t| {
+                let window = self.window(t);
+                // Auto-pause is only as good as what the compositor advertises; some
                 // (esp. dev) cosmic-comp builds under- or over-report it (issue #21).
                 // Enable with `RUST_LOG=cosmic_ext_flux_daemon=debug`.
-                let mut count = 0usize;
-                let mut covered = false;
-                for t in ti.toplevels() {
-                    count += 1;
-                    let is_fullscreen = t.state.contains(&ToplevelState::Fullscreen);
-                    let is_maximized = t.state.contains(&ToplevelState::Maximized);
-                    tracing::debug!(
-                        "toplevel app_id={:?} title={:?} fullscreen={} maximized={}",
-                        t.app_id,
-                        t.title,
-                        is_fullscreen,
-                        is_maximized
-                    );
-                    if (pause_on_fullscreen && is_fullscreen)
-                        || (pause_on_maximized && is_maximized)
-                    {
-                        covered = true;
-                    }
-                }
-                tracing::debug!(
-                    "update_window_pause: {count} toplevel(s), covered={covered} \
-                     (pause_on_fullscreen={pause_on_fullscreen}, pause_on_maximized={pause_on_maximized})"
-                );
-                covered
+                tracing::debug!("toplevel app_id={:?} title={:?} {window:?}", t.app_id, t.title);
+                window
             })
-            .unwrap_or(false);
+            .collect();
+        let switches = Switches {
+            fullscreen: self.pause_on_fullscreen,
+            maximized: self.pause_on_maximized,
+            single_tile: self.pause_on_single_tile,
+        };
+        let covered = cover(&windows, switches);
+        tracing::debug!("update_window_pause: {} toplevel(s), covered={covered:?} ({switches:?})", windows.len());
         if covered != self.auto_pause.covered {
             self.auto_pause.covered = covered;
             self.reconcile_playback(qh);
+        }
+    }
+
+    fn window(&self, info: &ToplevelInfo) -> Window {
+        let geometry = info.geometry.iter().next();
+        let places = info
+            .workspace
+            .iter()
+            .filter_map(|handle| {
+                let (n, workspace) = self.workspaces.as_ref()?.workspaces().enumerate().find(|(_, w)| w.handle == *handle)?;
+                Some(Place {
+                    workspace: n,
+                    shown: workspace.state.contains(ext_workspace_handle_v1::State::Active),
+                    tiling: workspace.tiling == Some(WEnum::Value(TilingState::TilingEnabled)),
+                })
+            })
+            .collect();
+        Window {
+            fullscreen: info.state.contains(&ToplevelState::Fullscreen),
+            maximized: info.state.contains(&ToplevelState::Maximized),
+            minimized: info.state.contains(&ToplevelState::Minimized),
+            places,
+            geometry: geometry.map(|(_, g)| [g.x, g.y, g.width, g.height]),
+            output: geometry.and_then(|(output, _)| self.output_state.info(output)?.logical_size),
         }
     }
 
@@ -1751,9 +1791,22 @@ impl ToplevelInfoHandler for WallpaperRenderer {
         &mut self,
         _conn: &Connection,
         qh: &QueueHandle<Self>,
-        _toplevel: &ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
+        toplevel: &ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
     ) {
-        self.update_window_pause(qh);
+        // It stays in the list until this returns.
+        self.update_window_pause_without(qh, Some(toplevel));
+    }
+}
+
+impl WorkspaceHandler for WallpaperRenderer {
+    fn workspace_state(&mut self) -> &mut WorkspaceState {
+        // Only the protocol dispatch calls this, for objects of the bound state.
+        self.workspaces.as_mut().expect("workspace event without bound state")
+    }
+
+    fn done(&mut self) {
+        // Another workspace is shown, or tiling was switched: the loop looks again.
+        self.workspaces_changed = true;
     }
 }
 
@@ -1764,6 +1817,7 @@ delegate_seat!(WallpaperRenderer);
 delegate_layer!(WallpaperRenderer);
 delegate_registry!(WallpaperRenderer);
 delegate_toplevel_info!(WallpaperRenderer);
+delegate_workspace!(WallpaperRenderer);
 
 impl ProvidesRegistryState for WallpaperRenderer {
     fn registry(&mut self) -> &mut RegistryState {
@@ -1778,7 +1832,7 @@ mod tests {
 
     fn ap(covered: bool, on_battery: bool) -> AutoPause {
         AutoPause {
-            covered,
+            covered: covered.then_some(Cover::Fullscreen),
             on_battery,
         }
     }

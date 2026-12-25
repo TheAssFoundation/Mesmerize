@@ -13,6 +13,7 @@ pub struct Config {
     pub fps_cap: u32,
     pub pause_on_fullscreen: bool,
     pub pause_on_maximized: bool,
+    pub pause_on_single_tile: bool,
     pub pause_on_battery: bool,
 }
 
@@ -26,6 +27,7 @@ impl Default for Config {
             fps_cap: 0, // 0 = follow source framerate
             pause_on_fullscreen: true, // pause when an app is fullscreen (issue #13)
             pause_on_maximized: false, // also pause when an app is maximized (opt-in)
+            pause_on_single_tile: true, // with tiling on: pause while one window has the screen to itself
             pause_on_battery: false, // pause on battery power (opt-in, issue #1)
         }
     }

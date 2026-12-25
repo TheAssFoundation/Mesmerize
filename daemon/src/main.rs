@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 mod battery;
+mod cover;
 mod dbus;
 mod decoder;
 mod wayland;
@@ -100,6 +101,8 @@ fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>) {
     let _ = tx.send(Command::SetPauseOnFullscreen(pause_on_fullscreen));
     let pause_on_maximized = read_config_bool(&config_dir, "pause_on_maximized").unwrap_or(false);
     let _ = tx.send(Command::SetPauseOnMaximized(pause_on_maximized));
+    let pause_on_single_tile = read_config_bool(&config_dir, "pause_on_single_tile").unwrap_or(true);
+    let _ = tx.send(Command::SetPauseOnSingleTile(pause_on_single_tile));
     let pause_on_battery = read_config_bool(&config_dir, "pause_on_battery").unwrap_or(false);
     let _ = tx.send(Command::SetPauseOnBattery(pause_on_battery));
 
