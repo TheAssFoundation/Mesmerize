@@ -519,7 +519,7 @@ start-segment = Start segment
 system-tray = System tray
     .popout = Open from one button
     .popout-desc = These applets are tucked behind one arrow button. Click it and they open in a popup that fits whatever is in it. Drag an applet to the start or end segment to keep it always in view.
-    .row-desc = These applets sit in the middle of the panel. Switch on the button to tuck them into a popup and make room.
+    .row-desc = These applets sit in the middle, always in view. Switch on the button to tuck them into a popup and make room.
 
 panel-appearance = Appearance
     .match = Match desktop
