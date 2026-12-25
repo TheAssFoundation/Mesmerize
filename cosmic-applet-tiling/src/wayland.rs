@@ -142,7 +142,10 @@ pub fn spawn_workspaces(tx: mpsc::Sender<TilingState>) -> SyncSender<AppRequest>
                 })
                 .unwrap();
             while state.running {
-                event_loop.dispatch(None, &mut state).unwrap();
+                if let Err(err) = event_loop.dispatch(None, &mut state) {
+                    tracing::error!("Lost the display connection: {err}");
+                    break;
+                }
             }
         });
     } else {

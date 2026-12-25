@@ -147,7 +147,10 @@ fn thread(conn: Connection, sender: mpsc::Sender<Event>) {
         sender,
     };
     loop {
-        event_queue.blocking_dispatch(&mut app_data).unwrap();
+        if let Err(err) = event_queue.blocking_dispatch(&mut app_data) {
+            tracing::error!("Lost the display connection: {err}");
+            break;
+        }
     }
 }
 
