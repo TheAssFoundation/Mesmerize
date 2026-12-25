@@ -1,0 +1,52 @@
+# Mesmerize Settings: the settings application of cosmic-hdr (FisiFla, from System76's COSMIC Settings,
+# GPL-3.0-only) with Mesmerize's patches, installed in place of the stock one. Its desktop entries, search texts
+# and metadata say Mesmerize; ids and commands keep their names. mesmerize-cosmic-hdr carries the same program
+# for its session; both are built from the patches in ../mesmerize-cosmic-hdr/cosmic-settings.
+pkgname=mesmerize-settings
+pkgver=1.12.0.mz1
+pkgrel=1
+epoch=1
+pkgdesc='Settings (Mesmerize; from COSMIC Settings by System76 and cosmic-hdr by FisiFla)'
+arch=(x86_64)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-3.0-only)
+groups=(cosmic)
+depends=(accountsservice adw-gtk-theme cosmic-icon-theme cosmic-theme-bundles cosmic-randr fontconfig libgcc glibc
+         iso-codes libinput libpipewire libpulse libxkbcommon networkmanager nm-connection-editor pipewire-pulse
+         systemd-libs ttf-opensans wayland)
+makedepends=(cargo clang git just lld)
+optdepends=('power-profiles-daemon: power profiles support')
+provides=("cosmic-settings=1:1.12.0")
+conflicts=(cosmic-settings)
+options=(!lto !debug)
+_base=7946b8b1c7049793f2476a5ac1b4bb35e8d841cf # cosmic-hdr branch settings/hdr
+source=("cosmic-settings::git+https://github.com/FisiFla/cosmic-hdr.git#commit=$_base")
+b2sums=('SKIP')
+_patches=("$startdir"/0*.patch)
+
+prepare() {
+  cd cosmic-settings
+  local p
+  for p in "${_patches[@]}"; do git apply --index "$p"; done
+  echo "tree $(git write-tree)"
+  cargo fetch --locked
+}
+build() {
+  cd cosmic-settings
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld --remap-path-prefix=$srcdir=/usr/src/mesmerize"
+  just build-release --frozen
+  # by itself: with the settings app both would get the union of their libcosmic features (as in mesmerize-cosmic-hdr)
+  cargo build --frozen --release -p cosmic-hdr-applet
+}
+check() {
+  cd cosmic-settings
+  cargo test --release --frozen -p cosmic-settings
+  ! grep -rnE '^(Name|GenericName|Comment|Keywords)(\[[^]]*\])?=.*(COSMIC|Cosmic)' target/xdgen
+}
+package() {
+  cd cosmic-settings
+  just rootdir="$pkgdir" install
+  install -Dm0644 LICENSE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+  # for repacking mesmerize-cosmic-hdr with the same settings (see its README)
+  install -Dm0755 target/release/cosmic-hdr-applet "$PKGDEST/cosmic-hdr-applet"
+}

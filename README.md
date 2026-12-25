@@ -188,6 +188,8 @@ Mesmerize builds upon the work of System76 and the COSMIC desktop project, along
 Original component licenses, copyright notices and attribution are retained. Individual components remain subject to their respective licenses.
 
 Mesmerize is an independent project and is not affiliated with or endorsed by System76.
+COSMIC is a trademark of System76, Inc.; Mesmerize does not use the name or logo as its own.
+What was renamed, what was kept and where the wallpapers come from: [names, logos and credits](packaging/mesmerize-branding/README.md).
 
 ## The Ass Foundation
 

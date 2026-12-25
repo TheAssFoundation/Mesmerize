@@ -12,8 +12,8 @@
 # cosmic-term is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
 # alacritty_terminal and vte are Apache-2.0 (Alacritty project, Joe Wilm and contributors).
 pkgname=mesmerize-cosmic-terminal
-pkgver=1.12.0.mz3
-pkgrel=2
+pkgver=1.12.0.mz4
+pkgrel=1
 epoch=1
 arch=(x86_64)
 url=https://github.com/pop-os/cosmic-term
@@ -26,12 +26,14 @@ source=("git+https://github.com/pop-os/cosmic-term.git#tag=${_tag}"
         0001-desktop-clipboard-defaults.patch
         0002-shell-integration-line-numbers.patch
         vte-0.15.0-osc133.patch
-        alacritty-terminal-0.26.0-osc133.patch)
+        alacritty-terminal-0.26.0-osc133.patch
+        rebrand.py)
 b2sums=('SKIP'
         '39afb6b8141b67513cb15776109e828516eea908bcd2618d817f6baba5dc62c294d0fcbb6c1dd85b59e4fefca60f25d30c4ac42a3442b422d121b5e3c9193b18'
         '7921f48f2114425a8d0f0f7dced631a6efc64e59ad734120c66fceed7cb2b6743b9983ede6fbb57f249a05c21062a9a32688244de2f948df1e87f84745457006'
         'bd5ed3aa719309b1063457791714ed25c669d1241b8f3e58cf9ca30975f38a181cca985cc22a3201b24eea69ba2cd38e450bf350e75e1671cbf6aa2085cc00d2'
-        '011ecbcd9a3dd0737ba421a58f484dbeb9063fef8b95caa05705a134772a471ee4ee086cfac907a3129eddc0da0c01c2c7c00001dd247ab0ab8b1c398b67b085')
+        '011ecbcd9a3dd0737ba421a58f484dbeb9063fef8b95caa05705a134772a471ee4ee086cfac907a3129eddc0da0c01c2c7c00001dd247ab0ab8b1c398b67b085'
+        'SKIP')
 
 prepare() {
   cd cosmic-term
@@ -40,6 +42,23 @@ prepare() {
   git apply ../0001-desktop-clipboard-defaults.patch
   git apply --check ../0002-shell-integration-line-numbers.patch
   git apply ../0002-shell-integration-line-numbers.patch
+  # Mesmerize's name where people read it (see ../mesmerize-branding)
+  python3 -I "$srcdir/rebrand.py" .
+  python3 -I "$srcdir/rebrand.py" --check .
+  # A saved choice of the built-in color scheme keeps working under its new name.
+  python3 -I - <<'PY'
+from pathlib import Path
+p = Path("src/config.rs"); s = p.read_text()
+old = "        (theme_name, color_scheme_kind)\n"
+assert s.count(old) == 1
+p.write_text(s.replace(old, """        // saved before the built-in schemes were renamed
+        let theme_name = match theme_name.strip_prefix(concat!("COSMIC", " ")) {
+            Some("Dark") => COSMIC_THEME_DARK.to_string(),
+            Some("Light") => COSMIC_THEME_LIGHT.to_string(),
+            _ => theme_name,
+        };
+""" + old))
+PY
   cargo fetch --locked
 
   # Copy the two crates cargo just fetched and add the OSC 133 marks to the copies. The build below
@@ -80,7 +99,7 @@ check() {
 }
 
 package() {
-  pkgdesc='COSMIC terminal emulator (Mesmerize: Ctrl+C copy-or-interrupt, Ctrl+V paste, desktop shortcuts, numbered output)'
+  pkgdesc='Terminal (Mesmerize; from COSMIC Terminal by System76: Ctrl+C copy-or-interrupt, Ctrl+V paste, desktop shortcuts, numbered output)'
   groups=(cosmic)
   depends=(libgcc glibc libxkbcommon wayland cosmic-icon-theme mesmerize-readline)
   provides=("cosmic-terminal=1:1.12.0")

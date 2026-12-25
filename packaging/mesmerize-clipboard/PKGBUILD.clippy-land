@@ -3,8 +3,8 @@
 # Maintainer: AngelSherry
 pkgname=cosmic-ext-applet-clippy-land
 pkgver=2.0.0
-pkgrel=1
-pkgdesc='Clipboard history applet for the COSMIC panel'
+pkgrel=2
+pkgdesc='Clipboard history applet for the panel'
 arch=('x86_64')
 url='https://github.com/k33wee/clippy-land'
 license=('GPL-3.0-or-later')
@@ -49,6 +49,8 @@ package() {
   # Do not embed $pkgdir in Exec= via `just prefix=... install`.
   sh scripts/render-desktop-entry.sh "resources/${appid}.desktop" \
     "/usr/bin/${binary}" "${pkgdir}/usr/share/applications/${appid}.desktop"
+  # Mesmerize: the descriptions a person reads (the program and its authors are named as before)
+  sed -i -E '/^(Comment|Keywords)(\[|=)/s/COSMIC/Mesmerize/' "${pkgdir}/usr/share/applications/${appid}.desktop"
   chmod 644 "${pkgdir}/usr/share/applications/${appid}.desktop"
   install -Dm644 "resources/${appid}.metainfo.xml" \
     "${pkgdir}/usr/share/metainfo/${appid}.metainfo.xml"

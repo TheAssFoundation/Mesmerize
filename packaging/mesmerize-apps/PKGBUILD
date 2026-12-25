@@ -1,0 +1,160 @@
+# Mesmerize: the desktop's own applications under the Mesmerize name, with the Assle logo on the App Library
+# and the first-start setup. The programs are System76's COSMIC applications (GPL-3.0-only), unchanged except for
+# the names a person reads (rebrand.py), two icons and the default wallpaper of the background service. Commands,
+# application ids and settings keep their names, so everything that talks to them still works.
+#
+# Files, Terminal, the panel applets and Settings have their own recipes and use the same rebrand.py.
+pkgbase=mesmerize-apps
+pkgname=(mesmerize-text-editor mesmerize-player mesmerize-monitor mesmerize-store mesmerize-viewer
+         mesmerize-screenshot mesmerize-launcher mesmerize-app-library mesmerize-initial-setup mesmerize-background)
+pkgver=1.12.0.mz1
+pkgrel=1
+epoch=1
+pkgdesc='Mesmerize desktop applications, from the COSMIC applications by System76'
+arch=(x86_64)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-3.0-only)
+groups=(cosmic)
+makedepends=(cargo clang cmake flatpak git git-lfs glib2 gst-plugins-base-libs just libinput libjpeg-turbo
+             libpulse libxkbcommon lld nasm oniguruma openssl python wayland)
+options=(!lto !debug)
+_tag=epoch-1.12.0
+declare -gA _commit=(
+  [edit]=a741508e8465b2aea6a5496b93b329f148487aed
+  [player]=eb64fd13052930a41856369e9a0887045ae33948
+  [monitor]=41302aae87edd69ae07de173cfa62d9e95278c86
+  [store]=9a89876261fda1db95f9cf03b6d8f852efa8d0be
+  [viewer]=067c4fd0dba16a57a029aff40a0410af45bbe580
+  [screenshot]=0c7eb5779d451fe1158593fdd165345ed5f411b6
+  [launcher]=dc4be6132f74bab898e855372243576a270ac80d
+  [app-library]=d95cb7a285e699f69857ef0b7fa8921610cd96f9
+  [initial-setup]=edf9290b601d0ebcf432cb858479309246221a1f
+  [bg]=54c39c4f387b1bdc3aecd75071342026b7d8aef3
+)
+_apps=(bg screenshot launcher app-library monitor initial-setup player edit viewer store)
+source=(rebrand.py assle.svg)
+for _a in "${_apps[@]}"; do
+  _r=cosmic-$_a; [[ $_a == app-library ]] && _r=cosmic-applibrary
+  source+=("cosmic-$_a::git+https://github.com/pop-os/$_r.git#tag=$_tag")
+done
+b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+prepare() {
+  local a
+  for a in "${_apps[@]}"; do
+    cd "$srcdir/cosmic-$a"
+    [[ $(git rev-parse HEAD) == "${_commit[$a]}" ]] || { echo "$a: tag $_tag moved" >&2; return 1; }
+    if [[ -f .gitattributes ]] && grep -q filter=lfs .gitattributes; then
+      git lfs install --local
+      git remote add network-origin "https://github.com/pop-os/cosmic-$a"
+      git lfs fetch network-origin; git lfs checkout
+    fi
+    if [[ $a != bg ]]; then
+      python3 -I "$srcdir/rebrand.py" .
+      python3 -I "$srcdir/rebrand.py" --check .
+    fi
+    cargo fetch --locked
+  done
+  cp "$srcdir/assle.svg" "$srcdir/cosmic-app-library/data/icons/com.system76.CosmicAppLibrary.svg"
+  cp "$srcdir/assle.svg" "$srcdir/cosmic-initial-setup/res/icon.svg"
+  cd "$srcdir/cosmic-bg"
+  sed -i 's|backgrounds/cosmic/system76-cosmic-dark.png|backgrounds/mesmerize/klee-river-construction-landscape-1924.jpg|
+          s|backgrounds/cosmic/system76-cosmic-light.png|backgrounds/mesmerize/kandinsky-composition-8-1923.jpg|' \
+    data/v1/all data/dark/v1/all data/light/v1/all
+  ! grep -rn backgrounds/cosmic data
+  # A saved choice of the built-in color scheme keeps working under its new name.
+  cd "$srcdir/cosmic-edit"
+  python3 -I - <<'PY'
+from pathlib import Path
+p = Path("src/config.rs"); s = p.read_text()
+old = """        if dark {
+            &self.syntax_theme_dark
+        } else {
+            &self.syntax_theme_light
+        }
+"""
+assert s.count(old) == 1
+p.write_text(s.replace(old, """        let name = if dark {
+            &self.syntax_theme_dark
+        } else {
+            &self.syntax_theme_light
+        };
+        // saved before the built-in themes were renamed
+        match name.strip_prefix(concat!("COSMIC", " ")) {
+            Some("Dark") => "Mesmerize Dark",
+            Some("Light") => "Mesmerize Light",
+            _ => name,
+        }
+"""))
+PY
+}
+
+build() {
+  local a
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld --remap-path-prefix=$srcdir=/usr/src/mesmerize"
+  export RUSTONIG_DYNAMIC_LIBONIG=1 TURBOJPEG_SOURCE=pkg-config TURBOJPEG_DYNAMIC=1
+  CFLAGS+=" -ffat-lto-objects"; CXXFLAGS+=" -ffat-lto-objects"
+  rm -rf "$srcdir/stage"
+  for a in "${_apps[@]}"; do
+    cd "$srcdir/cosmic-$a"
+    just build-release --frozen
+    just rootdir="$srcdir/stage/$a" install
+    install -Dm0644 LICENSE* -t "$srcdir/stage/$a/usr/share/licenses/mesmerize-$a/"
+    # one build tree at a time: they do not fit in memory together
+    rm -rf target
+  done
+}
+
+check() {
+  # nothing a person reads still says COSMIC, and the ids programs use are still there
+  cd "$srcdir/stage"
+  ! grep -rnE '^(Name|GenericName|Comment|Keywords)(\[[^]]*\])?=.*(COSMIC|Cosmic)' --include='*.desktop' .
+  test -f edit/usr/share/applications/com.system76.CosmicEdit.desktop
+  test "$(find . -path '*/usr/bin/*' -type f | wc -l)" -ge 10
+}
+
+_app() { # stage name, stock package, stock version
+  pkgdesc="$4 (Mesmerize; from $2 by System76)"
+  provides=("$2=$3"); conflicts=("$2")
+  cp -a "$srcdir/stage/$1/." "$pkgdir/"
+}
+package_mesmerize-text-editor() {
+  depends=(cosmic-icon-theme glib2 libgcc glibc libxkbcommon wayland oniguruma)
+  _app edit cosmic-text-editor 1:1.12.0 'Text editor'
+}
+package_mesmerize-player() {
+  depends=(libgcc glib2 glibc gst-plugins-base gst-plugins-base-libs gst-plugins-good gstreamer libxkbcommon)
+  _app player cosmic-player 1:1.12.0 'Media player'
+}
+package_mesmerize-monitor() {
+  depends=(libxkbcommon)
+  _app monitor cosmic-monitor 1:1.12.0 'System monitor'
+}
+package_mesmerize-store() {
+  depends=(archlinux-appstream-data cosmic-icon-theme flatpak libgcc glib2 glibc libxkbcommon openssl wayland)
+  _app store cosmic-store 1:1.12.0 'Application store'
+}
+package_mesmerize-viewer() {
+  depends=(dav1d libgcc glibc hicolor-icon-theme libde265 libjpeg-turbo libstdc++ libxkbcommon)
+  _app viewer cosmic-viewer 1.12.0 'Image viewer'
+}
+package_mesmerize-screenshot() {
+  depends=(cosmic-icon-theme libgcc glibc xdg-desktop-portal-cosmic)
+  _app screenshot cosmic-screenshot 1:1.12.0 'Screenshot tool'
+}
+package_mesmerize-launcher() {
+  depends=(cosmic-icon-theme libgcc glibc libxkbcommon pop-launcher wayland)
+  _app launcher cosmic-launcher 1:1.12.0 'Launcher'
+}
+package_mesmerize-app-library() {
+  depends=(cosmic-icon-theme libgcc glibc libxkbcommon)
+  _app app-library cosmic-app-library 1:1.12.0 'App library'
+}
+package_mesmerize-initial-setup() {
+  depends=(cosmic-icon-theme libinput libpulse libxkbcommon polkit systemd-libs)
+  _app initial-setup cosmic-initial-setup 1:1.12.0 'First-start setup'
+}
+package_mesmerize-background() {
+  depends=(cosmic-icon-theme libgcc glibc libxkbcommon dav1d mesmerize-wallpapers)
+  _app bg cosmic-bg 1:1.12.0 'Wallpaper service'
+}

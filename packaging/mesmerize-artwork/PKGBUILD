@@ -1,0 +1,106 @@
+# Mesmerize artwork: wallpapers (public-domain modern art), the icon theme and the theme bundles.
+# - mesmerize-wallpapers replaces System76's wallpapers. Every painting, its source, licence statement and the
+#   checksum of the original are in PAINTINGS.tsv; crop.py makes the 3840x2160 cuts from the originals.
+# - mesmerize-icon-theme is System76's COSMIC icon set (CC BY-SA 4.0), unchanged but for the displayed name.
+#   The folder stays "Cosmic": applications and settings ask for that name.
+# - mesmerize-theme-bundles is System76's set of colour looks with our wallpapers and without their pictures.
+pkgbase=mesmerize-artwork
+pkgname=(mesmerize-wallpapers mesmerize-icon-theme mesmerize-theme-bundles)
+pkgver=1.12.0.mz1
+pkgrel=1
+epoch=2
+arch=(any)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(CC-BY-SA-4.0 GPL-3.0-only LicenseRef-Public-Domain)
+makedepends=(git git-lfs just python python-pillow)
+options=(!strip !debug)
+source=("cosmic-icons::git+https://github.com/pop-os/cosmic-icons.git#commit=f1a282a0822aed1f0083dd2ab2e6c65bd5b401eb"
+        "cosmic-theme-bundles::git+https://github.com/pop-os/cosmic-theme-bundles.git#commit=792870f"
+        PAINTINGS.tsv crop.py)
+b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+# look -> painting (dark, light)
+declare -gA _look=(
+  [cosmic]='klee-river-construction-landscape-1924 kandinsky-composition-8-1923'
+  [dunes]='kandinsky-isolated-sounds-1927 klee-winter-day-1922'
+  [mirror-grove]='marc-fate-of-the-animals-1913 kandinsky-impression-v-park-1911'
+  [still-peaks]='klee-glance-of-a-landscape-1926 van-doesburg-contra-composition-xvi-1925'
+  [universe-blue]='kandinsky-improvisation-14-1910 klee-tropical-forest-1915'
+  [universe-green]='klee-fish-magic-1925 monet-water-lilies-1905'
+  [universe-orange]='kandinsky-development-1926 kandinsky-yellow-red-blue-1925'
+  [universe-red]='klee-castle-and-sun-1928 kandinsky-composition-vii-1913'
+)
+
+prepare() {
+  # The originals (180 MB). MESMERIZE_PAINTINGS names a folder that has them already; otherwise they are fetched
+  # from Wikimedia Commons one at a time, slowly, as Commons asks.
+  mkdir -p originals
+  local file sha url
+  while IFS=$'\t' read -r file _ _ _ _ _ _ _ _ url sha; do
+    [[ $file == file ]] && continue
+    if [[ -f ${MESMERIZE_PAINTINGS:-/nonexistent}/$file.jpg ]]; then
+      cp "$MESMERIZE_PAINTINGS/$file.jpg" originals/
+    else
+      curl -fsSL --retry 5 --retry-delay 120 --retry-all-errors -A 'mesmerize-artwork-build/1.0' \
+        -o "originals/$file.jpg" "$url"; sleep 45
+    fi
+    echo "$sha  originals/$file.jpg" | sha256sum -c --quiet
+  done < PAINTINGS.tsv
+
+  sed -i -e 's/^Name=COSMIC$/Name=Mesmerize/' \
+    -e "s/^Comment=COSMIC Icons$/Comment=Mesmerize icons, from the icon set by System76/" cosmic-icons/index.theme
+  grep -q '^Name=Mesmerize$' cosmic-icons/index.theme
+
+  cd cosmic-theme-bundles/resources/default_schema
+  local look mode f art
+  for look in "${!_look[@]}"; do
+    for mode in dark light; do
+      read -r dark light <<<"${_look[$look]}"; art=${!mode}
+      grep -q "^$art"$'\t' "$srcdir/PAINTINGS.tsv"
+      f=com.system76.CosmicThemeBundle.$look-$mode.Background/v1/base
+      sed -i "s|/usr/share/backgrounds/cosmic/[^\"]*|/usr/share/backgrounds/mesmerize/$art.jpg|" "$f"
+      grep -q "mesmerize/$art.jpg" "$f"
+    done
+  done
+  sed -i 's/name: "COSMIC \(Dark\|Light\)"/name: "Mesmerize \1"/' ./*/v2/base
+  ! grep -rnE 'backgrounds/cosmic|"COSMIC' .
+}
+
+build() {
+  python3 -I crop.py PAINTINGS.tsv originals cut
+}
+
+check() {
+  [[ $(find cut -name '*.jpg' | wc -l) == $(($(wc -l < PAINTINGS.tsv) - 1)) ]]
+}
+
+package_mesmerize-wallpapers() {
+  pkgdesc='Mesmerize wallpapers: modern art in the public domain, cut to 4K'
+  license=(LicenseRef-Public-Domain)
+  provides=(cosmic-wallpapers=2:1.12.0); conflicts=(cosmic-wallpapers)
+  install -Dm0644 cut/*.jpg -t "$pkgdir/usr/share/backgrounds/mesmerize/"
+  install -Dm0644 PAINTINGS.tsv -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_mesmerize-icon-theme() {
+  pkgdesc='Mesmerize icon theme (from the COSMIC icon set by System76, CC BY-SA 4.0)'
+  license=(CC-BY-SA-4.0)
+  depends=(pop-icon-theme)
+  provides=(cosmic-icon-theme=1:1.12.0); conflicts=(cosmic-icon-theme)
+  cd cosmic-icons
+  just rootdir="$pkgdir" install
+  install -Dm0644 COPYING LICENSE -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+
+package_mesmerize-theme-bundles() {
+  pkgdesc='Mesmerize theme bundles (from the COSMIC theme bundles by System76, with other wallpapers)'
+  license=(CC-BY-SA-4.0 GPL-3.0-only)
+  depends=(cosmic-icon-theme mesmerize-wallpapers)
+  optdepends=('noto-fonts: Noto Sans Mono font used by the theme bundles'
+              'ttf-opensans: Open Sans font used by the theme bundles')
+  provides=(cosmic-theme-bundles=0.r4.g792870f); conflicts=(cosmic-theme-bundles)
+  cd cosmic-theme-bundles/resources
+  (cd default_schema && find . -type f -exec install -Dm0644 {} "$pkgdir/usr/share/cosmic/{}" \;)
+  [[ ! -d icons ]] || (cd icons && find . -type f -exec install -Dm0644 {} "$pkgdir/usr/share/icons/{}" \;)
+  install -Dm0644 ../COPYING ../LICENSE.md -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
