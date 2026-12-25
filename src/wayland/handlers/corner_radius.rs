@@ -62,7 +62,8 @@ pub fn pad_rect(
     rect.size.h = rect.size.h.checked_sub(padding[2])?;
     rect.size.w = rect.size.w.checked_sub(padding[3])?;
     rect.loc.y += padding[0];
-    Some(rect)
+    // more padding than surface leaves nothing
+    (rect.size.w > 0 && rect.size.h > 0).then_some(rect)
 }
 
 delegate_corner_radius!(State);

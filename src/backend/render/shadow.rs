@@ -91,6 +91,10 @@ pub fn under_glass(
 ) -> Option<(Rectangle<i32, Logical>, f32)> {
     /// Hidden panels leave a handle of a few pixels: up to this share visible counts as hidden.
     const HIDDEN: f32 = 0.25;
+    // A panel that starts can ask for more padding than it is wide: nothing is left of its area then.
+    if area.size.w <= 0 || area.size.h <= 0 {
+        return None;
+    }
 
     // one side of the region's bounds: slid parts are kept, a region larger than the area is cut to it
     let side = |start: &dyn Fn(&Rectangle<i32, Logical>) -> (i32, i32), whole: i32| {
@@ -544,6 +548,9 @@ mod tests {
     fn odd_regions() {
         let area = Rectangle::new((10, 20).into(), (300, 200).into());
         assert_eq!(under_glass(area, &[], None), None);
+        // more padding than surface: no area, no shadow (this ended the session once)
+        let gone = Rectangle::new((622, 0).into(), Size::from((-1244, 40)));
+        assert_eq!(under_glass(gone, &whole, None), None);
         // "everything", as clients say it
         let all = [Rectangle::new((0, 0).into(), (i32::MAX, i32::MAX).into())];
         assert_eq!(under_glass(area, &all, None), Some((area, 1.)));
