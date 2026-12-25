@@ -41,8 +41,24 @@ echo true > "$C/com.system76.CosmicComp/v1/autotile"
 # NESTED_HOST=xwayland: a rootful Xwayland window in the calling session hosts the compositor's X11
 # backend, which draws the pointer into its frame (winit leaves the pointer to the host), so SHOT_CURSOR=1
 # pictures show it.
-NESTED_HOST=${NESTED_HOST:-kwin}; HOSTWL=""
-if [ "$NESTED_HOST" = winit ] || [ "$NESTED_HOST" = xwayland ]; then
+# NESTED_HOST=headless (the default): as xwayland, but on an invisible compositor started by HEADLESS (a script that
+# writes its Wayland socket to the file it is given, dist-local/tools/headless/run.sh). Nothing appears on the desktop
+# and nothing takes the focus. winit and xwayland open a window there: only when a test needs the real screen, and only
+# after asking (NESTED_ON_SCREEN=1).
+NESTED_HOST=${NESTED_HOST:-headless}; HOSTWL=""
+case $NESTED_HOST in winit|xwayland)
+  [ "${NESTED_ON_SCREEN:-}" = 1 ] || { echo "refusing: NESTED_HOST=$NESTED_HOST opens a window on the desktop; use headless, or ask and set NESTED_ON_SCREEN=1" >&2; exit 1; } ;;
+esac
+if [ "$NESTED_HOST" = headless ]; then
+  HEADLESS=$(readlink -f "${HEADLESS:-$(dirname "$(readlink -f "$0")")/../../../../dist-local/tools/headless/run.sh}")
+  [ -x "$HEADLESS" ] || { echo "refusing: no headless host at $HEADLESS" >&2; exit 1; }
+  mkdir -m700 "$S/hostrun"
+  XDG_RUNTIME_DIR="$S/hostrun" "$HEADLESS" "$S/hostsock" > "$OUT/headless.log" 2>&1 & hp=$!
+  trap 'kill -TERM $hp 2>/dev/null; wait $hp 2>/dev/null; rm -rf -- "$S"' EXIT
+  for _ in $(seq 75); do [ -s "$S/hostsock" ] && break; sleep 0.2; done
+  [ -s "$S/hostsock" ] || { echo "the headless host did not start, see $OUT/headless.log" >&2; exit 1; }
+  HOSTWL=$(cat "$S/hostsock"); NESTED_HOST=xwayland
+elif [ "$NESTED_HOST" = winit ] || [ "$NESTED_HOST" = xwayland ]; then
   case ${WAYLAND_DISPLAY:?NESTED_HOST=winit and xwayland need a Wayland session} in
     /*) HOSTWL=$WAYLAND_DISPLAY ;; *) HOSTWL=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;; esac
 fi
@@ -73,7 +89,7 @@ env DISPLAY=":$XN" COSMIC_BACKEND=x11 XCURSOR_SIZE=24 RUST_LOG=${COMP_RUST_LOG:-
 fi
 sock=""
 for i in $(seq 100); do
-  sock=$(ss -xlHp 2>/dev/null | grep "pid=$c," | grep -o "wayland-[0-9]*" | head -1 || true)
+  sock=$(ss -xlHp 2>/dev/null | grep "pid=$c," | grep -oE "/wayland-[0-9]+" | tr -d / | head -1 || true)
   [ -n "$sock" ] && break; sleep 0.2
 done
 [ -n "$sock" ] || { echo "NO SOCKET" >> "$OUT/run.txt"; kill $c; exit 1; }
