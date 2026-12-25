@@ -67,6 +67,7 @@ pub mod hdr;
 pub mod icc;
 pub mod render;
 mod surface;
+mod tearing;
 mod vrr_policy;
 use device::*;
 pub(crate) use surface::Surface;
