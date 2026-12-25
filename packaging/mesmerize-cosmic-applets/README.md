@@ -21,3 +21,6 @@ here.
 
 `0002-…patch` (mz3): applets leave quietly when the panel or the display is gone, where each one used to abort with a core
 dump at logout. Checked in a private session with the panel lost once and then a logout: 0 dumps in three runs.
+
+`0003-…patch` (mz4): the tray's watcher announces an icon with its bus name and path, as KDE's does. Without the path other
+tray programs (eww's `systray`, used by the desktop widget) ignored every icon that registers with a name only.

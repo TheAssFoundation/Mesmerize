@@ -3,7 +3,7 @@
 # and metadata say Mesmerize; ids and commands keep their names. mesmerize-cosmic-hdr carries the same program
 # for its session; both are built from the patches in ../mesmerize-cosmic-hdr/cosmic-settings.
 pkgname=mesmerize-settings
-pkgver=1.12.0.mz2
+pkgver=1.12.0.mz3
 pkgrel=1
 epoch=1
 pkgdesc='Settings (Mesmerize; from COSMIC Settings by System76 and cosmic-hdr by FisiFla)'

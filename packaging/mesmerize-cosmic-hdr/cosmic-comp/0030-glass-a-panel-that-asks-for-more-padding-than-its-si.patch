@@ -1,0 +1,51 @@
+From e23d98da04dda61be7114f615a227926758f6464 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:19:10 -0500
+Subject: [PATCH 30/32] glass: a panel that asks for more padding than its size
+ no longer ends the session
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/backend/render/shadow.rs          | 7 +++++++
+ src/wayland/handlers/corner_radius.rs | 3 ++-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/backend/render/shadow.rs b/src/backend/render/shadow.rs
+index 610bf6a4b..fcb2fa626 100644
+--- a/src/backend/render/shadow.rs
++++ b/src/backend/render/shadow.rs
+@@ -91,6 +91,10 @@ pub fn under_glass(
+ ) -> Option<(Rectangle<i32, Logical>, f32)> {
+     /// Hidden panels leave a handle of a few pixels: up to this share visible counts as hidden.
+     const HIDDEN: f32 = 0.25;
++    // A panel that starts can ask for more padding than it is wide: nothing is left of its area then.
++    if area.size.w <= 0 || area.size.h <= 0 {
++        return None;
++    }
+ 
+     // one side of the region's bounds: slid parts are kept, a region larger than the area is cut to it
+     let side = |start: &dyn Fn(&Rectangle<i32, Logical>) -> (i32, i32), whole: i32| {
+@@ -544,6 +548,9 @@ mod tests {
+     fn odd_regions() {
+         let area = Rectangle::new((10, 20).into(), (300, 200).into());
+         assert_eq!(under_glass(area, &[], None), None);
++        // more padding than surface: no area, no shadow (this ended the session once)
++        let gone = Rectangle::new((622, 0).into(), Size::from((-1244, 40)));
++        assert_eq!(under_glass(gone, &whole, None), None);
+         // "everything", as clients say it
+         let all = [Rectangle::new((0, 0).into(), (i32::MAX, i32::MAX).into())];
+         assert_eq!(under_glass(area, &all, None), Some((area, 1.)));
+diff --git a/src/wayland/handlers/corner_radius.rs b/src/wayland/handlers/corner_radius.rs
+index 1a5419389..bf300e0fa 100644
+--- a/src/wayland/handlers/corner_radius.rs
++++ b/src/wayland/handlers/corner_radius.rs
+@@ -62,7 +62,8 @@ pub fn pad_rect(
+     rect.size.h = rect.size.h.checked_sub(padding[2])?;
+     rect.size.w = rect.size.w.checked_sub(padding[3])?;
+     rect.loc.y += padding[0];
+-    Some(rect)
++    // more padding than surface leaves nothing
++    (rect.size.w > 0 && rect.size.h > 0).then_some(rect)
+ }
+ 
+ delegate_corner_radius!(State);

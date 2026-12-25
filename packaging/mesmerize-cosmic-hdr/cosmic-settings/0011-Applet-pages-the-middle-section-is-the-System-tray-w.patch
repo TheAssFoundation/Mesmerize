@@ -1,0 +1,208 @@
+From 1ff592db16df1442e4ccbede6e2625f757d7a991 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:39:20 -0500
+Subject: [PATCH 11/12] Applet pages: the middle section is the System tray,
+ with a switch and an explanation
+
+---
+ .../src/pages/desktop/panel/applets_inner.rs  | 40 +++++++++++++++++--
+ .../src/pages/desktop/panel/inner.rs          | 22 +---------
+ i18n/en/cosmic_settings.ftl                   |  6 ++-
+ 3 files changed, 42 insertions(+), 26 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/desktop/panel/applets_inner.rs b/cosmic-settings/src/pages/desktop/panel/applets_inner.rs
+index 60b47bb9a..d85408a67 100644
+--- a/cosmic-settings/src/pages/desktop/panel/applets_inner.rs
++++ b/cosmic-settings/src/pages/desktop/panel/applets_inner.rs
+@@ -8,9 +8,11 @@ use cosmic::widget::ContextDrawer;
+ 
+ use cosmic::iced;
+ use cosmic::iced::core::clipboard::IconSurface;
+-use cosmic::widget::{Column, button, column, container, icon, list_column, row, text, text_input};
++use cosmic::widget::{
++    Column, button, column, container, icon, list_column, row, settings, text, text_input,
++};
+ 
+-use cosmic::cosmic_config::{Config, CosmicConfigEntry};
++use cosmic::cosmic_config::{Config, ConfigGet, ConfigSet, CosmicConfigEntry};
+ use cosmic::iced::core::widget::{Operation, Tree, tree};
+ use cosmic::iced::core::{Clipboard, Shell, Widget, layout, renderer, window};
+ use cosmic::iced::runtime::Task;
+@@ -33,6 +35,10 @@ use freedesktop_desktop_entry::DesktopEntry;
+ use slotmap::{Key, SlotMap};
+ use tracing::error;
+ 
++/// Mesmerize's panel: the middle section is the system tray, and with this key it opens from one button. Not part of
++/// COSMIC's own panel settings, so it is read and written by name.
++const TRAY_POPOUT: &str = "center_popout";
++
+ const MIME_TYPE: &str = "text/uri-list";
+ 
+ // pub type OnDndTask<'a, Message> = Box<
+@@ -174,6 +180,7 @@ pub enum Message {
+     Search(String),
+     AddApplet(Applet<'static>),
+     AddAppletDrawer,
++    TrayPopout(bool),
+     Save,
+     Cancel,
+ }
+@@ -199,6 +206,7 @@ impl Debug for Message {
+             Message::Search(_) => write!(f, "Search"),
+             Message::AddApplet(_) => write!(f, "AddApplet"),
+             Message::AddAppletDrawer => write!(f, "AddAppletDialogue"),
++            Message::TrayPopout(on) => write!(f, "TrayPopout({on})"),
+         }
+     }
+ }
+@@ -208,6 +216,13 @@ pub enum ContextDrawerVariant {
+ }
+ 
+ impl Page {
++    /// Whether the system tray opens from one button.
++    fn tray_popout(&self) -> bool {
++        self.config_helper
++            .as_ref()
++            .is_some_and(|config| config.get(TRAY_POPOUT).unwrap_or(false))
++    }
++
+     pub fn save(&self) {
+         let Some(config) = self.current_config.as_ref() else {
+             error!("No panel config. Failed to save applets.");
+@@ -410,6 +425,13 @@ impl Page {
+                 list.push(applet.id.to_string());
+                 self.save();
+             }
++            Message::TrayPopout(on) => {
++                if let Some(config) = self.config_helper.as_ref()
++                    && let Err(err) = config.set(TRAY_POPOUT, on)
++                {
++                    error!(?err, "Failed to save the system tray setting.");
++                }
++            }
+             Message::AddAppletDrawer => {
+                 self.context = Some(ContextDrawerVariant::AddApplet);
+                 return cosmic::task::message(app::Message::OpenContextDrawer(self.entity));
+@@ -470,7 +492,19 @@ pub fn lists<
+             .spacing(space_xxs)
+             .into(),
+             column::with_children([
+-                text::body(fl!("center-segment")).into(),
++                text::body(fl!("system-tray")).into(),
++                text::caption(if page.tray_popout() {
++                    fl!("system-tray", "popout-desc")
++                } else {
++                    fl!("system-tray", "row-desc")
++                })
++                .into(),
++                settings::section()
++                    .add(
++                        settings::item::builder(fl!("system-tray", "popout"))
++                            .toggler(page.tray_popout(), Message::TrayPopout),
++                    )
++                    .into(),
+                 AppletReorderList::new(
+                     config
+                         .plugins_center
+diff --git a/cosmic-settings/src/pages/desktop/panel/inner.rs b/cosmic-settings/src/pages/desktop/panel/inner.rs
+index 4f4976844..a8e306727 100644
+--- a/cosmic-settings/src/pages/desktop/panel/inner.rs
++++ b/cosmic-settings/src/pages/desktop/panel/inner.rs
+@@ -8,7 +8,7 @@ use cosmic::widget::{button, container, dropdown, row, settings, slider, space,
+ use cosmic::{Element, Task, surface};
+ 
+ use cosmic::Apply;
+-use cosmic_config::{ConfigGet, ConfigSet};
++use cosmic_config::ConfigSet;
+ use cosmic_panel_config::{
+     AutoHide, CosmicPanelBackground, CosmicPanelConfig, CosmicPanelContainerConfig,
+     CosmicPanelOuput, PanelAnchor, PanelSize,
+@@ -92,13 +92,6 @@ pub trait PanelPage {
+     fn applets_page_id(&self) -> &'static str;
+ }
+ 
+-/// Mesmerize's panel: the applets of the middle section in a popout. Not part of COSMIC's own panel settings.
+-const CENTER_POPOUT: &str = "center_popout";
+-
+-fn center_popout_on(page: &PageInner) -> bool {
+-    page.config_helper.as_ref().is_some_and(|c| c.get(CENTER_POPOUT).unwrap_or(false))
+-}
+-
+ pub(crate) fn behavior_and_position<
+     P: page::Page<crate::pages::Message> + PanelPage,
+     T: Fn(Message) -> crate::pages::Message + Copy + Send + Sync + 'static,
+@@ -110,7 +103,6 @@ pub(crate) fn behavior_and_position<
+         autohide_label = p.autohide_label();
+         position = fl!("panel-behavior-and-position", "position");
+         display = fl!("panel-behavior-and-position", "display");
+-        center_popout = fl!("panel-behavior-and-position", "center-popout");
+     });
+ 
+     Section::default()
+@@ -154,11 +146,6 @@ pub(crate) fn behavior_and_position<
+                         move |a| crate::app::Message::PageMessage(msg_map(a)),
+                     ),
+                 ))
+-                .add(
+-                    settings::item::builder(&descriptions[center_popout])
+-                        .description(fl!("panel-behavior-and-position", "center-popout-desc"))
+-                        .toggler(center_popout_on(page), Message::CenterPopout),
+-                )
+                 .apply(Element::from)
+                 .map(msg_map)
+         })
+@@ -437,7 +424,6 @@ pub enum Message {
+     PanelSizeCommit,
+     Appearance(usize),
+     ExtendToEdge(bool),
+-    CenterPopout(bool),
+     OpacityRequest(f32),
+     OpacityApply,
+     OutputAdded(String, WlOutput),
+@@ -482,7 +468,6 @@ impl PageInner {
+                     if let Err(err) = default.write_entry(config) {
+                         tracing::error!(?err, "Error resetting panel config.");
+                     }
+-                    _ = config.set(CENTER_POPOUT, false);
+                     self.size.clone_from(&default.size);
+                     self.system_default = Some(default.clone());
+                     self.panel_config.clone_from(&self.system_default);
+@@ -571,11 +556,6 @@ impl PageInner {
+             Message::ExtendToEdge(enabled) => {
+                 _ = panel_config.set_expand_to_edges(helper, enabled);
+             }
+-            Message::CenterPopout(enabled) => {
+-                if let Err(err) = helper.set(CENTER_POPOUT, enabled) {
+-                    tracing::error!(?err, "Failed to save the panel's popout setting.");
+-                }
+-            }
+             Message::OpacityRequest(opacity) => {
+                 panel_config.opacity = opacity;
+ 
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 3c30b5f90..7b0dc24fa 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -516,6 +516,10 @@ panel-top = Top
+ search-applets = Search applets...
+ small = Small
+ start-segment = Start segment
++system-tray = System tray
++    .popout = Open from one button
++    .popout-desc = These applets are tucked behind one arrow button. Click it and they open in a popup that fits whatever is in it. Drag an applet to the start or end segment to keep it always in view.
++    .row-desc = These applets sit in the middle of the panel. Switch on the button to tuck them into a popup and make room.
+ 
+ panel-appearance = Appearance
+     .match = Match desktop
+@@ -527,8 +531,6 @@ panel-behavior-and-position = Behavior and positions
+     .dock-autohide = Automatically hide dock
+     .position = Position on screen
+     .display = Show on display
+-    .center-popout = Middle applets in a popout
+-    .center-popout-desc = One button opens the applets of the middle section. Applets on the sides stay in view.
+ 
+ panel-style = Style
+     .anchor-gap = Gap between panel and screen edges
+-- 
+2.98.0
+

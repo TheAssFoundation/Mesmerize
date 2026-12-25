@@ -1,0 +1,25 @@
+From 340728a7016065b1293e0ff7bed6dc2990420144 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:11:22 -0500
+Subject: [PATCH 12/12] Applet pages: the System tray text fits the dock too
+
+---
+ i18n/en/cosmic_settings.ftl | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 7b0dc24fa..90ca05dbd 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -519,7 +519,7 @@ start-segment = Start segment
+ system-tray = System tray
+     .popout = Open from one button
+     .popout-desc = These applets are tucked behind one arrow button. Click it and they open in a popup that fits whatever is in it. Drag an applet to the start or end segment to keep it always in view.
+-    .row-desc = These applets sit in the middle of the panel. Switch on the button to tuck them into a popup and make room.
++    .row-desc = These applets sit in the middle, always in view. Switch on the button to tuck them into a popup and make room.
+ 
+ panel-appearance = Appearance
+     .match = Match desktop
+-- 
+2.98.0
+

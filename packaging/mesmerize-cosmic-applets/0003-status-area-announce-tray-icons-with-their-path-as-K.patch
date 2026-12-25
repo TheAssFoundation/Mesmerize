@@ -1,0 +1,69 @@
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:42:32 -0500
+Subject: [PATCH] status area: announce tray icons with their path, as KDE
+ does, so that other trays can show them
+
+---
+ .../status_notifier_watcher/server.rs         | 35 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/cosmic-applet-status-area/src/subscriptions/status_notifier_watcher/server.rs b/cosmic-applet-status-area/src/subscriptions/status_notifier_watcher/server.rs
+index f6279d2c..8f07a936 100644
+--- a/cosmic-applet-status-area/src/subscriptions/status_notifier_watcher/server.rs
++++ b/cosmic-applet-status-area/src/subscriptions/status_notifier_watcher/server.rs
+@@ -32,11 +32,7 @@ impl StatusNotifierWatcher {
+         #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
+     ) {
+         let sender = hdr.sender().unwrap();
+-        let service = if service.starts_with('/') {
+-            format!("{sender}{service}")
+-        } else {
+-            service.to_string()
+-        };
++        let service = item_address(sender.as_str(), service);
+ 
+         // Ignore duplicate
+         if !self.items.iter().any(|(a, b)| (a, b) == (sender, &service)) {
+@@ -84,6 +80,17 @@ impl StatusNotifierWatcher {
+     async fn status_notifier_host_unregistered(ctxt: &SignalEmitter<'_>) -> Result<()>;
+ }
+ 
++/// Bus name and object path of an item, as KDE's watcher announces it: other hosts need both.
++fn item_address(sender: &str, service: &str) -> String {
++    if service.starts_with('/') {
++        format!("{sender}{service}")
++    } else if service.contains('/') {
++        service.to_string()
++    } else {
++        format!("{service}/StatusNotifierItem")
++    }
++}
++
+ pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
+     connection
+         .object_server()
+@@ -139,3 +146,21 @@ pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
+ 
+     Ok(())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::item_address;
++
++    #[test]
++    fn items_are_announced_with_their_path() {
++        assert_eq!(
++            item_address(":1.5", "/org/ayatana/NotificationItem/steam"),
++            ":1.5/org/ayatana/NotificationItem/steam"
++        );
++        assert_eq!(
++            item_address(":1.5", "org.kde.StatusNotifierItem-7-1"),
++            "org.kde.StatusNotifierItem-7-1/StatusNotifierItem"
++        );
++        assert_eq!(item_address(":1.5", ":1.5/Item"), ":1.5/Item");
++    }
++}
+-- 
+2.98.0
+

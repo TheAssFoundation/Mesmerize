@@ -1,0 +1,797 @@
+From 03bee35a2e1f03165a55ea0f8cdc2414e96d9d24 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:24:02 -0500
+Subject: [PATCH] Middle section as a popout that fits its applets
+
+With center_popout the applets of the middle section are drawn in a popup behind one button, at the size they
+ask for, in even rows. The popup grows and shrinks while it is open. Also: an applet without an automatic hover
+popup no longer ends the panel when the pointer rests on it in an overflow popup.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cosmic-panel-bin/src/space/drawer.rs          | 272 ++++++++++++++++++
+ cosmic-panel-bin/src/space/layout.rs          | 152 ++++++----
+ cosmic-panel-bin/src/space/mod.rs             |   1 +
+ cosmic-panel-bin/src/space/overflow.rs        |  12 +-
+ cosmic-panel-bin/src/space/panel_space.rs     |   4 +-
+ cosmic-panel-bin/src/space/popup.rs           |   9 +
+ cosmic-panel-bin/src/space/wrapper_space.rs   |  11 +-
+ .../src/space_container/space_container.rs    |  15 +-
+ cosmic-panel-config/src/container_config.rs   |   2 +
+ cosmic-panel-config/src/panel_config.rs       |   5 +
+ 10 files changed, 419 insertions(+), 64 deletions(-)
+ create mode 100644 cosmic-panel-bin/src/space/drawer.rs
+
+diff --git a/cosmic-panel-bin/src/space/drawer.rs b/cosmic-panel-bin/src/space/drawer.rs
+new file mode 100644
+index 0000000..5089aac
+--- /dev/null
++++ b/cosmic-panel-bin/src/space/drawer.rs
+@@ -0,0 +1,272 @@
++//! Mesmerize: the middle section of a panel or dock as a popout.
++//!
++//! With `center_popout` the panel shows one button where the middle section was. The section's applets are the same
++//! running applets, drawn in the popup that upstream uses for applets that do not fit, at the size they ask for and in
++//! as many rows as it takes. Applets in the wings stay in the panel.
++
++use cctk::wayland_client::Proxy;
++use itertools::Itertools;
++use sctk::compositor::Region;
++use smithay::desktop::Window;
++use smithay::desktop::space::SpaceElement;
++use smithay::reexports::wayland_server::{Client, Resource};
++use smithay::utils::{IsAlive, Rectangle};
++use smithay::wayland::compositor::with_states;
++use smithay::wayland::fractional_scale::with_fractional_scale;
++
++use cosmic_panel_config::PanelAnchor;
++
++use super::PanelSpace;
++use super::layout::OverflowSection;
++use crate::iced::elements::overflow_popup::overflow_popup_element;
++use crate::iced::elements::{CosmicMappedInternal, PopupMappedInternal};
++
++/// Room between the applets and the edge of the popout.
++const PADDING: i32 = 10;
++/// Room between applets, on top of the panel's own spacing.
++const GAP: i32 = 4;
++/// A row is about this many plain applets wide before a second one starts.
++const PER_ROW: i32 = 6;
++
++/// Whether `window` is one of these clients' windows.
++pub(super) fn belongs_to(window: &Window, clients: &[Client]) -> bool {
++    window
++        .toplevel()
++        .and_then(|t| t.wl_surface().client())
++        .is_some_and(|client| clients.contains(&client))
++}
++
++/// Places for items of these sizes in even rows, and the size of the whole. `unit`: the width of a plain item.
++fn rows(sizes: &[(i32, i32)], unit: i32, gap: i32) -> (Vec<(i32, i32)>, (i32, i32)) {
++    let width = |row: &[(i32, i32)]| {
++        row.iter().map(|s| s.0).sum::<i32>() + gap * (row.len() as i32 - 1).max(0)
++    };
++    let fill = |limit: i32| {
++        let mut rows: Vec<Vec<(i32, i32)>> = Vec::new();
++        for size in sizes {
++            match rows.last_mut() {
++                Some(row) if width(row) + gap + size.0 <= limit => row.push(*size),
++                _ => rows.push(vec![*size]),
++            }
++        }
++        rows
++    };
++    let widest = sizes.iter().map(|s| s.0).max().unwrap_or(0);
++    let most = (PER_ROW * unit + (PER_ROW - 1) * gap).max(widest);
++    let count = fill(most).len();
++    // the narrowest rows that need no more of them: 5 and 5, not 6 and 4
++    let limit = (widest..=most).find(|limit| fill(*limit).len() <= count).unwrap_or(most);
++    let rows = fill(limit);
++
++    let total = rows.iter().map(|row| width(row)).max().unwrap_or(0);
++    let mut places = Vec::with_capacity(sizes.len());
++    let mut y = PADDING;
++    for row in &rows {
++        let height = row.iter().map(|s| s.1).max().unwrap_or(0);
++        let mut x = PADDING + (total - width(row)) / 2;
++        for size in row {
++            places.push((x, y + (height - size.1) / 2));
++            x += size.0 + gap;
++        }
++        y += height + gap;
++    }
++    (places, (total + 2 * PADDING, (y - gap).max(PADDING) + PADDING))
++}
++
++impl PanelSpace {
++    /// The clients whose applets belong in the popout (none when the middle section is shown as usual).
++    pub(super) fn drawer_clients(&self) -> Vec<Client> {
++        if !self.config.center_popout {
++            return Vec::new();
++        }
++        self.clients_center.lock().unwrap().iter().filter_map(|c| c.client.clone()).collect()
++    }
++
++    /// Move the middle section's applets from the panel into the popout. Applets that have not drawn yet follow later.
++    pub(super) fn fill_drawer(&mut self) {
++        let clients = self.drawer_clients();
++        let windows = self
++            .space
++            .elements()
++            .filter_map(|e| match e {
++                CosmicMappedInternal::Window(w) => Some(w),
++                _ => None,
++            })
++            .filter(|w| w.alive() && belongs_to(w, &clients))
++            .filter(|w| w.geometry().size.w > 0 && w.geometry().size.h > 0)
++            .cloned()
++            .collect_vec();
++        for w in windows {
++            self.space.unmap_elem(&CosmicMappedInternal::Window(w.clone()));
++            self.overflow_center.map_element(
++                PopupMappedInternal::Window(w.clone()),
++                (PADDING, PADDING),
++                true,
++            );
++            if let Some(t) = w.toplevel() {
++                with_states(t.wl_surface(), |states| {
++                    with_fractional_scale(states, |s| s.set_preferred_scale(self.scale));
++                });
++                // the size it likes, as in the panel
++                t.with_pending_state(|s| {
++                    s.size = None;
++                    s.bounds = None;
++                });
++                t.send_pending_configure();
++            }
++        }
++        if self.overflow_center.elements().any(|e| matches!(e, PopupMappedInternal::Window(_))) {
++            let icon = match self.config.anchor {
++                PanelAnchor::Bottom => "pan-up-symbolic",
++                PanelAnchor::Top => "pan-down-symbolic",
++                PanelAnchor::Left => "pan-end-symbolic",
++                PanelAnchor::Right => "pan-start-symbolic",
++            };
++            self.map_overflow_button(OverflowSection::Center, icon);
++        }
++    }
++
++    /// Lay the popout out around what is in it now.
++    pub(super) fn arrange_drawer(&mut self) {
++        let mut windows = Vec::new();
++        let mut background = None;
++        for e in self.overflow_center.elements().cloned().collect_vec() {
++            match e {
++                PopupMappedInternal::Window(w) if w.alive() => windows.push(w),
++                PopupMappedInternal::Popup(p) => background = Some(p),
++                e => self.overflow_center.unmap_elem(&e),
++            }
++        }
++        if windows.is_empty() {
++            if let Some(p) = background {
++                self.overflow_center.unmap_elem(&PopupMappedInternal::Popup(p));
++            }
++            if matches!(self.overflow_popup, Some((_, OverflowSection::Center))) {
++                self.overflow_popup = None;
++            }
++            let button = self.space.elements().find(|e| {
++                matches!(e, CosmicMappedInternal::OverflowButton(b)
++                    if b.with_program(|p| p.id == self.center_overflow_button_id))
++            });
++            if let Some(button) = button.cloned() {
++                self.space.unmap_elem(&button);
++                self.is_dirty = true;
++                self.needs_layout = true;
++            }
++            return;
++        }
++        // the order of the panel's settings; applets a full dock moved here come first
++        {
++            let clients = self.clients_center.lock().unwrap();
++            windows.sort_by_key(|w| {
++                let client = w.toplevel().and_then(|t| t.wl_surface().client());
++                clients.iter().position(|c| client.is_some() && c.client == client)
++            });
++        }
++        let sizes = windows.iter().map(|w| w.geometry().size).map(|s| (s.w, s.h)).collect_vec();
++        let unit = self.config.size.get_applet_icon_size(true)
++            + 2 * self.config.size.get_applet_shrinkable_padding(true) as u32;
++        let (places, (width, height)) = rows(&sizes, unit as i32, GAP + self.config.spacing as i32);
++        for (w, place) in windows.iter().zip(places) {
++            let e = PopupMappedInternal::Window(w.clone());
++            if self.overflow_center.element_location(&e) != Some(place.into()) {
++                self.overflow_center.map_element(e, place, false);
++                if let Some((p, _)) = self.overflow_popup.as_mut() {
++                    p.dirty = true;
++                }
++            }
++        }
++
++        if background.as_ref().is_some_and(|p| {
++            p.with_program(|p| (p.logical_width, p.logical_height) == (width as f32, height as f32))
++        }) {
++            return;
++        }
++        let Some(output) = self.output.as_ref().map(|o| o.1.clone()) else {
++            return;
++        };
++        if let Some(p) = background {
++            self.overflow_center.unmap_elem(&PopupMappedInternal::Popup(p));
++        }
++        let background = PopupMappedInternal::Popup(overflow_popup_element(
++            self.center_overflow_popup_id.clone(),
++            width as f32,
++            height as f32,
++            self.shared.loop_handle.clone(),
++            self.colors.theme.clone(),
++            self.space.id(),
++            windows.len(),
++        ));
++        background.output_enter(&output, Rectangle::default());
++        self.overflow_center.map_element(background, (0, 0), false);
++
++        // an open popout grows and shrinks with its contents
++        if let Some((p, OverflowSection::Center)) = self.overflow_popup.as_mut() {
++            p.positioner.set_size(width, height);
++            if p.positioner.version() >= 3 {
++                p.c_popup.reposition(&p.positioner, 0);
++            }
++        }
++    }
++
++    /// The popup's outline and glass after its size changed.
++    pub(super) fn shape_overflow_popup(&self) {
++        let Some((p, _)) = self.overflow_popup.as_ref() else { return };
++        let size = p.rectangle.size;
++        p.c_popup.xdg_surface().set_window_geometry(0, 0, size.w.max(1), size.h.max(1));
++        if let Some((blur, compositor)) =
++            p.blur_surface.as_ref().zip(self.compositor_state.as_ref())
++            && let Ok(region) = Region::new(compositor)
++        {
++            region.add(0, 0, size.w, size.h);
++            blur.set_blur_region(Some(region.wl_region()));
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn inside(sizes: &[(i32, i32)], places: &[(i32, i32)], whole: (i32, i32)) {
++        for (i, (s, p)) in sizes.iter().zip(places).enumerate() {
++            assert!(p.0 >= PADDING && p.1 >= PADDING, "{places:?}");
++            assert!(
++                p.0 + s.0 + PADDING <= whole.0 && p.1 + s.1 + PADDING <= whole.1,
++                "{places:?} {whole:?}"
++            );
++            for (t, q) in sizes.iter().zip(places).skip(i + 1) {
++                let apart =
++                    p.0 + s.0 <= q.0 || q.0 + t.0 <= p.0 || p.1 + s.1 <= q.1 || q.1 + t.1 <= p.1;
++                assert!(apart, "{p:?} {q:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_few_applets_are_one_row_that_fits_them() {
++        let sizes = [(40, 40); 3];
++        let (places, whole) = rows(&sizes, 40, 4);
++        assert_eq!(places, [(10, 10), (54, 10), (98, 10)]);
++        assert_eq!(whole, (148, 60));
++    }
++
++    #[test]
++    fn many_applets_are_even_rows() {
++        let sizes = [(40, 40); 10];
++        let (places, whole) = rows(&sizes, 40, 4);
++        inside(&sizes, &places, whole);
++        assert_eq!(places.iter().filter(|p| p.1 == 10).count(), 5);
++        assert_eq!(whole.1, 104);
++    }
++
++    #[test]
++    fn wide_applets_keep_their_width() {
++        // a tray with nine icons is wider than a row of plain applets
++        let sizes = [(40, 40), (360, 40), (62, 40), (40, 36), (40, 40)];
++        let (places, whole) = rows(&sizes, 40, 4);
++        inside(&sizes, &places, whole);
++        assert_eq!(whole.0, 380);
++        assert_eq!(rows(&[], 40, 4).0, []);
++    }
++}
+diff --git a/cosmic-panel-bin/src/space/layout.rs b/cosmic-panel-bin/src/space/layout.rs
+index afc1ff1..965d8a2 100644
+--- a/cosmic-panel-bin/src/space/layout.rs
++++ b/cosmic-panel-bin/src/space/layout.rs
+@@ -25,7 +25,7 @@ use itertools::{Itertools, chain};
+ use sctk::shell::WaylandSurface;
+ use smithay::desktop::space::SpaceElement;
+ use smithay::desktop::{Space, Window, WindowSurface};
+-use smithay::reexports::wayland_server::Resource;
++use smithay::reexports::wayland_server::{Client, Resource};
+ use smithay::utils::{IsAlive, Physical, Rectangle, Size};
+ use smithay::wayland::compositor::with_states;
+ use smithay::wayland::fractional_scale::with_fractional_scale;
+@@ -70,6 +70,10 @@ impl PanelSpace {
+         self.needs_layout = false;
+         self.remap_attempts = self.remap_attempts.saturating_sub(1);
+ 
++        if self.config.center_popout {
++            self.fill_drawer();
++        }
++
+         let make_indices_contiguous =
+             |windows: &mut Vec<(usize, CosmicMappedInternal, Option<u32>, ShrinkablePadding)>| {
+                 windows.sort_by(|(a_i, ..), (b_i, ..)| a_i.cmp(b_i));
+@@ -199,6 +203,8 @@ impl PanelSpace {
+         let is_dock = !self.config.expand_to_edges()
+             || self.animate_state.as_ref().is_some_and(|a| !(a.cur.expanded > 0.5));
+ 
++        // a dock is one row: the button of the middle section goes where that section was
++        let button_at = if is_dock && self.config.center_popout { windows_left.len() } else { 0 };
+         if is_dock {
+             windows_center = windows_left
+                 .drain(..)
+@@ -214,6 +220,7 @@ impl PanelSpace {
+             left_overflow_button,
+             right_overflow_button,
+             center_overflow_button,
++            button_at,
+         );
+         if let Err(e) = res.as_ref() {
+             info!("Requires relayout: {:?}", e);
+@@ -229,6 +236,7 @@ impl PanelSpace {
+         mut left_overflow_button: Option<OverflowButtonElement>,
+         mut right_overflow_button: Option<OverflowButtonElement>,
+         mut center_overflow_button: Option<OverflowButtonElement>,
++        mut button_at: usize,
+     ) -> anyhow::Result<()> {
+         self.space.refresh();
+         let padding_overlap = self.config.padding_overlap();
+@@ -618,6 +626,7 @@ impl PanelSpace {
+             let (_, CosmicMappedInternal::Spacer(s), ..) = windows_center.remove(0) else {
+                 panic!("No spacer found");
+             };
++            button_at = button_at.saturating_sub(1);
+             let size = s.bbox().size.to_f64();
+             let crosswise_pos = if self.config.is_horizontal() {
+                 margin_offset
+@@ -636,24 +645,22 @@ impl PanelSpace {
+             center_pos += major_dim + spacing_u32 as f64;
+         }
+ 
+-        if let Some(center_button) = center_overflow_button {
+-            let size = center_button.geometry().size.to_f64();
+-            let crosswise_pos = if self.config.is_horizontal() {
+-                margin_offset
+-                    + center_in_bar(new_logical_crosswise_dim.try_into().unwrap(), size.h as u32)
+-            } else {
+-                margin_offset
+-                    + center_in_bar(new_logical_crosswise_dim.try_into().unwrap(), size.w as u32)
+-            };
+-            let loc = if self.config().is_horizontal() {
+-                (center_pos.round() as i32, crosswise_pos)
++        let is_horizontal = self.config.is_horizontal();
++        let button_at = button_at.min(windows_center.len());
++        // where the button goes after `pos`, and where the next applet goes after it
++        let button_place = |button: &OverflowButtonElement, pos: f64| {
++            let size = button.geometry().size.to_f64();
++            let (major_dim, cross_dim) =
++                if is_horizontal { (size.w, size.h) } else { (size.h, size.w) };
++            let crosswise_pos = margin_offset
++                + center_in_bar(new_logical_crosswise_dim.try_into().unwrap(), cross_dim as u32);
++            let loc = if is_horizontal {
++                (pos.round() as i32, crosswise_pos)
+             } else {
+-                (crosswise_pos, center_pos.round() as i32)
++                (crosswise_pos, pos.round() as i32)
+             };
+-            let major_dim = if self.config.is_horizontal() { size.w } else { size.h };
+-            self.space.map_element(CosmicMappedInternal::OverflowButton(center_button), loc, false);
+-            center_pos += major_dim + spacing_u32 as f64;
+-        }
++            (loc, pos + major_dim + spacing_u32 as f64)
++        };
+ 
+         let mut map_windows = |windows: IterMut<
+             '_,
+@@ -752,9 +759,19 @@ impl PanelSpace {
+         let left_pos = map_windows(windows_left.iter_mut(), left_pos);
+ 
+         // will be already offset if dock
+-        map_windows(windows_center.iter_mut(), center_pos);
++        let (before_button, after_button) = windows_center.split_at_mut(button_at);
++        let mut center_pos = map_windows(before_button.iter_mut(), center_pos);
++        let center_button = center_overflow_button.map(|button| {
++            let (loc, next) = button_place(&button, center_pos);
++            center_pos = next;
++            (button, loc)
++        });
++        map_windows(after_button.iter_mut(), center_pos);
+ 
+         map_windows(windows_right.iter_mut(), right_pos);
++        if let Some((button, loc)) = center_button {
++            self.space.map_element(CosmicMappedInternal::OverflowButton(button), loc, false);
++        }
+         // if there is a left overflow_button, map it
+         if let Some(left_button) = left_overflow_button {
+             let size = left_button.geometry().size.to_f64();
+@@ -1040,7 +1057,11 @@ impl PanelSpace {
+         }
+ 
+         self.reorder_overflow_space(OverflowSection::Left);
+-        self.reorder_overflow_space(OverflowSection::Center);
++        if self.config.center_popout {
++            self.arrange_drawer();
++        } else {
++            self.reorder_overflow_space(OverflowSection::Center);
++        }
+         self.reorder_overflow_space(OverflowSection::Right);
+ 
+         Ok(())
+@@ -1384,11 +1405,6 @@ impl PanelSpace {
+             self.config.size.get_applet_shrinkable_padding(true),
+             self.config.size.get_applet_padding(true),
+         );
+-        let (h_padding, v_padding) = if self.config.is_horizontal() {
+-            (major_padding as f32, cross_padding as f32)
+-        } else {
+-            (cross_padding as f32, major_padding as f32)
+-        };
+         info!("Moving clients to overflow space {section:?} {overflow}");
+         let overflow_space = match section {
+             OverflowSection::Left => &mut self.overflow_left,
+@@ -1524,57 +1540,75 @@ impl PanelSpace {
+             self.needs_layout = true;
+             self.space.refresh();
+         }
++        let icon = if self.config.is_horizontal() {
++            "view-more-horizontal-symbolic"
++        } else {
++            "view-more-symbolic"
++        };
++        self.map_overflow_button(section, icon);
++        overflow
++    }
++
++    /// Put the button of a section's popout into the panel, unless it is there. `layout` gives it its place.
++    pub(super) fn map_overflow_button(&mut self, section: OverflowSection, icon: &'static str) {
+         let id = match section {
+             OverflowSection::Left => self.left_overflow_button_id.clone(),
+             OverflowSection::Center => self.center_overflow_button_id.clone(),
+             OverflowSection::Right => self.right_overflow_button_id.clone(),
+         };
+-        if self.space.elements().all(|e| !matches!(e, CosmicMappedInternal::OverflowButton(e) if e.with_program(|p| p.id == id))) {
+-            let overflow_button_loc = (0, 0);
+-
+-            let icon_size = self.config.size.get_applet_icon_size(true);
+-            let icon = if self.config.is_horizontal() {
+-                "view-more-horizontal-symbolic"
+-            } else {
+-                "view-more-symbolic"
+-            };
+-            let e = overflow_button_element(
+-                id,
+-                (0, 0).into(),
+-                u16::try_from(icon_size).unwrap_or(32),
+-                [v_padding, h_padding].into(),
+-                Arc::new(AtomicBool::new(false)),
+-                icon.into(),
+-                self.shared.loop_handle.clone(),
+-                self.colors.theme.clone(),
+-                self.space.id(),
+-            );
+-            let output = self.output.as_ref().map(|o| &o.1).unwrap();
+-            e.output_enter(output, Default::default());
+-            self.space.map_element(
+-                CosmicMappedInternal::OverflowButton(e),
+-                overflow_button_loc,
+-                false,
+-            );
+-            self.space.refresh();
+-            self.is_dirty = true;
+-            self.needs_layout = true;
++        if self.space.elements().any(|e| {
++            matches!(e, CosmicMappedInternal::OverflowButton(e) if e.with_program(|p| p.id == id))
++        }) {
++            return;
+         }
+-        overflow
++        let (major_padding, cross_padding) = (
++            self.config.size.get_applet_shrinkable_padding(true) as f32,
++            self.config.size.get_applet_padding(true) as f32,
++        );
++        let (h_padding, v_padding) = if self.config.is_horizontal() {
++            (major_padding, cross_padding)
++        } else {
++            (cross_padding, major_padding)
++        };
++        let icon_size = self.config.size.get_applet_icon_size(true);
++        let e = overflow_button_element(
++            id,
++            (0, 0).into(),
++            u16::try_from(icon_size).unwrap_or(32),
++            [v_padding, h_padding].into(),
++            Arc::new(AtomicBool::new(false)),
++            icon.into(),
++            self.shared.loop_handle.clone(),
++            self.colors.theme.clone(),
++            self.space.id(),
++        );
++        let output = self.output.as_ref().map(|o| &o.1).unwrap();
++        e.output_enter(output, Default::default());
++        self.space.map_element(CosmicMappedInternal::OverflowButton(e), (0, 0), false);
++        self.space.refresh();
++        self.is_dirty = true;
++        self.needs_layout = true;
+     }
+ 
++    /// `stay`: clients whose windows belong in the popout, however much room the panel has.
+     fn move_from_overflow(
+         mut extra_space: u32,
+         is_horizontal: bool,
+         space: &mut Space<CosmicMappedInternal>,
+         overflow_space: &mut Space<PopupMappedInternal>,
+         suggested_size: u32,
++        stay: &[Client],
+     ) -> u32 {
+         let overflow_elements = overflow_space.elements().cloned().collect_vec();
+         for w in overflow_elements {
+             if extra_space < suggested_size {
+                 break;
+             }
++            if let PopupMappedInternal::Window(w) = &w
++                && super::drawer::belongs_to(w, stay)
++            {
++                continue;
++            }
+             let mut size: Size<i32, _> = w.geometry().size;
+             if let PopupMappedInternal::Window(w) = &w {
+                 let WindowSurface::Wayland(toplevel) = w.underlying_surface();
+@@ -1629,6 +1663,7 @@ impl PanelSpace {
+                 &mut self.space,
+                 &mut self.overflow_left,
+                 suggested_size,
++                &[],
+             );
+             if self.overflow_left.elements().all(|e| matches!(e, PopupMappedInternal::Popup(_)))
+                 && let Some(overflow_button) = left_overflow_button.take()
+@@ -1649,6 +1684,7 @@ impl PanelSpace {
+         let center: MutexGuard<Vec<PanelClient>> = self.clients_center.lock().unwrap();
+         let mut clients = self.shrinkable_clients(center.iter());
+         drop(center);
++        let stay = self.drawer_clients();
+         if clients.shrinkable_is_relaxed(self.config.is_horizontal(), self.scale) {
+             let suggested_size = self.config.size.get_applet_icon_size(true)
+                 + self.config.size.get_applet_padding(true) as u32 * 2;
+@@ -1658,6 +1694,7 @@ impl PanelSpace {
+                 &mut self.space,
+                 &mut self.overflow_center,
+                 suggested_size,
++                &stay,
+             );
+             if self.overflow_center.elements().all(|e| matches!(e, PopupMappedInternal::Popup(_)))
+                 && let Some(overflow_button) = center_overflow_button.take()
+@@ -1706,13 +1743,16 @@ impl PanelSpace {
+             &mut self.space,
+             &mut self.overflow_left,
+             suggested_size,
++            &[],
+         );
++        let stay = self.drawer_clients();
+         PanelSpace::move_from_overflow(
+             u32::MAX,
+             self.config.is_horizontal(),
+             &mut self.space,
+             &mut self.overflow_center,
+             suggested_size,
++            &stay,
+         );
+         PanelSpace::move_from_overflow(
+             u32::MAX,
+@@ -1720,6 +1760,7 @@ impl PanelSpace {
+             &mut self.space,
+             &mut self.overflow_right,
+             suggested_size,
++            &[],
+         );
+     }
+ 
+@@ -1740,6 +1781,7 @@ impl PanelSpace {
+                 &mut self.space,
+                 &mut self.overflow_right,
+                 suggested_size,
++                &[],
+             );
+             if self.overflow_right.elements().all(|e| matches!(e, PopupMappedInternal::Popup(_)))
+                 && let Some(overflow_button) = right_overflow_button.take()
+diff --git a/cosmic-panel-bin/src/space/mod.rs b/cosmic-panel-bin/src/space/mod.rs
+index 7ec56f2..c8d6b69 100644
+--- a/cosmic-panel-bin/src/space/mod.rs
++++ b/cosmic-panel-bin/src/space/mod.rs
+@@ -2,6 +2,7 @@
+ //! separate process and compositing them in a layer shell surface as configured
+ //! PanelSpace *partially* implements the WrapperSpace abstraction
+ 
++mod drawer;
+ mod layout;
+ mod overflow;
+ mod panel_space;
+diff --git a/cosmic-panel-bin/src/space/overflow.rs b/cosmic-panel-bin/src/space/overflow.rs
+index 10fe0ca..cfbf6e5 100644
+--- a/cosmic-panel-bin/src/space/overflow.rs
++++ b/cosmic-panel-bin/src/space/overflow.rs
+@@ -207,6 +207,10 @@ impl PanelSpace {
+     }
+ 
+     pub fn handle_overflow_popup_events(&mut self, renderer: &mut GlesRenderer) {
++        let resized = self
++            .overflow_popup
++            .as_ref()
++            .is_some_and(|(p, _)| matches!(p.state, Some(WrapperPopupState::Rectangle { .. })));
+         self.overflow_popup = self
+             .overflow_popup
+             .take()
+@@ -232,12 +236,16 @@ impl PanelSpace {
+                         self.scale,
+                         smithay::utils::Transform::Flipped180,
+                     );
+-                    p.c_popup.wl_surface().commit();
+-
+                     p.state = None;
+                 }
+                 Some((p, section))
+             })
+             .next();
++        if resized {
++            self.shape_overflow_popup();
++            if let Some((p, _)) = self.overflow_popup.as_ref() {
++                p.c_popup.wl_surface().commit();
++            }
++        }
+     }
+ }
+diff --git a/cosmic-panel-bin/src/space/panel_space.rs b/cosmic-panel-bin/src/space/panel_space.rs
+index 38a5bd5..52a60b5 100644
+--- a/cosmic-panel-bin/src/space/panel_space.rs
++++ b/cosmic-panel-bin/src/space/panel_space.rs
+@@ -1860,7 +1860,9 @@ impl PanelSpace {
+             }
+         }
+ 
+-        if self.config.expand_to_edges != config.expand_to_edges {
++        if self.config.expand_to_edges != config.expand_to_edges
++            || self.config.center_popout != config.center_popout
++        {
+             self.reset_overflow();
+         }
+ 
+diff --git a/cosmic-panel-bin/src/space/popup.rs b/cosmic-panel-bin/src/space/popup.rs
+index 8aeabe1..7faf269 100644
+--- a/cosmic-panel-bin/src/space/popup.rs
++++ b/cosmic-panel-bin/src/space/popup.rs
+@@ -147,6 +147,15 @@ impl PanelSpace {
+             p.wrapper_rectangle = Rectangle::new(config.position.into(), (width, height).into());
+ 
+             p.state = match p.state {
++                // it was asked to change its size while open
++                None if p.egl_surface.is_some() && p.rectangle.size != (width, height).into() => {
++                    Some(WrapperPopupState::Rectangle {
++                        x: config.position.0,
++                        y: config.position.1,
++                        width,
++                        height,
++                    })
++                },
+                 None | Some(WrapperPopupState::WaitConfigure) => None,
+                 Some(r) => Some(r),
+             };
+diff --git a/cosmic-panel-bin/src/space/wrapper_space.rs b/cosmic-panel-bin/src/space/wrapper_space.rs
+index dcaf941..5f1fe74 100644
+--- a/cosmic-panel-bin/src/space/wrapper_space.rs
++++ b/cosmic-panel-bin/src/space/wrapper_space.rs
+@@ -1211,14 +1211,15 @@ impl WrapperSpace for PanelSpace {
+                             .chain(right_guard.iter())
+                             .find(|c| {
+                                 c.auto_popup_hover_press.is_some()
+-                                    && c.client
++                                    && (c
++                                        .client
+                                         .as_ref()
+                                         .zip(cur_client_hover_id.as_ref())
+                                         .is_some_and(|(c, id)| HoverId::Client(c.id()) == *id)
+-                                    || c.client
+-                                        .as_ref()
+-                                        .zip(overflow_client_hover_id.as_ref())
+-                                        .is_some_and(|(c, id)| c.id() == *id)
++                                        || c.client
++                                            .as_ref()
++                                            .zip(overflow_client_hover_id.as_ref())
++                                            .is_some_and(|(c, id)| c.id() == *id))
+                             })
+                             .or({
+                                 // overflow button
+diff --git a/cosmic-panel-bin/src/space_container/space_container.rs b/cosmic-panel-bin/src/space_container/space_container.rs
+index 29565ba..01dca1e 100644
+--- a/cosmic-panel-bin/src/space_container/space_container.rs
++++ b/cosmic-panel-bin/src/space_container/space_container.rs
+@@ -4,7 +4,7 @@ use std::rc::Rc;
+ use std::sync::Arc;
+ 
+ use crate::PanelCalloopMsg;
+-use crate::iced::elements::PanelSpaceElement;
++use crate::iced::elements::{PanelSpaceElement, PopupMappedInternal};
+ use crate::minimize::MinimizeApplet;
+ use crate::space::{AppletMsg, PanelColors, PanelSharedState, PanelSpace};
+ use crate::workspaces_dbus::CosmicWorkspaces;
+@@ -204,6 +204,19 @@ impl SpaceContainer {
+                 s.space.unmap_elem(&w);
+                 found_window = true;
+             }
++            // the same for an applet in a popout
++            let of_client = |e: &PopupMappedInternal| {
++                matches!(e, PopupMappedInternal::Window(w) if w.toplevel().is_some_and(|t| {
++                    t.wl_surface().client().is_some_and(|c| c.id() == old_client_id)
++                }))
++            };
++            for popout in [&mut s.overflow_left, &mut s.overflow_center, &mut s.overflow_right] {
++                let gone = popout.elements().find(|e| of_client(e)).cloned();
++                if let Some(e) = gone {
++                    popout.unmap_elem(&e);
++                    found_window = true;
++                }
++            }
+             let len = s.popups.len();
+             // TODO handle cleanup of nested popups
+             s.popups.retain(|p| {
+diff --git a/cosmic-panel-config/src/container_config.rs b/cosmic-panel-config/src/container_config.rs
+index 1292b7f..e1536a0 100644
+--- a/cosmic-panel-config/src/container_config.rs
++++ b/cosmic-panel-config/src/container_config.rs
+@@ -176,6 +176,7 @@ impl Default for CosmicPanelContainerConfig {
+                     autohover_delay_ms: Some(500),
+                     padding_overlap: 0.5,
+                     keep_style_on_maximize: false,
++                    center_popout: false,
+                 },
+                 CosmicPanelConfig {
+                     name: "Dock".to_string(),
+@@ -210,6 +211,7 @@ impl Default for CosmicPanelContainerConfig {
+                     autohover_delay_ms: Some(500),
+                     padding_overlap: 0.5,
+                     keep_style_on_maximize: false,
++                    center_popout: false,
+                 },
+             ],
+         }
+diff --git a/cosmic-panel-config/src/panel_config.rs b/cosmic-panel-config/src/panel_config.rs
+index 5231215..5fd8fb7 100644
+--- a/cosmic-panel-config/src/panel_config.rs
++++ b/cosmic-panel-config/src/panel_config.rs
+@@ -468,6 +468,9 @@ pub struct CosmicPanelConfig {
+     /// keep panel styling when windows are maximized
+     #[serde(default)]
+     pub keep_style_on_maximize: bool,
++    /// Mesmerize: the applets of the middle section live in a popout behind one button
++    #[serde(default)]
++    pub center_popout: bool,
+ }
+ 
+ impl PartialEq for CosmicPanelConfig {
+@@ -496,6 +499,7 @@ impl PartialEq for CosmicPanelConfig {
+             && self.size_wings == other.size_wings
+             && (self.opacity - other.opacity).abs() < 0.01
+             && self.keep_style_on_maximize == other.keep_style_on_maximize
++            && self.center_popout == other.center_popout
+     }
+ }
+ 
+@@ -528,6 +532,7 @@ impl Default for CosmicPanelConfig {
+             autohover_delay_ms: Some(500),
+             padding_overlap: 0.5,
+             keep_style_on_maximize: false,
++            center_popout: false,
+         }
+     }
+ }

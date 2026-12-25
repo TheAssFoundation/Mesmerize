@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz26-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz27-1
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -35,6 +35,8 @@ mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` he
 - Jade, patina, marble and labradorite are drawn once into textures (cosmic-comp 0020 and 0021, since mz20) instead of being worked out for every frame, the other stones read their noise from a table, the glass pointer has the chosen material, and refraction ends at 0.2 (above it the bend reaches past the rim).
 - The lens follows the outline of the window (cosmic-comp 0027, since mz24): depth below the outline decides how much is enlarged, refraction points along the outline's normal, and what would lie beyond the display is mirrored. Magnification is fixed at 2 (the `magnify` key is no longer read), refraction goes to 0.3.
 - Every shape of the MineralKiteMesh pointer theme is glass (cosmic-comp 0028, since mz25), not only the arrow: outline and thickness are read from the picture, whose colour is reduced to its relief. A copy that a GTK 3 or X11 program sends is recognised by its pixels and drawn from the theme. Its outline is drawn dark over light backgrounds and bright over dark ones (cosmic-comp 0029, since mz26). Other themes and pointers a program draws itself are left alone; `cursor_glass=false` turns it off.
+- A panel that asks for more padding than it is wide, for a moment while it starts, no longer ends the session (cosmic-comp 0030 to 0032, since mz27; the shadow under glass got a negative width).
+- Settings > Panel or Dock > Applets: the middle section is called System tray, says what it does, and has the switch "Open from one button" (cosmic-settings 0010 to 0012, since mz27; needs mesmerize-cosmic-panel).
 - Frame pacing (cosmic-comp 0023, since mz23) follows pop-os/cosmic-comp#2797 (skygrango) and #1549 (Ian Douglas Scott); tearing (cosmic-comp 0026, smithay 0003) follows Smithay #1325, #1948 and #2276. Check them without touching the display: `tools/kms-guest-test.sh` in the patched source.
 - The material shaders come from Mineral Glass (GPL-3.0; with work adapted from MineralGL and OpalGL by LucipurrsDad).
 - The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in
