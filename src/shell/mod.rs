@@ -3215,6 +3215,93 @@ impl Shell {
         new_target
     }
 
+    /// Maps a new window straight into a move: under the pointer, and on no workspace until the
+    /// returned grab is dropped. Returns `None` for windows that want a place of their own.
+    #[must_use]
+    pub fn map_dragged_window(
+        &mut self,
+        surface: &WlSurface,
+        start_data: GrabStartData,
+        offset: Point<i32, Logical>,
+        seat: &Seat<State>,
+        config: &Config,
+        toplevel_info: &mut ToplevelInfoState<State, CosmicSurface>,
+        workspace_state: &mut WorkspaceState<State>,
+        evlh: &LoopHandle<'static, State>,
+    ) -> Option<MoveGrab> {
+        let pos = self.pending_windows.iter().position(|pending| {
+            pending.surface.wl_surface().as_deref() == Some(surface)
+                && pending.fullscreen.is_none()
+                && !pending.maximized
+                && !pending.minimized
+        })?;
+        let location = start_data.location().as_global();
+        let output = self
+            .outputs()
+            .find(|output| output.geometry().to_f64().contains(location))
+            .cloned()
+            .unwrap_or_else(|| seat.active_output());
+        let tiling_enabled = self.active_space(&output)?.tiling_enabled;
+
+        let PendingWindow {
+            surface: window,
+            sticky,
+            ..
+        } = self.pending_windows.remove(pos);
+        self.pending_activations.remove(&(&window).into());
+        toplevel_info.new_toplevel(&window, workspace_state);
+
+        let layer = if sticky {
+            ManagedLayer::Sticky
+        } else if tiling_enabled
+            && !layout::is_dialog(&window)
+            && !layout::has_floating_exception(&self.tiling_exceptions, &window)
+        {
+            ManagedLayer::Tiling
+        } else {
+            ManagedLayer::Floating
+        };
+
+        let mapped = CosmicMapped::from(CosmicWindow::new(
+            window.clone(),
+            evlh.clone(),
+            self.theme.clone(),
+            self.appearance_conf,
+        ));
+        #[cfg(feature = "debug")]
+        {
+            mapped.set_debug(self.debug_active);
+        }
+        // The client counts from its own corner, a title bar of ours sits above that.
+        let geometry = mapped.geometry();
+        let header = geometry.size.h - window.geometry().size.h;
+        let corner = location.to_i32_round() - (offset + Point::from((0, header))).as_global();
+
+        mapped.set_bounds(layer_map_for_output(&output).non_exclusive_zone().size);
+        mapped.set_tiled(false);
+        mapped.set_geometry(Rectangle::new(corner, geometry.size.as_global()));
+        mapped.set_activate(true);
+        mapped.configure();
+
+        let active_hint = if config.cosmic_conf.active_hint {
+            self.theme.cosmic().active_hint as u8
+        } else {
+            0
+        };
+        Some(MoveGrab::new(
+            start_data,
+            mapped,
+            seat,
+            corner,
+            output,
+            active_hint,
+            config.cosmic_conf.edge_snap_threshold as f64,
+            layer,
+            ReleaseMode::NoMouseButtons,
+            evlh.clone(),
+        ))
+    }
+
     pub fn map_override_redirect(&mut self, window: X11Surface) {
         let geo = window.geometry();
         for (output, overlap) in self.outputs().cloned().filter_map(|o| {

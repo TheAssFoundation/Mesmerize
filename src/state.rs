@@ -15,7 +15,10 @@ use crate::{
     },
     utils::prelude::OutputExt,
     wayland::{
-        handlers::{data_device::get_dnd_icon, image_copy_capture::SessionHolder},
+        handlers::{
+            data_device::get_dnd_icon, image_copy_capture::SessionHolder,
+            toplevel_drag::ActiveToplevelDrag,
+        },
         protocols::{
             a11y::A11yState,
             color_management::ColorManagementState,
@@ -28,6 +31,7 @@ use crate::{
             output_power::OutputPowerState,
             overlap_notify::OverlapNotifyState,
             session_lock_layer::SessionLockLayerState,
+            toplevel_drag::ToplevelDragState,
             toplevel_info::ToplevelInfoState,
             toplevel_management::{ManagementCapabilities, ToplevelManagementState},
             workspace::{WorkspaceState, WorkspaceUpdateGuard},
@@ -330,6 +334,8 @@ pub struct Common {
     pub background_effect_state: BackgroundEffectState,
     pub fifo_manager_state: FifoManagerState,
     pub commit_timing_manager_state: CommitTimingManagerState,
+    pub toplevel_drag_state: ToplevelDragState,
+    pub active_toplevel_drag: Option<ActiveToplevelDrag>,
 
     // shell-related wayland state
     pub xdg_shell_state: XdgShellState,
@@ -825,6 +831,7 @@ impl State {
         // Mesa only paces with them when it finds both.
         let fifo_manager_state = FifoManagerState::new::<Self>(dh);
         let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
+        let toplevel_drag_state = ToplevelDragState::new::<Self>(dh);
         XdgSystemBellState::new::<Self>(dh);
         XdgToplevelTagManager::new::<Self>(dh);
         // Window stacks show icons of 16 points, on screens of up to 300 %.
@@ -948,6 +955,8 @@ impl State {
                 background_effect_state,
                 fifo_manager_state,
                 commit_timing_manager_state,
+                toplevel_drag_state,
+                active_toplevel_drag: None,
                 a11y_state,
                 xwayland_scale: None,
                 xwayland_state: None,

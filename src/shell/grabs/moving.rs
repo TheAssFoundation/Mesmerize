@@ -74,6 +74,7 @@ pub struct MoveGrabState {
     indicator_thickness: u8,
     start: Instant,
     previous: ManagedLayer,
+    keep_size: bool,
     snapping_zone: Option<SnappingZone>,
     stacking_indicator: Option<(StackHover, Point<i32, Logical>)>,
     location: Point<f64, Logical>,
@@ -94,7 +95,7 @@ impl MoveGrabState {
         R::TextureId: Send + Clone + 'static,
         CosmicMappedRenderElement<R>: RenderElement<R>,
     {
-        let scale = if self.previous == ManagedLayer::Tiling {
+        let scale = if self.previous == ManagedLayer::Tiling && !self.keep_size {
             0.6 + ((1.0
                 - (Instant::now().duration_since(self.start).as_millis() as f64
                     / RESCALE_ANIMATION_DURATION)
@@ -383,7 +384,7 @@ pub struct MoveGrab {
 }
 
 impl MoveGrab {
-    fn update_location(&mut self, state: &mut State, location: Point<f64, Logical>) {
+    pub(super) fn update_location(&mut self, state: &mut State, location: Point<f64, Logical>) {
         let mut shell = state.common.shell.write();
 
         let Some(current_output) = shell
@@ -852,6 +853,7 @@ impl MoveGrab {
             stacking_indicator: None,
             snapping_zone: None,
             previous: previous_layer,
+            keep_size: false,
             location: start_data.location(),
             cursor_output: cursor_output.clone(),
         };
@@ -878,6 +880,20 @@ impl MoveGrab {
             release,
             edge_snap_threshold,
             evlh: NotSend(evlh),
+        }
+    }
+
+    pub(super) fn keep_size(&mut self) {
+        if let Some(state) = self
+            .seat
+            .user_data()
+            .get::<SeatMoveGrabState>()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .as_mut()
+        {
+            state.keep_size = true;
         }
     }
 

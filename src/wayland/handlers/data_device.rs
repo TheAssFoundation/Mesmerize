@@ -7,14 +7,14 @@ use smithay::{
         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType},
         pointer::{CursorImageStatus, CursorImageSurfaceData, Focus},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
     utils::{IsAlive, Logical, Point},
     wayland::{
         compositor::{self, SurfaceAttributes},
         selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
     },
 };
-use std::sync::Mutex;
+use std::{any::Any, sync::Mutex};
 
 #[derive(Debug, Clone)]
 pub struct DnDIcon {
@@ -91,6 +91,16 @@ impl WaylandDndGrabHandler for State {
             .lock()
             .unwrap() = icon.map(|surface| DnDIcon { surface, offset });
 
+        // A drag that may move a window along
+        let toplevel_drag = (&source as &dyn Any)
+            .downcast_ref::<WlDataSource>()
+            .filter(|source| self.common.toplevel_drag_state.is_toplevel_drag(source))
+            .cloned();
+        if let Some(source) = toplevel_drag {
+            self.toplevel_drag_requested(source, seat, serial, type_);
+            return;
+        }
+
         match type_ {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().unwrap();
@@ -127,6 +137,11 @@ impl DndGrabHandler for State {
             icon.lock().unwrap().take();
         }
 
+        // A window that was carried here gets the focus itself
+        if self.toplevel_drag_ended(&seat) {
+            return;
+        }
+
         // Focus target window on drop
         let position = location.as_global();
         let under = {
@@ -141,6 +156,10 @@ impl DndGrabHandler for State {
         if let Some(target) = under {
             Shell::set_focus(self, Some(&target), &seat, None, false);
         }
+    }
+
+    fn cancelled(&mut self, seat: Seat<Self>, _location: Point<f64, Logical>) {
+        self.toplevel_drag_ended(&seat);
     }
 }
 
