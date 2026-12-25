@@ -369,6 +369,7 @@ impl State {
 
         for output in outputs_removed {
             self.common.remove_output(&output);
+            self.common.release_waiting(&output);
         }
 
         self.backend.kms().publish_hdr_state();
@@ -580,6 +581,7 @@ impl State {
 
             for output in old_state.outputs.values() {
                 self.common.remove_output(output);
+                self.common.release_waiting(output);
             }
 
             backend.drm_devices.insert(drm_node, new_device);
@@ -632,6 +634,7 @@ impl State {
         if backend.session.is_active() {
             for output in outputs_removed {
                 self.common.remove_output(&output);
+                self.common.release_waiting(&output);
             }
         } else {
             self.common.output_configuration_state.update();

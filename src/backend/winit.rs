@@ -49,6 +49,7 @@ pub struct WinitState {
 impl WinitState {
     #[profiling::function]
     pub fn render_output(&mut self, state: &mut Common) -> Result<()> {
+        let latched = state.clock.now();
         let age = self.backend.buffer_age().unwrap_or(0);
         let (renderer, mut fb) = self
             .backend
@@ -73,6 +74,7 @@ impl WinitState {
                     .submit(damage.map(|x| x.as_slice()))
                     .with_context(|| "Failed to submit buffer for display")?;
                 state.send_frames(&self.output, None);
+                state.frame_shown_soon(&self.output, latched);
                 state.update_primary_output(&self.output, &states);
                 state.send_dmabuf_feedback(&self.output, &states, |_| None);
                 if damage.is_some() {

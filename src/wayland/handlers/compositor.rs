@@ -183,6 +183,8 @@ impl CompositorHandler for State {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, move |state, _dh, surface| {
+            state.hold_for_commit_timer(surface);
+
             let mut acquire_point = None;
             let maybe_dmabuf = with_states(surface, |surface_data| {
                 acquire_point = surface_data
@@ -265,6 +267,7 @@ impl CompositorHandler for State {
                 }
                 data.last_commit = Some(now);
             });
+            state.keep_fifo_barrier(surface);
         });
     }
 

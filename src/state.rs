@@ -83,9 +83,11 @@ use smithay::{
     wayland::{
         alpha_modifier::AlphaModifierState,
         background_effect::BackgroundEffectState,
+        commit_timing::CommitTimingManagerState,
         compositor::{CompositorClientState, CompositorState, SurfaceData},
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedback, DmabufGlobal, DmabufState},
+        fifo::FifoManagerState,
         fixes::FixesState,
         fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
         idle_inhibit::IdleInhibitManagerState,
@@ -323,6 +325,8 @@ pub struct Common {
     pub dbus_state: DBusState,
     pub keyboard_layout_state: KeyboardLayoutState,
     pub background_effect_state: BackgroundEffectState,
+    pub fifo_manager_state: FifoManagerState,
+    pub commit_timing_manager_state: CommitTimingManagerState,
 
     // shell-related wayland state
     pub xdg_shell_state: XdgShellState,
@@ -815,6 +819,9 @@ impl State {
         let keyboard_layout_state = KeyboardLayoutState::new::<State, _>(dh, client_not_sandboxed);
 
         let background_effect_state = BackgroundEffectState::new::<Self>(dh);
+        // Mesa only paces with them when it finds both.
+        let fifo_manager_state = FifoManagerState::new::<Self>(dh);
+        let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
 
         let idle_notifier_state = IdleNotifierState::<Self>::new(dh, handle.clone());
         let idle_inhibit_manager_state = IdleInhibitManagerState::new::<State>(dh);
@@ -932,6 +939,8 @@ impl State {
                 xdg_foreign_state,
                 workspace_state,
                 background_effect_state,
+                fifo_manager_state,
+                commit_timing_manager_state,
                 a11y_state,
                 xwayland_scale: None,
                 xwayland_state: None,

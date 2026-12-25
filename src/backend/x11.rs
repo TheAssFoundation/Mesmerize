@@ -215,6 +215,7 @@ pub struct Surface {
 
 impl Surface {
     pub fn render_output(&mut self, renderer: &mut GlowRenderer, state: &mut Common) -> Result<()> {
+        let latched = state.clock.now();
         let (mut buffer, age) = self
             .surface
             .buffer()
@@ -240,6 +241,7 @@ impl Surface {
                     .submit()
                     .with_context(|| "Failed to submit buffer for display")?;
                 state.send_frames(&self.output, None);
+                state.frame_shown_soon(&self.output, latched);
                 state.update_primary_output(&self.output, &states);
                 state.send_dmabuf_feedback(&self.output, &states, |_| None);
                 if damage.is_some() {
