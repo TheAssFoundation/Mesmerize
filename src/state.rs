@@ -123,6 +123,9 @@ use smithay::{
         virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::XdgActivationState,
         xdg_foreign::XdgForeignState,
+        xdg_system_bell::XdgSystemBellState,
+        xdg_toplevel_icon::XdgToplevelIconManager,
+        xdg_toplevel_tag::XdgToplevelTagManager,
         xwayland_keyboard_grab::XWaylandKeyboardGrabState,
         xwayland_shell::XWaylandShellState,
     },
@@ -822,6 +825,10 @@ impl State {
         // Mesa only paces with them when it finds both.
         let fifo_manager_state = FifoManagerState::new::<Self>(dh);
         let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
+        XdgSystemBellState::new::<Self>(dh);
+        XdgToplevelTagManager::new::<Self>(dh);
+        // Window stacks show icons of 16 points, on screens of up to 300 %.
+        XdgToplevelIconManager::new::<Self>(dh).replace_icon_sizes([16, 32, 48]);
 
         let idle_notifier_state = IdleNotifierState::<Self>::new(dh, handle.clone());
         let idle_inhibit_manager_state = IdleInhibitManagerState::new::<State>(dh);

@@ -137,10 +137,10 @@ pub struct Tab<Message: TabMessage> {
 }
 
 impl<Message: TabMessage + 'static> Tab<Message> {
-    pub fn new(title: impl Into<String>, app_id: impl Into<String>, id: Id) -> Self {
+    pub fn new(title: impl Into<String>, app_icon: Icon, id: Id) -> Self {
         Tab {
             id,
-            app_icon: from_name(app_id.into()).size(16).icon(),
+            app_icon,
             title: title.into(),
             font: cosmic::font::default(),
             close_message: None,
