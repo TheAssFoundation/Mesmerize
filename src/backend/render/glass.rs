@@ -3,7 +3,8 @@
 //! shared store `net.mesmerize.Glass` (cosmic-config layout, one file per key under
 //! `$XDG_CONFIG_HOME/cosmic/net.mesmerize.Glass/v1/`), and the lens stage that the blur element puts on
 //! every blurred ("glass") surface. The lens is the edge refraction of liquidGL (naughtyduk/liquidGL,
-//! MIT) as ported in Mesmer Glass: the backdrop is sampled further out towards the rim of the surface.
+//! MIT) as ported in Mesmer Glass: the backdrop is sampled further out towards the rim of the surface, and
+//! enlarged inside. Both follow the outline of the surface (shaders/glass_uniforms.glsl, lens.glsl).
 
 use std::{
     cell::Cell,
@@ -22,8 +23,9 @@ const BEVEL_DEPTH: f32 = 0.03;
 const BEVEL_WIDTH: f32 = 0.12;
 /// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
 const REFRACTION: f32 = 0.12;
-/// The most refraction: above it the bend reaches past the rim and distorts titles and edges.
-const MAX_REFRACTION: f32 = 0.2;
+const MAX_REFRACTION: f32 = 0.3;
+/// How much the inside of a pane enlarges what is behind it. Not a setting (owner, 25 December 2026).
+const MAGNIFY: f32 = 2.0;
 /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
 const ABERRATION: f32 = 0.2;
 /// Corner radius of a widget's glass when the widget does not tell the compositor its own.
@@ -52,7 +54,6 @@ pub struct Glass {
     /// The same for the panel and the dock, where their own setting differs from the desktop's.
     pub panels_dark: [Option<bool>; 2],
     pub refraction: f32,
-    pub magnify: f32,
     pub tilt_x: f32,
     pub tilt_y: f32,
     /// Colour fringe (chromatic aberration) at the rim, 0 to 1.
@@ -130,7 +131,6 @@ impl Default for Glass {
             dark: true,
             panels_dark: [None; 2],
             refraction: REFRACTION,
-            magnify: 1.0,
             tilt_x: 0.0,
             tilt_y: 0.0,
             aberration: ABERRATION,
@@ -210,11 +210,10 @@ impl Glass {
     }
 
     pub fn uniforms(&self, margin: f32) -> ([f32; 4], [f32; 4]) {
-        let neutral = self.refraction == 0.0 && self.magnify == 1.0 && self.tilt_x == 0.0 && self.tilt_y == 0.0;
-        let margin = if self.material.is_some() || (self.lens && !neutral) { margin.max(0.0) } else { 0.0 };
+        let margin = if self.material.is_some() || self.lens { margin.max(0.0) } else { 0.0 };
         (
             [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
-            [self.magnify, self.tilt_x, self.tilt_y, margin],
+            [MAGNIFY, self.tilt_x, self.tilt_y, margin],
         )
     }
 }
@@ -245,7 +244,6 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
         panels_dark: PANELS.map(panel_dark),
         refraction: number("refraction", 0.0, MAX_REFRACTION, d.refraction),
-        magnify: number("magnify", 0.5, 2.0, d.magnify),
         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
         aberration: number("aberration", 0.0, 1.0, d.aberration),
@@ -359,95 +357,8 @@ pub fn strength(theme: usize) -> usize {
     current().strength(theme)
 }
 
-/// The blur element's draw shader with the lens stage put in: `source` is clipped_surface.frag.
-pub fn lens_shader(source: &str) -> String {
-    const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
-    const MAIN: &str = "void main() {\n";
-    assert!(source.contains(SAMPLE) && source.contains(MAIN), "clipped_surface.frag changed: adapt the lens stage");
-    source.replacen(MAIN, &format!("{LENS_UNIFORMS}{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
-}
-
+/// The uniforms and functions that the lens and the materials share.
 pub const LENS_UNIFORMS: &str = include_str!("shaders/glass_uniforms.glsl");
-
-const LENS_FUNCTIONS: &str = r"
-float lens_box(vec2 p, vec2 b, float r) {
-    return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
-}
-
-vec2 lens_normal(vec2 p, vec2 b, float r, vec2 fb) {
-    vec2 q = abs(p) - b + vec2(r);
-    vec2 m = max(q, vec2(0.0));
-    float l = length(m);
-    if (l <= 0.0) {
-        return fb;
-    }
-    float w = smoothstep(0.0, max(r * 0.5, 1.0), min(m.x, m.y));
-    if (w <= 0.0) {
-        return fb;
-    }
-    vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
-    return normalize(mix(fb, s * (m / l), w));
-}
-
-// No sample leaves the blurred copy.
-vec2 lens_limit(vec2 px) {
-    float len = length(px);
-    if (len > lens2.w) {
-        return px * (lens2.w / len);
-    }
-    return px;
-}
-
-";
-
-const LENS_SAMPLE: &str = r"    vec4 color;
-    float lens_clip = 1.0;
-    float kite_d = 1.0e6;
-    vec2 kite_n = vec2(0.0, 1.0);
-    if (lens3.y > 0.5) {
-        vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
-        vec3 kite = kite_shape(q, geo_size);
-        kite_d = kite.x;
-        kite_n = kite.yz;
-        lens_clip = smoothstep(-0.5, 0.5, kite_d);
-    }
-    if (lens2.w > 0.0) {
-        vec2 g0 = (input_to_geo * vec3(0.0, 0.0, 1.0)).xy;
-        vec2 g1 = (input_to_geo * vec3(1.0, 1.0, 1.0)).xy;
-        vec2 tex_per_px = 1.0 / ((g1 - g0) * geo_size);
-        vec2 geo = (input_to_geo * vec3(v_coords, 1.0)).xy;
-        vec2 p_px = (geo - vec2(0.5)) * geo_size;
-        vec2 b_px = 0.5 * geo_size;
-        float short_side = min(geo_size.x, geo_size.y);
-        float r = max(max(corner_radius.x, corner_radius.y), max(corner_radius.z, corner_radius.w));
-        r = min(r, 0.5 * short_side);
-        float d = -lens_box(p_px, b_px, r);
-        float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
-        float amount = edge * lens.x + pow(edge, 10.0) * lens.y;
-        vec2 dir = lens_normal(p_px, b_px, r, normalize(p_px + vec2(0.000001)));
-        float centre = smoothstep(0.15, 0.45, length(p_px / short_side));
-        if (lens3.y > 0.5) {
-            // the pointer is small: the whole body bends, strongest at the rim
-            edge = 1.0 - smoothstep(0.0, 0.42 * short_side, kite_d);
-            amount = edge * max(lens.x, 0.12) * 2.2;
-            dir = kite_n;
-            centre = 1.0;
-        }
-        vec2 bend = dir * amount * centre * short_side;
-        vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
-        vec2 base = p_px / lens2.x - p_px - tilt;
-        color = texture2D(tex, v_coords + lens_limit(base + bend) * tex_per_px);
-        if (lens.w > 0.0) {
-            vec2 chroma = bend * lens.w;
-            color.r = texture2D(tex, v_coords + lens_limit(base + bend - chroma) * tex_per_px).r;
-            color.b = texture2D(tex, v_coords + lens_limit(base + bend + chroma) * tex_per_px).b;
-        }
-    } else {
-        color = texture2D(tex, v_coords);
-    }
-    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
-    color *= lens3.x * lens_clip;
-";
 
 #[cfg(test)]
 mod tests {
@@ -465,13 +376,15 @@ mod tests {
 
     #[test]
     fn values_are_read_and_clamped() {
-        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.201"), ("magnify", "9"), ("tilt_x", "-3.5")]);
-        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.2, 2.0, -3.5));
+        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.41"), ("magnify", "0.5"), ("tilt_x", "-3.5")]);
+        assert_eq!((glass.lens, glass.refraction, glass.tilt_x), (true, 0.3, -3.5));
+        // no longer a setting: a value left behind by an older applet is ignored
+        assert_eq!(glass.uniforms(10.0).1[0], MAGNIFY);
     }
 
     #[test]
     fn rubbish_falls_back_to_the_default() {
-        let glass = from(&[("refraction", "NaN"), ("magnify", "wide"), ("tilt_y", "")]);
+        let glass = from(&[("refraction", "NaN"), ("tilt_y", "")]);
         assert_eq!(glass, Glass::default());
     }
 
@@ -504,9 +417,8 @@ mod tests {
     }
 
     #[test]
-    fn a_neutral_lens_is_switched_off_and_a_set_one_keeps_the_margin() {
-        let neutral = Glass { refraction: 0.0, ..Glass::default() };
-        assert_eq!(neutral.uniforms(50.0).1[3], 0.0);
+    fn the_lens_keeps_the_margin_and_plain_blur_has_no_lens() {
+        assert_eq!(from(&[("material", "\"slime\"")]).uniforms(50.0).1[3], 0.0);
         assert_eq!(Glass::default().uniforms(50.0).1[3], 50.0);
         assert_eq!(Glass::default().uniforms(50.0).0, [0.12, 0.03, 0.12, 0.2]);
     }
@@ -600,9 +512,9 @@ mod tests {
 
     #[test]
     fn the_lens_stage_fits_the_draw_shader() {
-        let shader = lens_shader(include_str!("shaders/clipped_surface.frag"));
+        let shader = super::super::materials::lens_shader(include_str!("shaders/clipped_surface.frag"), LENS_UNIFORMS);
         assert!(shader.contains("uniform vec4 lens2;"));
-        assert!(shader.contains("lens_limit(base + bend)"));
+        assert!(shader.contains("base + bend"));
         assert!(!shader.contains("    vec4 color = texture2D(tex, v_coords);\n"));
     }
 

@@ -33,6 +33,10 @@ struct Pane {
     baked: bool,
     /// The body of the glass pointer instead of a pane.
     pointer: bool,
+    /// Clear glass (LiquidGL) instead of a material, with this refraction and no colour fringe.
+    clear: Option<f32>,
+    /// How much of the backdrop above the pane is on the display, in px.
+    above: f32,
 }
 
 fn matrix(m: [f32; 9]) -> UniformValue {
@@ -41,7 +45,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
 
 impl Pane {
     fn new(material: Option<Material>) -> Self {
-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false }
+        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, clear: None, above: 1.0e4 }
     }
 
     /// The pane over `backdrop`, which reaches `margin` px further on every side.
@@ -63,10 +67,11 @@ impl Pane {
             ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
             ("input_to_geo", matrix(to_geo)),
             ("noise", UniformValue::_1f(0.0)),
-            ("lens", UniformValue::_4f(0.12, 0.03, 0.12, 0.2)),
-            ("lens2", UniformValue::_4f(1.0, 0.0, 0.0, m)),
+            ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
+            ("lens2", UniformValue::_4f(2.0, 0.0, 0.0, m)),
             ("lens3", UniformValue::_4f(1.0, if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
+            ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
             ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
             ("mat_noise", UniformValue::_1i(1)),
             ("mat_bake0", UniformValue::_1i(2)),
@@ -120,7 +125,11 @@ impl Pane {
             }
         }
         let pattern = if layers > 0 { Pattern::Baked } else { Pattern::Direct };
-        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS, pattern));
+        let source = match self.material {
+            Some(material) => material.shader(SHADER, LENS, pattern),
+            None if self.clear.is_some() => materials::lens_shader(SHADER, LENS),
+            None => SHADER.to_string(),
+        };
         if let Ok(dir) = std::env::var("MATERIAL_SOURCES") {
             std::fs::write(format!("{dir}/{}-{pattern:?}.frag", self.name()), &source).unwrap();
         }
@@ -257,6 +266,97 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
             assert!(mean < 0.02, "{key}: BT.2020 differs from sRGB by {mean}");
         }
     });
+}
+
+/// Clear glass enlarges what is behind it inside the pane's own outline, not inside a circle, and never looks past
+/// the copy. The backdrop holds its own position, so a picture tells where each pixel looks.
+#[test]
+#[ignore = "requires EGL"]
+fn clear_glass_follows_the_outline_of_the_pane() {
+    let _guard = common::lock();
+    let count = Gpu::on_every_node(|node, gpu| {
+        for size in [(1200, 300), (640, 400), (300, 900), (500, 500), (2400, 56)] {
+            let (w, h, m) = (size.0 + 80, size.1 + 80, 40);
+            let place: Vec<[f32; 4]> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32, 0.0, 1.0]))
+                .collect();
+            // how far from the pane's centre the pixel at (x, y), counted from there too, looks
+            let look = |picture: &[[f32; 4]], x: i32, y: i32| {
+                let c = picture[((y + h / 2) * w + x + w / 2) as usize];
+                assert!((c[3] - 1.0).abs() < 0.001, "{size:?}: a hole at {x}, {y}");
+                (c[0] * w as f32 - w as f32 / 2.0, c[1] * h as f32 - h as f32 / 2.0)
+            };
+            let pane = Pane { size, clear: Some(0.0), ..Pane::new(None) };
+            let picture = pane.draw(gpu, &place, 1).0;
+            let short = size.0.min(size.1);
+            // enlarged twice in the middle; the shift levels off along a long side
+            let near = |v: i32| v as f32 - 0.5 * v as f32 / (1.0 + (v as f32 / short as f32).powi(2)).sqrt();
+            let off = 1.0 + w.max(h) as f32 / 255.0;
+            for (x, y) in [(5, 5), (size.0 / 2 - short * 3 / 10, 0), (0, size.1 / 2 - short * 3 / 10)] {
+                let (sx, sy) = look(&picture, x, y);
+                assert!((sx - near(x)).abs() < off && (sy - near(y)).abs() < off, "{size:?}: {x}, {y} looks at {sx}, {sy}");
+            }
+            // the same depth below any edge moves the same share of the way
+            for depth in [short / 50, short / 10, short / 6].into_iter().filter(|_| short > 100) {
+                let share = |x: i32, y: i32| {
+                    let (sx, sy) = look(&picture, x, y);
+                    let (fx, fy) = (2.0 * (x as f32 - near(x)), 2.0 * (y as f32 - near(y)));
+                    ((x as f32 - sx) * fx + (y as f32 - sy) * fy) / (fx * fx + fy * fy)
+                };
+                let at = [
+                    share(size.0 / 2 - depth, 0),
+                    share(-size.0 / 2 + depth, size.1 / 8),
+                    share(0, size.1 / 2 - depth),
+                    share(size.0 / 8, -size.1 / 2 + depth),
+                ];
+                println!("{node} {size:?} {depth} px deep: {at:.3?}");
+                assert!(at.iter().all(|share| (share - at[0]).abs() < 0.03), "{size:?} at {depth}: {at:?}");
+            }
+            // nothing is squeezed into the rim: a step of one pixel never looks further than four
+            for y in [0, short / 16, -short / 16] {
+                let row: Vec<f32> = (0..size.0 / 2 - 2).map(|x| look(&picture, x, y).0).collect();
+                let most = row.windows(9).map(|p| (p[8] - p[0]).abs() / 8.0).fold(0.0, f32::max);
+                println!("{node} {size:?} row {y}: at most {most:.1} px per px");
+                assert!(most < 4.0, "{size:?}, row {y}: {most}");
+            }
+            // the strongest refraction: outward at the rim, still inside the copy, and no smear: a pixel further in
+            // looks further in (the picture's 8 bits tell places apart by 1 to 5 px)
+            let picture = Pane { size, clear: Some(0.3), ..Pane::new(None) }.draw(gpu, &place, 1).0;
+            let rim: Vec<f32> = (1..7).map(|d| look(&picture, 0, size.1 / 2 - d).1 - (size.1 / 2 - d) as f32).collect();
+            println!("{node} {size:?} at the rim, px outward: {rim:.1?}");
+            assert!(rim[0] > 5.0 && rim[0] < m as f32 && rim[5] - rim[0] < 2.5, "{size:?}: {rim:?}");
+        }
+        // no crease where the outline turns the corner: walking across the diagonal, the place looked at moves evenly
+        let (w, h, m) = (720, 480, 40);
+        let place: Vec<[f32; 4]> =
+            (0..h).flat_map(|y| (0..w).map(move |x| [x as f32 / w as f32, y as f32 / h as f32, 0.0, 1.0])).collect();
+        let picture = Pane { clear: Some(0.3), ..Pane::new(None) }.draw(gpu, &place, 1).0;
+        for depth in [30, 45] {
+            let walk: Vec<f32> = (-12..=12)
+                .map(|i| picture[((m + depth + i) * w + m + depth - i) as usize])
+                .map(|c| c[0] * w as f32 - c[1] * h as f32)
+                .collect();
+            let steps: Vec<f32> = walk.windows(5).map(|p| (p[4] - p[0]) / 4.0).collect();
+            println!("{node} {depth} px from the corner: {steps:.1?}");
+            let usual = steps[4..17].iter().sum::<f32>().abs() / 13.0;
+            assert!(steps[7..14].iter().all(|step| step.abs() > 0.5 * usual), "{depth} px from the corner: {steps:.1?}");
+        }
+        // beyond the edge of the display there is nothing, or only its last row again (green here): none of it shows
+        for above in [0, 16] {
+            let pane = Pane { clear: Some(0.3), above: above as f32, ..Pane::new(None) };
+            let (w, h) = (pane.size.0 + 2 * pane.margin, pane.size.1 + 2 * pane.margin);
+            let cut: Vec<[f32; 4]> = (0..h)
+                .flat_map(|y| (0..w).map(move |_| if y < 40 - above { [0.0, 1.0, 0.0, 1.0] } else { [0.6, 0.0, 0.6, 1.0] }))
+                .collect();
+            let picture = pane.draw(gpu, &cut, 1).0;
+            for (y, x) in (41..100).flat_map(|y| [(y, 60), (y, w / 2), (y, w - 60)]) {
+                let c = picture[(y * w + x) as usize];
+                // the corners are cut round
+                assert!(c[1] < 0.02 && (c[3] < 0.999 || (c[0] - 0.6).abs() < 0.02), "{above} px, {x}, {y}: {c:?}");
+            }
+        }
+    });
+    assert!(count > 0);
 }
 
 /// The pointer's body is the chosen stone, cut to the arrow's outline.

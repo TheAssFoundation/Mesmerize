@@ -175,8 +175,6 @@ impl Material {
     /// The draw shader: `source` is clipped_surface.frag, `uniforms` those of glass.rs' stage (they are shared).
     pub fn shader(self, source: &str, uniforms: &str, pattern: Pattern) -> String {
         const PRECISION: &str = "precision highp float;\n";
-        const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
-        const MAIN: &str = "void main() {\n";
         for part in [PRECISION, SAMPLE, MAIN] {
             assert!(source.contains(part), "clipped_surface.frag changed: adapt the material stage");
         }
@@ -207,6 +205,18 @@ impl Material {
     }
 }
 
+/// The draw shader of clear glass (LiquidGL): `source` is clipped_surface.frag with the lens put in.
+pub fn lens_shader(source: &str, uniforms: &str) -> String {
+    assert!(source.contains(SAMPLE) && source.contains(MAIN), "clipped_surface.frag changed: adapt the lens stage");
+    source
+        .replacen(MAIN, &format!("{uniforms}{MAIN}"), 1)
+        .replacen(SAMPLE, include_str!("shaders/lens.glsl"), 1)
+}
+
+/// What the stages are put in place of, in clipped_surface.frag.
+const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
+const MAIN: &str = "void main() {\n";
+
 const WANTED: &str = "!defined(EXTERNAL) && !defined(NO_ALPHA) && !defined(DEBUG_FLAGS)";
 
 const STAGE: &str = r"    {
@@ -230,10 +240,9 @@ const STAGE: &str = r"    {
             box = mat_box(p, 0.5 * geo_size, corner_radius);
         }
         // Magnify and tilt, as for the lens: where the pane looks into the copy.
-        vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * min(geo_size.x, geo_size.y);
-        vec2 shift = p / lens2.x - p - tilt;
-        float reach = length(shift);
-        shift *= min(1.0, lens2.w / max(reach, 0.0001));
+        vec2 b = 0.5 * geo_size;
+        float depth = lens3.y > 0.5 ? 1.0e6 : lens_depth(p, b, corner_radius);
+        vec2 shift = lens_limit(p, b, lens_magnify(p, b, depth));
         // All lengths by the same factor: a larger pane seen from further away.
         float grain = lens3.w;
         vec2 cut = vec2(0.0);

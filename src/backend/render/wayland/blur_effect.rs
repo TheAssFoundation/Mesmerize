@@ -113,7 +113,7 @@ impl BlurShaders {
         )?;
 
         let lens = renderer.compile_custom_texture_shader(
-            glass::lens_shader(CLIPPING_SHADER),
+            materials::lens_shader(CLIPPING_SHADER, glass::LENS_UNIFORMS),
             &draw_uniform_names(),
         )?;
 
@@ -141,6 +141,7 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
         ("lens2", UniformType::_4f),
         ("lens3", UniformType::_4f),
         ("lens4", UniformType::_4f),
+        ("lens5", UniformType::_4f),
         ("mat", UniformType::_4f),
         ("mat_to_srgb", UniformType::Matrix3x3),
         ("mat_from_srgb", UniformType::Matrix3x3),
@@ -904,6 +905,20 @@ where
             uniforms.push(matrix("mat_to_srgb", &primaries, &BT709));
             uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
             let gles_frame = BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
+            // where the display ends, seen from the centre of the surface
+            let display = gles_frame.output_size().to_f64();
+            let centre = self.geometry.size.to_point().downscale(2.0);
+            let left = src_log.loc.x - dst.loc.x as f64 / scale.x - centre.x;
+            let top = src_log.loc.y - dst.loc.y as f64 / scale.y - centre.y;
+            uniforms.push(Uniform::new(
+                "lens5",
+                [
+                    left as f32,
+                    top as f32,
+                    (left + display.w / scale.x) as f32,
+                    (top + display.h / scale.y) as f32,
+                ],
+            ));
             if !self.textures.is_empty() {
                 gles_frame
                     .with_context(|gl| bind_textures(gl, &self.textures))
