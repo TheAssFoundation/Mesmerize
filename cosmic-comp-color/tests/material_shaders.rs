@@ -365,6 +365,19 @@ fn clear_glass_follows_the_outline_of_the_pane() {
     assert!(count > 0);
 }
 
+/// The outline of the arrow, as from its picture.
+fn arrow() -> pointer_glass::Mask {
+    let corners = [(0.02, 0.03), (0.76, 0.37), (0.81, 0.60), (0.66, 0.96), (0.30, 0.97), (0.09, 0.84)].map(|(x, y)| (48.0 * x, 48.0 * y));
+    let inside = |x: f32, y: f32| (0..6).all(|i| {
+        let ((ax, ay), (bx, by)) = (corners[i], corners[(i + 1) % 6]);
+        (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0.0
+    });
+    let picture: Vec<u8> = (0..48 * 48)
+        .flat_map(|i| if inside((i % 48) as f32 + 0.5, (i / 48) as f32 + 0.5) { [255; 4] } else { [0; 4] })
+        .collect();
+    pointer_glass::mask(&picture, 48)
+}
+
 /// The pointer's body is the chosen stone, cut to the arrow's outline.
 #[test]
 #[ignore = "requires EGL"]
@@ -375,6 +388,7 @@ fn the_pointer_is_made_of_every_material() {
         for material in Material::all() {
             let pane = Pane { size: (48, 48), margin: 20, pointer: true, baked: false, ..Pane::new(Some(material)) };
             let wallpaper = pane.wallpaper();
+            gpu.mask = Some((arrow().rgba, (48, 48)));
             let picture = pane.draw(gpu, &wallpaper, 1).0;
             pane.save(&picture);
             let at = |x: i32, y: i32| picture[((y + 20) * 88 + x + 20) as usize];
@@ -433,10 +447,10 @@ fn every_pointer_shape_is_glass() {
         let glasses = [None, Some("moldavite"), Some("labradorite"), Some("jade"), Some("obsidian"), Some("ruby"), Some("patina"), Some("milky-opal")];
         for key in glasses {
             gpu.table = table();
-            let mut sheet: Vec<Vec<[f32; 3]>> = Vec::new();
+            let mut sheets: [Vec<Vec<[f32; 3]>>; 3] = Default::default();
+            let mut least = [1f32; 2];
             for (name, picture) in &shapes {
                 let mask = pointer_glass::mask(picture, size);
-                gpu.mask = Some((mask.rgba.clone(), (size as i32, size as i32)));
                 let pane = Pane {
                     size: (size as i32, size as i32),
                     margin: 20,
@@ -446,11 +460,14 @@ fn every_pointer_shape_is_glass() {
                     clear: key.is_none().then_some(0.12),
                     ..Pane::new(key.and_then(Material::from_key))
                 };
-                let wallpaper = pane.wallpaper();
-                let body = pane.draw(gpu, &wallpaper, 1).0;
                 let mut relief = picture.clone();
+                pointer_glass::without_outline(&mut relief, &mask);
                 pointer_glass::relief(&mut relief, if key.is_some() { 0.08 } else { 0.34 });
-                let mut changed = (0, 0);
+                for flat in [None, Some(0.2), Some(0.95)] {
+                gpu.mask = Some((mask.rgba.clone(), (size as i32, size as i32)));
+                let wallpaper = flat.map_or_else(|| pane.wallpaper(), |g: f32| vec![[g, g, g, 1.0]; 88 * 88]);
+                let body = pane.draw(gpu, &wallpaper, 1).0;
+                let (mut changed, mut clear_of) = ((0, 0), (0, 0));
                 let mut tile = Vec::new();
                 for (i, (glass, behind)) in body.iter().zip(&wallpaper).enumerate() {
                     let (x, y) = ((i % 88) as i32 - 20, (i / 88) as i32 - 20);
@@ -458,36 +475,51 @@ fn every_pointer_shape_is_glass() {
                     let at = if inside { (y * 48 + x) as usize * 4 } else { 0 };
                     let alpha = if inside { picture[at + 3] } else { 0 };
                     assert!(glass.iter().all(|c| c.is_finite()), "{name}");
-                    if alpha < 80 {
-                        assert!(glass[3] < 0.01, "{name}, {key:?}: glass outside the shape at {x}, {y}");
-                    } else if alpha == 255 {
+                    assert!(glass[3] <= f32::from(alpha) / 255.0 + 0.01, "{name}, {key:?}: glass outside the shape at {x}, {y}");
+                    if alpha == 255 {
                         assert!(glass[3] > 0.99, "{name}, {key:?}: a hole at {x}, {y}: {}", glass[3]);
                         let far = (0..3).map(|i| (glass[i] - behind[i]).abs()).fold(0.0, f32::max);
                         changed = (changed.0 + 1, changed.1 + usize::from(far > 0.02));
                     }
                     let top = if inside { [2, 1, 0, 3].map(|c| f32::from(relief[at + c]) / 255.0) } else { [0.0; 4] };
-                    tile.push([0, 1, 2].map(|i| {
+                    let seen = [0, 1, 2].map(|i| {
                         let under = glass[i] + behind[i] * (1.0 - glass[3]);
                         top[i] + under * (1.0 - top[3])
-                    }));
+                    });
+                    if alpha > 100 {
+                        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                        let apart = (lum(seen) - lum([behind[0], behind[1], behind[2]])).abs();
+                        clear_of = (clear_of.0 + 1, clear_of.1 + usize::from(apart > 0.3));
+                    }
+                    tile.push(seen);
                 }
-                if key.is_some() {
+                if let Some(flat) = flat {
+                    // the outline alone makes the shape readable, whatever the stone
+                    let part = clear_of.1 as f32 / clear_of.0 as f32;
+                    least[usize::from(flat > 0.5)] = least[usize::from(flat > 0.5)].min(part);
+                    assert!(part > 0.12, "{name}, {key:?}: lost on {flat}, {part:.2} of it stands out");
+                }
+                if key.is_some() && flat.is_none() {
                     assert!(changed.1 * 2 > changed.0, "{name}, {key:?}: looks like the wallpaper, {changed:?}");
                 }
                 gone += 1;
-                sheet.push(tile);
+                sheets[flat.map_or(0, |g| 1 + usize::from(g > 0.5))].push(tile);
+                }
             }
+            println!("{key:?}: at least {:.0} % of a shape stands out on dark, {:.0} % on light", 100.0 * least[0], 100.0 * least[1]);
             if let Ok(dir) = std::env::var("SHAPE_PICTURES") {
+                for (sheet, on) in sheets.iter().zip(["wallpaper", "dark", "light"]) {
                 let rows = sheet.len().div_ceil(columns);
                 let mut out = format!("P6\n{} {}\n255\n", 88 * columns, 88 * rows).into_bytes();
                 for (y, x) in (0..88 * rows).flat_map(|y| (0..88 * columns).map(move |x| (y, x))) {
                     let pixel = sheet.get(y / 88 * columns + x / 88).map_or([0.0; 3], |tile| tile[y % 88 * 88 + x % 88]);
                     out.extend(pixel.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
                 }
-                std::fs::write(format!("{dir}/{}.ppm", key.unwrap_or("clear")), out).unwrap();
+                std::fs::write(format!("{dir}/{}-{on}.ppm", key.unwrap_or("clear")), out).unwrap();
+                }
             }
         }
-        assert_eq!(gone, glasses.len() * shapes.len());
+        assert_eq!(gone, 3 * glasses.len() * shapes.len());
     });
     assert!(count > 0);
 }
@@ -511,6 +543,7 @@ fn the_labradorite_pointer_always_flashes() {
         let wallpaper = at(0.0).wallpaper();
         let mut least = f32::MAX;
         for step in 0..=20 {
+            gpu.mask = Some((arrow().rgba, (48, 48)));
             let picture = at(step as f32 / 10.0 - 1.0).draw(gpu, &wallpaper, 1).0;
             let body: Vec<_> = picture.iter().filter(|p| p[3] > 0.99).collect();
             let blue = body.iter().filter(|p| p[2] > 0.45 && p[2] > p[0] + 0.15).count();

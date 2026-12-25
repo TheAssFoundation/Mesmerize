@@ -36,21 +36,33 @@ vec3 kite_shape(vec2 q, vec2 size) {
     return vec3(d, n);
 }
 
-// The outline of every other pointer shape, from its picture (pointer_glass.rs).
+// The outline of the pointer, from its picture (pointer_glass.rs).
 uniform sampler2D glass_mask;
+
+// The mask at `q`; its alpha is how much of the pixel the pointer covers.
+vec4 pointer_mask(vec2 q, vec2 size) {
+    vec2 uv = q / size;
+    vec2 in_picture = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+    return texture2D(glass_mask, uv) * vec4(1.0, 1.0, 1.0, in_picture.x * in_picture.y);
+}
 
 // The pointer shape at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
 vec4 pointer_shape(vec2 q, vec2 size) {
-    if (lens3.y < 1.5) {
-        vec3 kite = kite_shape(q, size);
-        return vec4(kite, smoothstep(-0.5, 0.5, kite.x));
-    }
-    vec2 uv = q / size;
-    vec2 in_picture = step(vec2(0.0), uv) * step(uv, vec2(1.0));
-    vec4 mask = texture2D(glass_mask, uv);
-    // below the dark outline the glass ends a little earlier than the picture, so that no rim of it shows outside
-    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0,
-        smoothstep(0.35, 0.95, mask.a) * in_picture.x * in_picture.y);
+    vec4 mask = pointer_mask(q, size);
+    if (lens3.y < 1.5) return vec4(kite_shape(q, size), mask.a);
+    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0, mask.a);
+}
+
+// The pointer's outline over its body `color` (premultiplied): dark, and bright where `behind` is dark, or a dark
+// stone would be lost there. In 24ths of the picture, as `outline` in pointer_glass.rs.
+vec4 pointer_outline(vec4 color, vec2 q, vec2 size, vec4 behind) {
+    vec4 mask = pointer_mask(q, size);
+    float inside = 12.0 * mask.r;
+    float lum = dot(behind.rgb / max(behind.a, 0.02), vec3(0.2126, 0.7152, 0.0722));
+    float on_dark = 1.0 - smoothstep(0.38, 0.50, lum);
+    float dark = (1.0 - smoothstep(0.35, 0.90, inside)) * (1.0 - on_dark);
+    float light = 0.85 * (1.0 - smoothstep(0.60, 1.40, inside)) * on_dark;
+    return mix(color, vec4(vec3(0.92 * light / max(dark + light, 0.001)), 1.0) * mask.a, dark + light);
 }
 
 // How far across a pointer of short side `short_side` is where it is thickest, on the scale of the arrow (1).

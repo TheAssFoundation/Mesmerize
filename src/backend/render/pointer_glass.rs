@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The glass body of the pointer shapes other than the arrow (whose outline is in glass_uniforms.glsl): the outline
-//! is read from the shape's own picture, so every shape, badge and animation frame of the theme has one.
+//! The glass body of the pointer: the outline is read from the shape's own picture, so every shape, badge and
+//! animation frame of the theme has one. (The facets of the arrow are in glass_uniforms.glsl.)
 //!
 //! Only `std` here: `cosmic-comp-color/tests/material_shaders.rs` draws these on the GPU.
 
@@ -90,6 +90,23 @@ pub fn mask(bgra: &[u8], width: usize) -> Mask {
     Mask { rgba, thickness: thickness.min(1.0) }
 }
 
+/// Take the dark outline off a shape's picture: the shader draws it (`pointer_outline` in glass_uniforms.glsl), dark or
+/// bright, as what is behind the pointer needs. To be done before `relief`; what is bright there stays.
+pub fn without_outline(bgra: &mut [u8], mask: &Mask) {
+    for (pixel, mask) in bgra.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
+        let ramp = |lo: f32, hi: f32, x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+        let rim = 1.0 - ramp(0.35, 0.90, 12.0 * f32::from(mask[0]) / 255.0);
+        let a = f32::from(pixel[3]) / 255.0;
+        if rim > 0.0 && a > 0.0 {
+            let lum = (0.2126 * f32::from(pixel[2]) + 0.7152 * f32::from(pixel[1]) + 0.0722 * f32::from(pixel[0])) / 255.0 / a;
+            let keep = 1.0 - rim * (1.0 - ramp(0.42, 0.55, lum));
+            for channel in pixel.iter_mut() {
+                *channel = (f32::from(*channel) * keep).round() as u8;
+            }
+        }
+    }
+}
+
 /// Take the painted colour out of a shape's picture and keep its relief: dark outlines and badges, bright edges and
 /// facet lines, a little shade. `bgra`: premultiplied B, G, R, A bytes; `body`: how much of the light and shade stays.
 pub fn relief(bgra: &mut [u8], body: f32) {
@@ -132,6 +149,20 @@ mod tests {
         let mask = mask(&picture(16, 8, |_, _| true), 16);
         assert!(mask.rgba[0] < 40 && mask.rgba[(4 * 16 + 8) * 4] > 200);
         assert!(super::mask(&[], 0).rgba.is_empty());
+    }
+
+    #[test]
+    fn the_outline_goes_and_a_badge_and_bright_edges_stay() {
+        // a black disc with one bright pixel on its rim
+        let mut px = picture(48, 48, |x, y| (x as f32 - 23.5).hypot(y as f32 - 23.5) < 16.0);
+        px.chunks_exact_mut(4).for_each(|p| p[..3].fill(0));
+        let rim = (24 * 48 + 8) * 4;
+        px[rim..rim + 4].fill(255);
+        let mask = mask(&px, 48);
+        without_outline(&mut px, &mask);
+        assert_eq!(px[rim..rim + 4], [255; 4]);
+        assert_eq!(px[(24 * 48 + 39) * 4 + 3], 0);
+        assert_eq!(px[(24 * 48 + 24) * 4..][..4], [0, 0, 0, 255]);
     }
 
     #[test]

@@ -574,28 +574,27 @@ impl BlurElement {
         )
     }
 
-    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle, `mask` the outline and
-    /// thickness of a shape that is not the arrow.
+    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle, `mask` its outline and
+    /// the thickness of a shape that is not the arrow.
     pub fn kite<R: ImportAll + AsGlowRenderer>(
         renderer: &mut R,
         state: &mut BlurState,
         geometry: Rectangle<f64, Logical>,
         output_scale: f64,
         strength: usize,
-        mask: Option<(GlesTexture, f32)>,
+        (mask, thickness): (GlesTexture, Option<f32>),
     ) -> Result<Option<Self>, R::Error> {
         let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
-        let look = glass::Look { mask: mask.as_ref().map(|(_, thickness)| *thickness), ..glass::Look::KITE };
-        let mask = mask.map(|(texture, _)| texture);
+        let look = glass::Look { mask: thickness, ..glass::Look::KITE };
         // another shape or frame may have the same uniforms
-        let id = mask.as_ref().map(|texture| texture.tex_id());
+        let id = Some(mask.tex_id());
         if state.mask != id {
             state.mask = id;
             state.commit.increment();
         }
         let mut element =
             Self::internal_look(renderer, state, geometry, &region, output_scale, [0; 4], strength, look)?;
-        if let Some((element, mask)) = element.as_mut().zip(mask) {
+        if let Some(element) = element.as_mut() {
             element.textures.push(mask);
             element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
         }

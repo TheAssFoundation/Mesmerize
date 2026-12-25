@@ -615,19 +615,16 @@ struct CachedFrame {
     key: (Shape, u32, usize),
     image: Image,
     /// Mesmerize: the outline for the glass body, and its texture in the renderer that drew it last.
-    mask: Option<pointer_glass::Mask>,
+    mask: Option<(pointer_glass::Mask, bool)>,
     mask_texture: Option<(ContextId<GlesTexture>, GlesTexture)>,
     buffer: MemoryRenderBuffer,
     unmagnified: bool,
 }
 
 impl CachedFrame {
-    /// The outline texture and thickness for the glass body: `Some(None)` for the arrow, which needs none, `None` if
-    /// there is no texture to be had.
-    fn mask_for<R: AsGlowRenderer>(&mut self, renderer: &mut R) -> Option<Option<(GlesTexture, f32)>> {
-        let Some(mask) = &self.mask else {
-            return Some(None);
-        };
+    /// The outline texture for the glass body, and how thick the shape is unless it is the arrow.
+    fn mask_for<R: AsGlowRenderer>(&mut self, renderer: &mut R) -> Option<(GlesTexture, Option<f32>)> {
+        let (mask, arrow) = self.mask.as_ref()?;
         let context = renderer.glow_renderer().context_id();
         if self.mask_texture.as_ref().is_none_or(|(id, _)| *id != context) {
             let size = Size::from((self.image.width as i32, self.image.height as i32));
@@ -636,7 +633,7 @@ impl CachedFrame {
                 .ok()?;
             self.mask_texture = Some((context, texture));
         }
-        self.mask_texture.as_ref().map(|(_, texture)| Some((texture.clone(), mask.thickness)))
+        self.mask_texture.as_ref().map(|(_, texture)| (texture.clone(), (!arrow).then_some(mask.thickness)))
     }
 }
 
@@ -1024,12 +1021,14 @@ pub fn draw_cursor<R>(
                 };
                 let mut mask = None;
                 if let Some(body) = kite {
+                    let outline = pointer_glass::mask(&image.pixels_rgba, image.width as usize);
+                    pointer_glass::without_outline(&mut image.pixels_rgba, &outline);
                     if arrow {
                         glass::kite_image(&mut image.pixels_rgba, body);
                     } else {
-                        mask = Some(pointer_glass::mask(&image.pixels_rgba, image.width as usize));
                         pointer_glass::relief(&mut image.pixels_rgba, body);
                     }
+                    mask = Some((outline, arrow));
                 }
                 let actual_scale = (image.size / state.size()).max(1);
                 let buffer = MemoryRenderBuffer::from_slice(

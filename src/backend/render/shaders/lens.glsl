@@ -44,3 +44,5 @@
     }
     color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
     color *= lens3.x * lens_clip;
+    if (lens3.y > 0.5)
+        color = pointer_outline(color, (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size, geo_size, texture2D(tex, v_coords));
