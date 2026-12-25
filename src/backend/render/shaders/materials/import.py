@@ -8,7 +8,7 @@
 The shaders stay as Mineral Glass has them. Only what GLSL ES 1.00 (the version of smithay's vertex shader,
 which a program's fragment shader has to share) lacks is rewritten: `switch` becomes if/else and the one
 transpose() of a constant is written out, and the noise comes from a table (noise.glsl),
-and the dearest patterns from a texture they are drawn into once (bake.glsl). Not taken: gem-cut, slime, riptide, retro (AGPL).
+and the patterns are drawn once into textures and read back (bake.glsl, geo_bake.glsl). Not taken: gem-cut, slime, riptide, retro (AGPL).
 """
 import re
 import subprocess
@@ -96,23 +96,85 @@ LABRADORITE = """#if BAKE == 1
     + .21 * (1. - smoothstep(0., .84 + aa, abs(split - 1.))) * lengthMask, 0., 1.);
 #endif
 """
-MARBLE_READ = """
-      ior = 1.58;
-      vec4 stone = texture2D(mat_bake0, local / mat_bake_size);
-      vec4 more = texture2D(mat_bake1, local / mat_bake_size);
-      g.body = stone.rgb;
-      g.fill = .72 + .18 * stone.a;
-      g.bend = (more.rg - .5) * 40.;
-      g.scatter = .65;
-      g.absorption = vec3(.44, .44, .476); // the matrix without its faint mottle
-      g.depth = 1.2 - .4 * more.b;
-      g.roughness = more.a;
+AMBER_READ = """#if BAKE == 2 && MATERIAL == 7
+  vec4 resin = texture2D(mat_bake0, local / mat_bake_size);
+  vec4 more = texture2D(mat_bake1, local / mat_bake_size);
+  inclusions = AmberInclusion(resin.rgb, vec3(more.rg, .45 * more.g), (more.ba - .5) * 16.);
+#else
 """
-MARBLE_WRITE = """#if BAKE == 1
-      mat_pack0 = vec4(g.body, veins);
-      mat_pack1 = vec4(.5 + g.bend / 40., deep, g.roughness);
+AMBER_WRITE = """#if BAKE == 1 && MATERIAL == 7
+      mat_pack0 = vec4(inclusions.transmission, swirls);
+      mat_pack1 = vec4(inclusions.scatter.rg, .5 + inclusions.bend / 16.);
+#endif
 #endif
 """
+GEM_READ = """#if BAKE == 2 && MATERIAL == 12
+      vec4 fleckA = texture2D(mat_bake0, local / mat_bake_size);
+      vec4 fleckB = texture2D(mat_bake1, local / mat_bake_size);
+      gemRead(fleckA, fleckB, dot(direct, vec3(.2126,.7152,.0722)), gemstone, body, internal);
+      veil = fleckA.a;
+      sparks = fleckB.ba / 1.8;
+#else
+"""
+GEM_WRITE = """#if BAKE == 1 && MATERIAL == 12
+      vec3 base = vec3(.36,.013,.042);
+      gemWrite(local, pixelWidth, .38 * zoning + .62 * inclusion,
+        lgFleckColor(base, lattice, localCut, 2. * reach, seed.y, inclusion, 0., flecks, true).r * inclusion * fine,
+        lgFleckColor(base, lattice, localCut, 2. * reach, seed.y, inclusion, 1., flecks, true).r * inclusion * fine,
+        inclusion, seed.y, gemstone);
+#endif
+#endif
+"""
+GEM_SPARKS = """#if BAKE == 2 && MATERIAL == 12
+    vec3 tint = vec3(.85,.15,.31);
+    color = color * veil + tint * sparks.x + (tint.zxy * .67 + tint * .33) * sparks.y;
+#else
+"""
+# Diamond and garnet mirror the backdrop: only their faces are kept.
+FACES = """#if BAKE == 1
+  mat_pack0 = vec4(.5 + direction / 3., seam, flash);
+  mat_pack1 = vec4(colour * flash * (.08 + .3 * fire) / .4, 1.);
+#endif
+"""
+# The opals keep their formation and the sum of their pockets, over a dark and over a bright backdrop: what the
+# backdrop changes in the pockets is close to linear in between.
+OPAL_READ = """#if BAKE == 2
+  vec4 dark = texture2D(mat_bake0, local / mat_bake_size);
+  vec4 bright = texture2D(mat_bake1, local / mat_bake_size);
+  vec4 more = texture2D(mat_bake2, local / mat_bake_size);
+  float structure = dark.a;
+  vec2 field = (more.rg - .5) * 3.;
+#else
+"""
+OPAL_FIELD = """  vec2 field = warp * 1.8 + vec2(shallow - .5, middle - .5) * .43;
+#endif
+"""
+OPAL_POCKETS = """#if BAKE == 2
+  vec2 lightDirection = vec2(-.53, -.85);
+  float shine = mix(illumination, smoothstep(.025, .90, dot(direct, vec3(.2126, .7152, .0722))), .5);
+  color = color * more.b + 2. * mix(dark.rgb * dark.rgb, bright.rgb * bright.rgb, clamp(shine, 0., 1.));
+#else
+#if BAKE == 1
+  color = vec3(0.);
+  illumination = mat_layer > .5 ? 1. : 0.;
+  direct = vec3(illumination);
+#endif
+"""
+OPAL_WRITE = """#if BAKE == 1
+  vec3 tones = mix(vec3(.15,.42,.50), vec3(.26,.63,.51), night);
+  mat_pack0 = vec4(sqrt(clamp(.5 * color, 0., 1.)), structure);
+  mat_pack1 = mat_pack0;
+  mat_pack2 = vec4(.5 + field / 3., gemEmbeddedInclusions(vec3(1.), local, pixelWidth, 0., gemstone.w, tones).r
+    - gemEmbeddedInclusions(vec3(0.), local, pixelWidth, 0., gemstone.w, tones).r, 1.);
+#endif
+#endif
+
+"""
+
+
+def before(text, mark, new):
+    assert text.count(mark) == 1, mark
+    return text.replace(mark, new + mark)
 
 
 def baked(text):
@@ -126,11 +188,30 @@ def baked(text):
         live = "  // The interference peak travels"
         assert text.count(live) == 1
         text = text.replace(live, LABRADORITE + live)
+        text = before(text, "  if (profile == AMBER && amberSettings.x > 0.) {\n", AMBER_READ)
+        text = before(text, "  float incidence = 1.44 * refractionBand", "#endif\n")
+        text = before(text, "      float ribbons = ", "#if BAKE == 2 && MATERIAL == 7\n      float swirls = resin.a;\n#else\n")
+        text = before(text, "      body = mix(vec3(.60,.28,.075)", AMBER_WRITE)
+        text = before(text, "  vec3 internal = vec3(0.);\n  float fill = optics.fill;", "  float veil = 1.;\n  vec2 sparks = vec2(0.);\n")
+        text = before(text, "      vec2 lattice = mat2(", GEM_READ)
+        text = before(text, "  } else if (profile == AMBER) {\n#if BAKE == 2", GEM_WRITE)
+        text = before(text, "    color = gemEmbeddedInclusions(color, local", GEM_SPARKS)
+        text = before(text, "  }\n  if (profile == AMBER) {\n    color = color * inclusions", "#endif\n")
     if "vec3 shadeGeological(" in text:
-        start = text.rindex("(profile == GEO_MARBLE) {") + len("(profile == GEO_MARBLE) {")
-        end = text.rindex("  } else if (profile == GEO_BASALT)")
-        assert start < end and "GEO_" not in text[start:end]
-        text = text[:start] + "\n#if BAKE == 2 && MATERIAL == 35" + MARBLE_READ + "#else" + text[start:end] + MARBLE_WRITE + "#endif\n" + text[end:]
+        text = before(text, "vec3 shadeGeological(", "//_GEO_BAKE_\n")
+        text = before(text, "  return mirrored * tint *", FACES)
+        text = before(text, "  if (profile == GEO_DIAMOND) {\n", "#if BAKE == 2\n"
+                      "  geoRead(local, screen, backdropSize, broad, fine, flow, g, ior);\n#else\n")
+        text = before(text, "  // Conchoidal fracture:", "#endif\n#if BAKE == 1 && MATERIAL != 16 && MATERIAL != 21\n"
+                      "  geoWrite(g);\n#endif\n\n")
+    if "vec3 shadeOpal(" in text:
+        text = before(text, "  vec2 p = local / scale;\n", OPAL_READ)
+        text = before(text, "  float depth = material.mineral.x *", OPAL_FIELD)
+        bend = "(warp * 1.8 + vec2(shallow - .5, middle - .5) * .43)"
+        assert text.count(bend) == 1
+        text = text.replace(bend, "field")
+        text = before(text, "  // Each projected layer has", OPAL_POCKETS)
+        text = before(text, "  float f0 = ", OPAL_WRITE)
     return text
 
 

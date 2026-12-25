@@ -721,6 +721,11 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
   float depth = .76 + .49 * (.68 * broad + .32 * fine);
   vec2 flow = vec2(broad - .5, fine - .5);
   AmberInclusion inclusions = AmberInclusion(vec3(1.), vec3(0.), vec2(0.));
+#if BAKE == 2 && MATERIAL == 7
+  vec4 resin = texture2D(mat_bake0, local / mat_bake_size);
+  vec4 more = texture2D(mat_bake1, local / mat_bake_size);
+  inclusions = AmberInclusion(resin.rgb, vec3(more.rg, .45 * more.g), (more.ba - .5) * 16.);
+#else
   if (profile == AMBER && amberSettings.x > 0.) {
     vec3 settings = clamp(amberSettings, vec3(0.,.5,0.), vec3(2.,1.55,1.));
     float angle = clamp(viewAngle, -1., 1.);
@@ -729,6 +734,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
     inclusions = AmberInclusion(near.transmission * far.transmission,
       near.scatter + near.transmission * far.scatter, near.bend + far.bend);
   }
+#endif
   float incidence = 1.44 * refractionBand * (.75 + .25 * refractionBand);
   float refractedAngle = asin(sin(incidence) / optics.ior);
   vec2 offset = normal * tan(incidence - refractedAngle) * (16. + 8. * depth) + flow * 5.;
@@ -764,6 +770,8 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
   }
 
   vec3 body = optics.body;
+  float veil = 1.;
+  vec2 sparks = vec2(0.);
   vec3 internal = vec3(0.);
   float fill = optics.fill;
   float surfaceLight = 1.;
@@ -788,6 +796,13 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
       surfaceLight = metal.light;
       gloss = metal.gloss;
   } else if (profile == SAPPHIRE || profile == RUBY) {
+#if BAKE == 2 && MATERIAL == 12
+      vec4 fleckA = texture2D(mat_bake0, local / mat_bake_size);
+      vec4 fleckB = texture2D(mat_bake1, local / mat_bake_size);
+      gemRead(fleckA, fleckB, dot(direct, vec3(.2126,.7152,.0722)), gemstone, body, internal);
+      veil = fleckA.a;
+      sparks = fleckB.ba / 1.8;
+#else
       vec2 lattice = mat2(.94,.34,-.34,.94) * p * 1.52 + .85 * flow;
       vec2 cell = floor(lattice);
       vec2 seed = vec2(mineralHash(cell), mineralHash(cell + 23.));
@@ -808,9 +823,25 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
         float view = viewAngle + .33 * normal.x * edge;
         internal += gemFleckFlash(view, seed.y, ruby) * inclusion * gemstone.z * .28;
       }
+#if BAKE == 1 && MATERIAL == 12
+      vec3 base = vec3(.36,.013,.042);
+      gemWrite(local, pixelWidth, .38 * zoning + .62 * inclusion,
+        lgFleckColor(base, lattice, localCut, 2. * reach, seed.y, inclusion, 0., flecks, true).r * inclusion * fine,
+        lgFleckColor(base, lattice, localCut, 2. * reach, seed.y, inclusion, 1., flecks, true).r * inclusion * fine,
+        inclusion, seed.y, gemstone);
+#endif
+#endif
   } else if (profile == AMBER) {
+#if BAKE == 2 && MATERIAL == 7
+      float swirls = resin.a;
+#else
       float ribbons = mineralGrain(vec2(.72 * p.x + .36 * fine, 1.35 * p.y + .25 * p.x));
       float swirls = smoothstep(.12,.88,.72 * broad + .28 * ribbons);
+#if BAKE == 1 && MATERIAL == 7
+      mat_pack0 = vec4(inclusions.transmission, swirls);
+      mat_pack1 = vec4(inclusions.scatter.rg, .5 + inclusions.bend / 16.);
+#endif
+#endif
       body = mix(vec3(.60,.28,.075), vec3(.92,.60,.16), swirls);
       body = mix(body, vec3(1.,.78,.28), .54 * smoothstep(.49,.90,swirls));
       optics.absorption = mix(vec3(.34,.95,2.45), vec3(.12,.54,1.71), swirls);
@@ -852,8 +883,13 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
     rear * exp(-optics.absorption * depth) * (1. - fill);
   color += internal * (.61 + .39 * illumination);
   if (profile == SAPPHIRE || ruby) {
+#if BAKE == 2 && MATERIAL == 12
+    vec3 tint = vec3(.85,.15,.31);
+    color = color * veil + tint * sparks.x + (tint.zxy * .67 + tint * .33) * sparks.y;
+#else
     color = gemEmbeddedInclusions(color, local, pixelWidth, viewAngle + .33 * normal.x * edge,
       gemstone.w, ruby ? vec3(.85,.15,.31) : vec3(.14,.37,.87));
+#endif
   }
   if (profile == AMBER) {
     color = color * inclusions.transmission + inclusions.scatter * (.59 + .41 * illumination);

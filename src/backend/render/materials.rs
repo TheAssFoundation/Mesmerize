@@ -39,6 +39,7 @@ const OPAL: &str = include_str!("shaders/materials/opal.glsl");
 const MINERAL: &str = include_str!("shaders/materials/mineral.glsl");
 const GEOLOGICAL: &str = include_str!("shaders/materials/geological.glsl");
 const BAKE: &str = include_str!("shaders/materials/bake.glsl");
+const GEO_BAKE: &str = include_str!("shaders/materials/geo_bake.glsl");
 const SHADE: &str = include_str!("shaders/materials/shade.glsl");
 
 /// What a stone's shader does with its pattern (`BAKE` in bake.glsl).
@@ -162,8 +163,11 @@ impl Material {
     /// How many textures this stone's pattern is kept in (bake.glsl); 0: it is cheap enough to work out each time.
     pub fn layers(self) -> usize {
         match self.key() {
-            "jade" | "patina" | "marble" => 2,
-            "labradorite" => 3,
+            "labradorite" | "milky-opal" | "black-opal" => 3,
+            "jade" | "patina" | "ruby" | "amber" | "diamond" | "moldavite" | "granite" | "marble"
+            | "pyrite" => 2,
+            "garnet" | "emerald" | "snowflake-obsidian" | "tektite" | "libyan-desert-glass" | "pumice" | "basalt"
+            | "travertine" | "malachite" | "lapis-lazuli" | "jasper" => 1,
             _ => 0,
         }
     }
@@ -188,8 +192,8 @@ impl Material {
         let mineral = MINERAL.replacen("//_BAKE_\n", BAKE, 1);
         let family = match self.0 {
             0 => "".to_string(),
-            2 | 3 => OPAL.to_string(),
-            n if n >= FIRST_GEOLOGICAL => format!("{NOISE}{mineral}{GEOLOGICAL}"),
+            2 | 3 => format!("{NOISE}{OPAL}"),
+            n if n >= FIRST_GEOLOGICAL => format!("{NOISE}{mineral}{}", GEOLOGICAL.replacen("//_GEO_BAKE_\n", GEO_BAKE, 1)),
             _ => format!("{NOISE}{mineral}"),
         };
         // smithay builds six variants of every program. The blurred copy is always a plain texture with

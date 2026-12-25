@@ -120,9 +120,14 @@ vec3 geoInternalFaces(vec2 p, vec2 screen, vec2 backdropSize, float view, float 
   float flash = pow(abs(cos(6.2831853 * (h + .55 * view))), 10.);
   float seam = 1. - smoothstep(0., .05, cell.f2 - cell.f1);
   vec3 colour = mix(tint, geoSpectrum(h * 2.3 + view * .9 + cell.f1), fire);
+#if BAKE == 1
+  mat_pack0 = vec4(.5 + direction / 3., seam, flash);
+  mat_pack1 = vec4(colour * flash * (.08 + .3 * fire) / .4, 1.);
+#endif
   return mirrored * tint * (.35 + .25 * seam) + colour * flash * (.08 + .3 * fire);
 }
 
+//_GEO_BAKE_
 vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, float pixelWidth,
                      vec2 screen, vec2 backdropSize, int profile, float bevel,
                      float refractionBand, float bezel, vec2 chromaticOffset,
@@ -150,6 +155,9 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
     .5, 0., .2, 0., 1., 1., 0.);
   float ior = 1.55;
 
+#if BAKE == 2
+  geoRead(local, screen, backdropSize, broad, fine, flow, g, ior);
+#else
   if (profile == GEO_DIAMOND) {
       // Colourless, very high index: little body, many bright internal
       // reflections and spectral fire.
@@ -478,18 +486,6 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
       g.scatter = kind == 0 ? .25 : .5;
       g.light = 1. + .12 * dot(tilt, -key);
   } else if (profile == GEO_MARBLE) {
-#if BAKE == 2 && MATERIAL == 35
-      ior = 1.58;
-      vec4 stone = texture2D(mat_bake0, local / mat_bake_size);
-      vec4 more = texture2D(mat_bake1, local / mat_bake_size);
-      g.body = stone.rgb;
-      g.fill = .72 + .18 * stone.a;
-      g.bend = (more.rg - .5) * 40.;
-      g.scatter = .65;
-      g.absorption = vec3(.44, .44, .476); // the matrix without its faint mottle
-      g.depth = 1.2 - .4 * more.b;
-      g.roughness = more.a;
-#else
       // A milky matrix with flowing veins at several depths. Near veins are
       // crisp; deeper veins are softer and shift with the viewing angle.
       ior = 1.58;
@@ -530,11 +526,6 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
       g.absorption = (vec3(1.) - matrix) * 2. + .3;
       g.depth = 1.2 - .4 * deep;
       g.roughness = .06 + .22 * mineralGrain(p * .9 + 21.);
-#if BAKE == 1
-      mat_pack0 = vec4(g.body, veins);
-      mat_pack1 = vec4(.5 + g.bend / 40., deep, g.roughness);
-#endif
-#endif
   } else if (profile == GEO_BASALT) {
       ior = 1.60;
       g.body = vec3(.17, .17, .18) * (.9 + .25 * mineralFineGrain(local, 1.1, pixelWidth) + .1 * broad);
@@ -756,6 +747,11 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
       g.fill = 1.;
       g.roughness = .06;
   }
+
+#endif
+#if BAKE == 1 && MATERIAL != 16 && MATERIAL != 21
+  geoWrite(g);
+#endif
 
   // Conchoidal fracture: shell-shaped ripple fronts that curve the surface.
   if (fracture > 0.) {

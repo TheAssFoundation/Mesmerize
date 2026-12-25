@@ -47,11 +47,19 @@ vec3 mat_box(vec2 p, vec2 b, vec4 radii) {
 }
 
 #if BAKE == 1
+float mat_dither(vec2 cell) {
+    vec3 p = fract(vec3(cell.xyx) * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
 // One of the textures of bake.glsl for the pattern at `local`. A grain of less than one step hides the steps of
 // eight bits in soft gradients.
 vec4 mat_bake(vec2 local) {
     float px = mat.w;
+#if MATERIAL == 4 || MATERIAL == 5
     MineralDetail detail = MineralDetail(P_DETAIL, P_SURFACE, P_FLECKS, P_GEMSTONE, P_EXTRA);
+#endif
 #if MATERIAL == 4
     MineralBody stone = jadeBody(local, px, 7.0, vec2(0.0), detail);
     mat_pack0 = vec4(stone.body, stone.fill);
@@ -64,11 +72,18 @@ vec4 mat_bake(vec2 local) {
     vec3 body;
     float fill;
     labradoriteFlash(local, px, 7.0, 0.0, 0.0, body, fill);
-#elif MATERIAL == 35
+#elif MATERIAL == 7 || MATERIAL == 12
+    shadeMineral(local, -2048.0, vec2(0.0, 1.0), px, vec2(1.0), vec2(2.0), MATERIAL - 4, 1.0, 0.0, 0.0, vec2(0.0), 1.0,
+        0.0, P_DETAIL.xyz, P_FLECKS, P_GEMSTONE, 7.0, MineralDetail(P_DETAIL, P_SURFACE, P_FLECKS, P_GEMSTONE, P_EXTRA));
+#elif MATERIAL == 2 || MATERIAL == 3
+    OpalMaterial preset = OpalMaterial(vec4(1.0, 1.0, 1.0, MATERIAL == 3 ? 1.0 : 0.0), P_OPTICS, P_DETAIL,
+        vec4(P_SURFACE.xy, 0.0, P_SURFACE.w));
+    shadeOpal(local, -2048.0, vec2(0.0, 1.0), px, vec2(1.0), vec2(2.0), preset, 0.0, 0.0, vec2(0.0), P_FLECKS, P_GEMSTONE);
+#elif MATERIAL >= 16
     shadeGeological(local, vec2(4096.0), -2048.0, vec2(0.0, 1.0), px, vec2(1.0), vec2(2.0), MATERIAL - 16, 1.0, 0.0,
         1.0, vec2(0.0), 0.0, 0.0, P_SURFACE, P_FLECKS.xy, 0.0);
 #endif
     vec4 layer = mat_layer < 0.5 ? mat_pack0 : mat_layer < 1.5 ? mat_pack1 : mat_pack2;
-    return layer + (mineralHash(floor(local / px)) - 0.5) / 255.0;
+    return layer + (mat_dither(floor(local / px)) - 0.5) / 255.0;
 }
 #endif

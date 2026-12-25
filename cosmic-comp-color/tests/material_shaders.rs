@@ -1,7 +1,8 @@
 //! The Mineral Glass materials of the compositor's glass, compiled and drawn on the GPU.
 //!
 //! Run with `--include-ignored` on a render node or with `HDR_TESTS_SURFACELESS=1` for the software renderer.
-//! `MATERIAL_PICTURES=DIR` writes each picture as DIR/<material>-<dark|light>.ppm.
+//! `MATERIAL_PICTURES=DIR` writes each picture as DIR/<material>-<dark|light>.ppm,
+//! `MATERIAL_SOURCES=DIR` the shaders as they are compiled (for `glslangValidator`).
 
 mod common;
 #[path = "../../src/backend/render/materials.rs"]
@@ -108,6 +109,9 @@ impl Pane {
                 })
                 .collect();
             let source = self.material.unwrap().shader(SHADER, LENS, Pattern::Bake);
+            if let Ok(dir) = std::env::var("MATERIAL_SOURCES") {
+                std::fs::write(format!("{dir}/{}-bake.frag", self.name()), &source).unwrap();
+            }
             let took = gpu
                 .bake(&source, &names, &uniforms, self.size)
                 .unwrap_or_else(|e| panic!("{} into textures: {e}", self.name()));
@@ -117,6 +121,9 @@ impl Pane {
         }
         let pattern = if layers > 0 { Pattern::Baked } else { Pattern::Direct };
         let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS, pattern));
+        if let Ok(dir) = std::env::var("MATERIAL_SOURCES") {
+            std::fs::write(format!("{dir}/{}-{pattern:?}.frag", self.name()), &source).unwrap();
+        }
         let (picture, compiled, per_draw) = gpu
             .draw_picture(&source, &names, &uniforms, backdrop, (full.0 as i32, full.1 as i32), draws)
             .unwrap_or_else(|e| panic!("{}: {e}", self.name()));
@@ -338,8 +345,9 @@ fn a_baked_pattern_is_the_pattern() {
                 let a = baked.draw(gpu, &wallpaper, 1).0;
                 let b = Pane { baked: false, ..baked }.draw(gpu, &wallpaper, 1).0;
                 let mean = mean_difference(&a, &b);
+                // the shift with the view angle at the rim is left out (bake.glsl): count the pane inside it
                 let mut each: Vec<f32> =
-                    a.iter().zip(&b).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max)).collect();
+                    baked.inside(&a).zip(baked.inside(&b)).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max)).collect();
                 each.sort_by(f32::total_cmp);
                 let p99 = each[each.len() * 99 / 100];
                 println!("{:<12} dark {dark} view {view}: mean {mean:.5}, 99 % within {p99:.4}", baked.name());
@@ -403,7 +411,11 @@ fn times_at_4k() {
         if wanted != "all" && !wanted.split(',').any(|name| name == pane.name()) {
             continue;
         }
-        let (_, _, per_draw) = pane.draw(&mut gpu, &wallpaper, 40);
-        println!("4K {:<20} {per_draw:.3} ms", pane.name());
+        // the best of a few: the GPU's clock wanders
+        let mut best = |pane: &Pane| (0..4).map(|_| pane.draw(&mut gpu, &wallpaper, 60).2).fold(f64::MAX, f64::min);
+        let kept = best(&pane);
+        let direct = best(&Pane { baked: false, ..whole(material) });
+        let layers = material.map_or(0, |m| m.layers());
+        println!("4K {:<20} {kept:.3} ms, worked out in place {direct:.3} ms, {layers} textures", pane.name());
     }
 }

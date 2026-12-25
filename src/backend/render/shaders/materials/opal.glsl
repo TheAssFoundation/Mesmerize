@@ -180,6 +180,13 @@ vec3 shadeOpal(vec2 local, float distanceToEdge, vec2 normal, float pixelWidth,
   // Use the larger gradient fields for refraction and density. Their
   // variations also change which of the smaller pockets catch the light.
   float scale = max(material.mineral.z, 1.);
+#if BAKE == 2
+  vec4 dark = texture2D(mat_bake0, local / mat_bake_size);
+  vec4 bright = texture2D(mat_bake1, local / mat_bake_size);
+  vec4 more = texture2D(mat_bake2, local / mat_bake_size);
+  float structure = dark.a;
+  vec2 field = (more.rg - .5) * 3.;
+#else
   vec2 p = local / scale;
   vec2 warp = vec2(mineralNoise(p * .61), mineralNoise(p * .77 + vec2(19., 43.))) - .5;
   vec2 parallax = material.surface.x * (.15 * vec2(-.53, -.85) + .34 * normal * edge + .39 * warp);
@@ -190,6 +197,8 @@ vec3 shadeOpal(vec2 local, float distanceToEdge, vec2 normal, float pixelWidth,
   float deep = mineralNoise(mineralPoint * vec2(2.95, 2.35) + 3.7 * parallax + vec2(4., 17.));
   float complexity = material.mineral.w;
   float structure = clamp(mix(shallow, .52 * shallow + .32 * middle + .16 * deep, complexity), 0., 1.);
+  vec2 field = warp * 1.8 + vec2(shallow - .5, middle - .5) * .43;
+#endif
   float depth = material.mineral.x * mix(.74, 1.40, structure);
   float density = material.optics.x;
   float ior = max(1., material.optics.y);
@@ -199,7 +208,7 @@ vec3 shadeOpal(vec2 local, float distanceToEdge, vec2 normal, float pixelWidth,
   float incidence = mix(refractionBand, rim * rim * refractionBand, .26) * mix(1.38, 1.51, structure);
   float transmittedAngle = asin(sin(incidence) / ior);
   vec2 bend = normal * tan(incidence - transmittedAngle);
-  bend += (1. - 1. / ior) * (warp * 1.8 + vec2(shallow - .5, middle - .5) * .43);
+  bend += (1. - 1. / ior) * field;
   vec2 displaced = screen + bend * material.optics.z * (13. + 12. * depth);
   vec2 outside = max(-displaced, displaced - backdropSize);
   vec2 samplePoint = mix(displaced, screen, smoothstep(0., 8., max(outside.x, outside.y)));
@@ -226,6 +235,16 @@ vec3 shadeOpal(vec2 local, float distanceToEdge, vec2 normal, float pixelWidth,
   vec3 color = light * transmission * (1. - filling);
   color += substrate * (filling + .12 * illumination - .11 * structure * density);
 
+#if BAKE == 2
+  vec2 lightDirection = vec2(-.53, -.85);
+  float shine = mix(illumination, smoothstep(.025, .90, dot(direct, vec3(.2126, .7152, .0722))), .5);
+  color = color * more.b + 2. * mix(dark.rgb * dark.rgb, bright.rgb * bright.rgb, clamp(shine, 0., 1.));
+#else
+#if BAKE == 1
+  color = vec3(0.);
+  illumination = mat_layer > .5 ? 1. : 0.;
+  direct = vec3(illumination);
+#endif
   // Each projected layer has its own footprint and parallax. Smaller, more
   // attenuated pockets appear underneath the brighter near-surface ones.
   vec2 lightDirection = vec2(-.53, -.85);
@@ -248,6 +267,15 @@ vec3 shadeOpal(vec2 local, float distanceToEdge, vec2 normal, float pixelWidth,
     * spectralDepth * mix(.68, .72, night);
   color = gemEmbeddedInclusions(color, local, pixelWidth, .36 * rim * dot(normal, lightDirection), gemstone.w,
     mix(vec3(.15,.42,.50), vec3(.26,.63,.51), night));
+
+#if BAKE == 1
+  vec3 tones = mix(vec3(.15,.42,.50), vec3(.26,.63,.51), night);
+  mat_pack0 = vec4(sqrt(clamp(.5 * color, 0., 1.)), structure);
+  mat_pack1 = mat_pack0;
+  mat_pack2 = vec4(.5 + field / 3., gemEmbeddedInclusions(vec3(1.), local, pixelWidth, 0., gemstone.w, tones).r
+    - gemEmbeddedInclusions(vec3(0.), local, pixelWidth, 0., gemstone.w, tones).r, 1.);
+#endif
+#endif
 
   float f0 = (ior - 1.) / (ior + 1.);
   float fresnel = mix(f0 * f0, 1., pow(1. - cos(incidence), 5.));
