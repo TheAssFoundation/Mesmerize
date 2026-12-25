@@ -8,9 +8,11 @@ use cosmic::widget::ContextDrawer;
 
 use cosmic::iced;
 use cosmic::iced::core::clipboard::IconSurface;
-use cosmic::widget::{Column, button, column, container, icon, list_column, row, text, text_input};
+use cosmic::widget::{
+    Column, button, column, container, icon, list_column, row, settings, text, text_input,
+};
 
-use cosmic::cosmic_config::{Config, CosmicConfigEntry};
+use cosmic::cosmic_config::{Config, ConfigGet, ConfigSet, CosmicConfigEntry};
 use cosmic::iced::core::widget::{Operation, Tree, tree};
 use cosmic::iced::core::{Clipboard, Shell, Widget, layout, renderer, window};
 use cosmic::iced::runtime::Task;
@@ -32,6 +34,10 @@ use cosmic_settings_page::{self as page, Section, section};
 use freedesktop_desktop_entry::DesktopEntry;
 use slotmap::{Key, SlotMap};
 use tracing::error;
+
+/// Mesmerize's panel: the middle section is the system tray, and with this key it opens from one button. Not part of
+/// COSMIC's own panel settings, so it is read and written by name.
+const TRAY_POPOUT: &str = "center_popout";
 
 const MIME_TYPE: &str = "text/uri-list";
 
@@ -174,6 +180,7 @@ pub enum Message {
     Search(String),
     AddApplet(Applet<'static>),
     AddAppletDrawer,
+    TrayPopout(bool),
     Save,
     Cancel,
 }
@@ -199,6 +206,7 @@ impl Debug for Message {
             Message::Search(_) => write!(f, "Search"),
             Message::AddApplet(_) => write!(f, "AddApplet"),
             Message::AddAppletDrawer => write!(f, "AddAppletDialogue"),
+            Message::TrayPopout(on) => write!(f, "TrayPopout({on})"),
         }
     }
 }
@@ -208,6 +216,13 @@ pub enum ContextDrawerVariant {
 }
 
 impl Page {
+    /// Whether the system tray opens from one button.
+    fn tray_popout(&self) -> bool {
+        self.config_helper
+            .as_ref()
+            .is_some_and(|config| config.get(TRAY_POPOUT).unwrap_or(false))
+    }
+
     pub fn save(&self) {
         let Some(config) = self.current_config.as_ref() else {
             error!("No panel config. Failed to save applets.");
@@ -410,6 +425,13 @@ impl Page {
                 list.push(applet.id.to_string());
                 self.save();
             }
+            Message::TrayPopout(on) => {
+                if let Some(config) = self.config_helper.as_ref()
+                    && let Err(err) = config.set(TRAY_POPOUT, on)
+                {
+                    error!(?err, "Failed to save the system tray setting.");
+                }
+            }
             Message::AddAppletDrawer => {
                 self.context = Some(ContextDrawerVariant::AddApplet);
                 return cosmic::task::message(app::Message::OpenContextDrawer(self.entity));
@@ -470,7 +492,19 @@ pub fn lists<
             .spacing(space_xxs)
             .into(),
             column::with_children([
-                text::body(fl!("center-segment")).into(),
+                text::body(fl!("system-tray")).into(),
+                text::caption(if page.tray_popout() {
+                    fl!("system-tray", "popout-desc")
+                } else {
+                    fl!("system-tray", "row-desc")
+                })
+                .into(),
+                settings::section()
+                    .add(
+                        settings::item::builder(fl!("system-tray", "popout"))
+                            .toggler(page.tray_popout(), Message::TrayPopout),
+                    )
+                    .into(),
                 AppletReorderList::new(
                     config
                         .plugins_center

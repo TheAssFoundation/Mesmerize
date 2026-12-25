@@ -516,6 +516,10 @@ panel-top = Top
 search-applets = Search applets...
 small = Small
 start-segment = Start segment
+system-tray = System tray
+    .popout = Open from one button
+    .popout-desc = These applets are tucked behind one arrow button. Click it and they open in a popup that fits whatever is in it. Drag an applet to the start or end segment to keep it always in view.
+    .row-desc = These applets sit in the middle of the panel. Switch on the button to tuck them into a popup and make room.
 
 panel-appearance = Appearance
     .match = Match desktop
@@ -527,8 +531,6 @@ panel-behavior-and-position = Behavior and positions
     .dock-autohide = Automatically hide dock
     .position = Position on screen
     .display = Show on display
-    .center-popout = Middle applets in a popout
-    .center-popout-desc = One button opens the applets of the middle section. Applets on the sides stay in view.
 
 panel-style = Style
     .anchor-gap = Gap between panel and screen edges
