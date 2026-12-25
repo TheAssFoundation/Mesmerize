@@ -339,6 +339,7 @@ impl cosmic::Application for AppModel {
                 } else {
                     tracing::debug!("TogglePopup: creating popup");
                     app_popup::<AppModel>(
+                        |_| Default::default(),
                         |state: &mut AppModel| {
                             let main_id =
                                 state.core.main_window_id().unwrap_or(Id::NONE);
@@ -367,9 +368,7 @@ impl cosmic::Application for AppModel {
                         })),
                     )
                 };
-                return cosmic::task::message(cosmic::Action::Cosmic(
-                    cosmic::app::Action::Surface(action),
-                ));
+                return cosmic::task::message(cosmic::Action::Surface(action));
             }
             Message::PopupClosed(id) => {
                 tracing::debug!("PopupClosed({id:?}) (current popup: {:?})", self.popup);
