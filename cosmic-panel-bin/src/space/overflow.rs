@@ -207,6 +207,10 @@ impl PanelSpace {
     }
 
     pub fn handle_overflow_popup_events(&mut self, renderer: &mut GlesRenderer) {
+        let resized = self
+            .overflow_popup
+            .as_ref()
+            .is_some_and(|(p, _)| matches!(p.state, Some(WrapperPopupState::Rectangle { .. })));
         self.overflow_popup = self
             .overflow_popup
             .take()
@@ -232,12 +236,16 @@ impl PanelSpace {
                         self.scale,
                         smithay::utils::Transform::Flipped180,
                     );
-                    p.c_popup.wl_surface().commit();
-
                     p.state = None;
                 }
                 Some((p, section))
             })
             .next();
+        if resized {
+            self.shape_overflow_popup();
+            if let Some((p, _)) = self.overflow_popup.as_ref() {
+                p.c_popup.wl_surface().commit();
+            }
+        }
     }
 }

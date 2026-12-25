@@ -468,6 +468,9 @@ pub struct CosmicPanelConfig {
     /// keep panel styling when windows are maximized
     #[serde(default)]
     pub keep_style_on_maximize: bool,
+    /// Mesmerize: the applets of the middle section live in a popout behind one button
+    #[serde(default)]
+    pub center_popout: bool,
 }
 
 impl PartialEq for CosmicPanelConfig {
@@ -496,6 +499,7 @@ impl PartialEq for CosmicPanelConfig {
             && self.size_wings == other.size_wings
             && (self.opacity - other.opacity).abs() < 0.01
             && self.keep_style_on_maximize == other.keep_style_on_maximize
+            && self.center_popout == other.center_popout
     }
 }
 
@@ -528,6 +532,7 @@ impl Default for CosmicPanelConfig {
             autohover_delay_ms: Some(500),
             padding_overlap: 0.5,
             keep_style_on_maximize: false,
+            center_popout: false,
         }
     }
 }

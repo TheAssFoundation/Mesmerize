@@ -147,6 +147,15 @@ impl PanelSpace {
             p.wrapper_rectangle = Rectangle::new(config.position.into(), (width, height).into());
 
             p.state = match p.state {
+                // it was asked to change its size while open
+                None if p.egl_surface.is_some() && p.rectangle.size != (width, height).into() => {
+                    Some(WrapperPopupState::Rectangle {
+                        x: config.position.0,
+                        y: config.position.1,
+                        width,
+                        height,
+                    })
+                },
                 None | Some(WrapperPopupState::WaitConfigure) => None,
                 Some(r) => Some(r),
             };

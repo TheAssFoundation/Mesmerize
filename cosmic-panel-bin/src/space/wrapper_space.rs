@@ -1211,14 +1211,15 @@ impl WrapperSpace for PanelSpace {
                             .chain(right_guard.iter())
                             .find(|c| {
                                 c.auto_popup_hover_press.is_some()
-                                    && c.client
+                                    && (c
+                                        .client
                                         .as_ref()
                                         .zip(cur_client_hover_id.as_ref())
                                         .is_some_and(|(c, id)| HoverId::Client(c.id()) == *id)
-                                    || c.client
-                                        .as_ref()
-                                        .zip(overflow_client_hover_id.as_ref())
-                                        .is_some_and(|(c, id)| c.id() == *id)
+                                        || c.client
+                                            .as_ref()
+                                            .zip(overflow_client_hover_id.as_ref())
+                                            .is_some_and(|(c, id)| c.id() == *id))
                             })
                             .or({
                                 // overflow button

@@ -25,7 +25,7 @@ use itertools::{Itertools, chain};
 use sctk::shell::WaylandSurface;
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::{Space, Window, WindowSurface};
-use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::{IsAlive, Physical, Rectangle, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::fractional_scale::with_fractional_scale;
@@ -69,6 +69,10 @@ impl PanelSpace {
     pub(crate) fn layout_(&mut self) -> anyhow::Result<()> {
         self.needs_layout = false;
         self.remap_attempts = self.remap_attempts.saturating_sub(1);
+
+        if self.config.center_popout {
+            self.fill_drawer();
+        }
 
         let make_indices_contiguous =
             |windows: &mut Vec<(usize, CosmicMappedInternal, Option<u32>, ShrinkablePadding)>| {
@@ -199,6 +203,8 @@ impl PanelSpace {
         let is_dock = !self.config.expand_to_edges()
             || self.animate_state.as_ref().is_some_and(|a| !(a.cur.expanded > 0.5));
 
+        // a dock is one row: the button of the middle section goes where that section was
+        let button_at = if is_dock && self.config.center_popout { windows_left.len() } else { 0 };
         if is_dock {
             windows_center = windows_left
                 .drain(..)
@@ -214,6 +220,7 @@ impl PanelSpace {
             left_overflow_button,
             right_overflow_button,
             center_overflow_button,
+            button_at,
         );
         if let Err(e) = res.as_ref() {
             info!("Requires relayout: {:?}", e);
@@ -229,6 +236,7 @@ impl PanelSpace {
         mut left_overflow_button: Option<OverflowButtonElement>,
         mut right_overflow_button: Option<OverflowButtonElement>,
         mut center_overflow_button: Option<OverflowButtonElement>,
+        mut button_at: usize,
     ) -> anyhow::Result<()> {
         self.space.refresh();
         let padding_overlap = self.config.padding_overlap();
@@ -618,6 +626,7 @@ impl PanelSpace {
             let (_, CosmicMappedInternal::Spacer(s), ..) = windows_center.remove(0) else {
                 panic!("No spacer found");
             };
+            button_at = button_at.saturating_sub(1);
             let size = s.bbox().size.to_f64();
             let crosswise_pos = if self.config.is_horizontal() {
                 margin_offset
@@ -636,24 +645,22 @@ impl PanelSpace {
             center_pos += major_dim + spacing_u32 as f64;
         }
 
-        if let Some(center_button) = center_overflow_button {
-            let size = center_button.geometry().size.to_f64();
-            let crosswise_pos = if self.config.is_horizontal() {
-                margin_offset
-                    + center_in_bar(new_logical_crosswise_dim.try_into().unwrap(), size.h as u32)
+        let is_horizontal = self.config.is_horizontal();
+        let button_at = button_at.min(windows_center.len());
+        // where the button goes after `pos`, and where the next applet goes after it
+        let button_place = |button: &OverflowButtonElement, pos: f64| {
+            let size = button.geometry().size.to_f64();
+            let (major_dim, cross_dim) =
+                if is_horizontal { (size.w, size.h) } else { (size.h, size.w) };
+            let crosswise_pos = margin_offset
+                + center_in_bar(new_logical_crosswise_dim.try_into().unwrap(), cross_dim as u32);
+            let loc = if is_horizontal {
+                (pos.round() as i32, crosswise_pos)
             } else {
-                margin_offset
-                    + center_in_bar(new_logical_crosswise_dim.try_into().unwrap(), size.w as u32)
+                (crosswise_pos, pos.round() as i32)
             };
-            let loc = if self.config().is_horizontal() {
-                (center_pos.round() as i32, crosswise_pos)
-            } else {
-                (crosswise_pos, center_pos.round() as i32)
-            };
-            let major_dim = if self.config.is_horizontal() { size.w } else { size.h };
-            self.space.map_element(CosmicMappedInternal::OverflowButton(center_button), loc, false);
-            center_pos += major_dim + spacing_u32 as f64;
-        }
+            (loc, pos + major_dim + spacing_u32 as f64)
+        };
 
         let mut map_windows = |windows: IterMut<
             '_,
@@ -752,9 +759,19 @@ impl PanelSpace {
         let left_pos = map_windows(windows_left.iter_mut(), left_pos);
 
         // will be already offset if dock
-        map_windows(windows_center.iter_mut(), center_pos);
+        let (before_button, after_button) = windows_center.split_at_mut(button_at);
+        let mut center_pos = map_windows(before_button.iter_mut(), center_pos);
+        let center_button = center_overflow_button.map(|button| {
+            let (loc, next) = button_place(&button, center_pos);
+            center_pos = next;
+            (button, loc)
+        });
+        map_windows(after_button.iter_mut(), center_pos);
 
         map_windows(windows_right.iter_mut(), right_pos);
+        if let Some((button, loc)) = center_button {
+            self.space.map_element(CosmicMappedInternal::OverflowButton(button), loc, false);
+        }
         // if there is a left overflow_button, map it
         if let Some(left_button) = left_overflow_button {
             let size = left_button.geometry().size.to_f64();
@@ -1040,7 +1057,11 @@ impl PanelSpace {
         }
 
         self.reorder_overflow_space(OverflowSection::Left);
-        self.reorder_overflow_space(OverflowSection::Center);
+        if self.config.center_popout {
+            self.arrange_drawer();
+        } else {
+            self.reorder_overflow_space(OverflowSection::Center);
+        }
         self.reorder_overflow_space(OverflowSection::Right);
 
         Ok(())
@@ -1384,11 +1405,6 @@ impl PanelSpace {
             self.config.size.get_applet_shrinkable_padding(true),
             self.config.size.get_applet_padding(true),
         );
-        let (h_padding, v_padding) = if self.config.is_horizontal() {
-            (major_padding as f32, cross_padding as f32)
-        } else {
-            (cross_padding as f32, major_padding as f32)
-        };
         info!("Moving clients to overflow space {section:?} {overflow}");
         let overflow_space = match section {
             OverflowSection::Left => &mut self.overflow_left,
@@ -1524,56 +1540,74 @@ impl PanelSpace {
             self.needs_layout = true;
             self.space.refresh();
         }
+        let icon = if self.config.is_horizontal() {
+            "view-more-horizontal-symbolic"
+        } else {
+            "view-more-symbolic"
+        };
+        self.map_overflow_button(section, icon);
+        overflow
+    }
+
+    /// Put the button of a section's popout into the panel, unless it is there. `layout` gives it its place.
+    pub(super) fn map_overflow_button(&mut self, section: OverflowSection, icon: &'static str) {
         let id = match section {
             OverflowSection::Left => self.left_overflow_button_id.clone(),
             OverflowSection::Center => self.center_overflow_button_id.clone(),
             OverflowSection::Right => self.right_overflow_button_id.clone(),
         };
-        if self.space.elements().all(|e| !matches!(e, CosmicMappedInternal::OverflowButton(e) if e.with_program(|p| p.id == id))) {
-            let overflow_button_loc = (0, 0);
-
-            let icon_size = self.config.size.get_applet_icon_size(true);
-            let icon = if self.config.is_horizontal() {
-                "view-more-horizontal-symbolic"
-            } else {
-                "view-more-symbolic"
-            };
-            let e = overflow_button_element(
-                id,
-                (0, 0).into(),
-                u16::try_from(icon_size).unwrap_or(32),
-                [v_padding, h_padding].into(),
-                Arc::new(AtomicBool::new(false)),
-                icon.into(),
-                self.shared.loop_handle.clone(),
-                self.colors.theme.clone(),
-                self.space.id(),
-            );
-            let output = self.output.as_ref().map(|o| &o.1).unwrap();
-            e.output_enter(output, Default::default());
-            self.space.map_element(
-                CosmicMappedInternal::OverflowButton(e),
-                overflow_button_loc,
-                false,
-            );
-            self.space.refresh();
-            self.is_dirty = true;
-            self.needs_layout = true;
+        if self.space.elements().any(|e| {
+            matches!(e, CosmicMappedInternal::OverflowButton(e) if e.with_program(|p| p.id == id))
+        }) {
+            return;
         }
-        overflow
+        let (major_padding, cross_padding) = (
+            self.config.size.get_applet_shrinkable_padding(true) as f32,
+            self.config.size.get_applet_padding(true) as f32,
+        );
+        let (h_padding, v_padding) = if self.config.is_horizontal() {
+            (major_padding, cross_padding)
+        } else {
+            (cross_padding, major_padding)
+        };
+        let icon_size = self.config.size.get_applet_icon_size(true);
+        let e = overflow_button_element(
+            id,
+            (0, 0).into(),
+            u16::try_from(icon_size).unwrap_or(32),
+            [v_padding, h_padding].into(),
+            Arc::new(AtomicBool::new(false)),
+            icon.into(),
+            self.shared.loop_handle.clone(),
+            self.colors.theme.clone(),
+            self.space.id(),
+        );
+        let output = self.output.as_ref().map(|o| &o.1).unwrap();
+        e.output_enter(output, Default::default());
+        self.space.map_element(CosmicMappedInternal::OverflowButton(e), (0, 0), false);
+        self.space.refresh();
+        self.is_dirty = true;
+        self.needs_layout = true;
     }
 
+    /// `stay`: clients whose windows belong in the popout, however much room the panel has.
     fn move_from_overflow(
         mut extra_space: u32,
         is_horizontal: bool,
         space: &mut Space<CosmicMappedInternal>,
         overflow_space: &mut Space<PopupMappedInternal>,
         suggested_size: u32,
+        stay: &[Client],
     ) -> u32 {
         let overflow_elements = overflow_space.elements().cloned().collect_vec();
         for w in overflow_elements {
             if extra_space < suggested_size {
                 break;
+            }
+            if let PopupMappedInternal::Window(w) = &w
+                && super::drawer::belongs_to(w, stay)
+            {
+                continue;
             }
             let mut size: Size<i32, _> = w.geometry().size;
             if let PopupMappedInternal::Window(w) = &w {
@@ -1629,6 +1663,7 @@ impl PanelSpace {
                 &mut self.space,
                 &mut self.overflow_left,
                 suggested_size,
+                &[],
             );
             if self.overflow_left.elements().all(|e| matches!(e, PopupMappedInternal::Popup(_)))
                 && let Some(overflow_button) = left_overflow_button.take()
@@ -1649,6 +1684,7 @@ impl PanelSpace {
         let center: MutexGuard<Vec<PanelClient>> = self.clients_center.lock().unwrap();
         let mut clients = self.shrinkable_clients(center.iter());
         drop(center);
+        let stay = self.drawer_clients();
         if clients.shrinkable_is_relaxed(self.config.is_horizontal(), self.scale) {
             let suggested_size = self.config.size.get_applet_icon_size(true)
                 + self.config.size.get_applet_padding(true) as u32 * 2;
@@ -1658,6 +1694,7 @@ impl PanelSpace {
                 &mut self.space,
                 &mut self.overflow_center,
                 suggested_size,
+                &stay,
             );
             if self.overflow_center.elements().all(|e| matches!(e, PopupMappedInternal::Popup(_)))
                 && let Some(overflow_button) = center_overflow_button.take()
@@ -1706,13 +1743,16 @@ impl PanelSpace {
             &mut self.space,
             &mut self.overflow_left,
             suggested_size,
+            &[],
         );
+        let stay = self.drawer_clients();
         PanelSpace::move_from_overflow(
             u32::MAX,
             self.config.is_horizontal(),
             &mut self.space,
             &mut self.overflow_center,
             suggested_size,
+            &stay,
         );
         PanelSpace::move_from_overflow(
             u32::MAX,
@@ -1720,6 +1760,7 @@ impl PanelSpace {
             &mut self.space,
             &mut self.overflow_right,
             suggested_size,
+            &[],
         );
     }
 
@@ -1740,6 +1781,7 @@ impl PanelSpace {
                 &mut self.space,
                 &mut self.overflow_right,
                 suggested_size,
+                &[],
             );
             if self.overflow_right.elements().all(|e| matches!(e, PopupMappedInternal::Popup(_)))
                 && let Some(overflow_button) = right_overflow_button.take()

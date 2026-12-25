@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::PanelCalloopMsg;
-use crate::iced::elements::PanelSpaceElement;
+use crate::iced::elements::{PanelSpaceElement, PopupMappedInternal};
 use crate::minimize::MinimizeApplet;
 use crate::space::{AppletMsg, PanelColors, PanelSharedState, PanelSpace};
 use crate::workspaces_dbus::CosmicWorkspaces;
@@ -203,6 +203,19 @@ impl SpaceContainer {
             if let Some(w) = w {
                 s.space.unmap_elem(&w);
                 found_window = true;
+            }
+            // the same for an applet in a popout
+            let of_client = |e: &PopupMappedInternal| {
+                matches!(e, PopupMappedInternal::Window(w) if w.toplevel().is_some_and(|t| {
+                    t.wl_surface().client().is_some_and(|c| c.id() == old_client_id)
+                }))
+            };
+            for popout in [&mut s.overflow_left, &mut s.overflow_center, &mut s.overflow_right] {
+                let gone = popout.elements().find(|e| of_client(e)).cloned();
+                if let Some(e) = gone {
+                    popout.unmap_elem(&e);
+                    found_window = true;
+                }
             }
             let len = s.popups.len();
             // TODO handle cleanup of nested popups

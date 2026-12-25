@@ -1860,7 +1860,9 @@ impl PanelSpace {
             }
         }
 
-        if self.config.expand_to_edges != config.expand_to_edges {
+        if self.config.expand_to_edges != config.expand_to_edges
+            || self.config.center_popout != config.center_popout
+        {
             self.reset_overflow();
         }
 
