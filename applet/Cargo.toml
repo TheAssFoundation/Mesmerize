@@ -30,5 +30,6 @@ rust-embed = "8"
 ashpd = "0.12"
 futures-util = "0.3"
 anyhow = "1"
+libc = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

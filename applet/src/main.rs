@@ -5,7 +5,28 @@ mod config;
 mod dbus_client;
 mod i18n;
 
+/// The panel reads this process's stderr and is also its display server. When
+/// the panel goes away (logout, panel restart) the toolkit still reports the
+/// lost display with `eprintln!`, which panics because nobody reads the pipe
+/// any more; with `panic = "abort"` that is a core dump at every logout. An
+/// applet without its panel has nothing left to do: leave.
+fn exit_when_panel_is_gone() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info
+            .payload_as_str()
+            .is_some_and(|msg| msg.starts_with("failed printing to std"))
+        {
+            // Not `exit`: other threads may still be using what the exit
+            // handlers would tear down.
+            unsafe { libc::_exit(1) }
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() -> cosmic::iced::Result {
+    exit_when_panel_is_gone();
     // The applet had no log subscriber, so its tracing went nowhere. Install a
     // quiet one (warn) that RUST_LOG can turn up — e.g. `just install-debug`
     // runs the applet with RUST_LOG=...debug + WAYLAND_DEBUG=1 to capture the
