@@ -8,7 +8,7 @@ use cosmic::widget::{button, container, dropdown, row, settings, slider, space, 
 use cosmic::{Element, Task, surface};
 
 use cosmic::Apply;
-use cosmic_config::ConfigSet;
+use cosmic_config::{ConfigGet, ConfigSet};
 use cosmic_panel_config::{
     AutoHide, CosmicPanelBackground, CosmicPanelConfig, CosmicPanelContainerConfig,
     CosmicPanelOuput, PanelAnchor, PanelSize,
@@ -92,6 +92,13 @@ pub trait PanelPage {
     fn applets_page_id(&self) -> &'static str;
 }
 
+/// Mesmerize's panel: the applets of the middle section in a popout. Not part of COSMIC's own panel settings.
+const CENTER_POPOUT: &str = "center_popout";
+
+fn center_popout_on(page: &PageInner) -> bool {
+    page.config_helper.as_ref().is_some_and(|c| c.get(CENTER_POPOUT).unwrap_or(false))
+}
+
 pub(crate) fn behavior_and_position<
     P: page::Page<crate::pages::Message> + PanelPage,
     T: Fn(Message) -> crate::pages::Message + Copy + Send + Sync + 'static,
@@ -103,6 +110,7 @@ pub(crate) fn behavior_and_position<
         autohide_label = p.autohide_label();
         position = fl!("panel-behavior-and-position", "position");
         display = fl!("panel-behavior-and-position", "display");
+        center_popout = fl!("panel-behavior-and-position", "center-popout");
     });
 
     Section::default()
@@ -146,6 +154,11 @@ pub(crate) fn behavior_and_position<
                         move |a| crate::app::Message::PageMessage(msg_map(a)),
                     ),
                 ))
+                .add(
+                    settings::item::builder(&descriptions[center_popout])
+                        .description(fl!("panel-behavior-and-position", "center-popout-desc"))
+                        .toggler(center_popout_on(page), Message::CenterPopout),
+                )
                 .apply(Element::from)
                 .map(msg_map)
         })
@@ -424,6 +437,7 @@ pub enum Message {
     PanelSizeCommit,
     Appearance(usize),
     ExtendToEdge(bool),
+    CenterPopout(bool),
     OpacityRequest(f32),
     OpacityApply,
     OutputAdded(String, WlOutput),
@@ -468,6 +482,7 @@ impl PageInner {
                     if let Err(err) = default.write_entry(config) {
                         tracing::error!(?err, "Error resetting panel config.");
                     }
+                    _ = config.set(CENTER_POPOUT, false);
                     self.size.clone_from(&default.size);
                     self.system_default = Some(default.clone());
                     self.panel_config.clone_from(&self.system_default);
@@ -555,6 +570,11 @@ impl PageInner {
             }
             Message::ExtendToEdge(enabled) => {
                 _ = panel_config.set_expand_to_edges(helper, enabled);
+            }
+            Message::CenterPopout(enabled) => {
+                if let Err(err) = helper.set(CENTER_POPOUT, enabled) {
+                    tracing::error!(?err, "Failed to save the panel's popout setting.");
+                }
             }
             Message::OpacityRequest(opacity) => {
                 panel_config.opacity = opacity;

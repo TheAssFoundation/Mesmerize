@@ -527,6 +527,8 @@ panel-behavior-and-position = Behavior and positions
     .dock-autohide = Automatically hide dock
     .position = Position on screen
     .display = Show on display
+    .center-popout = Middle applets in a popout
+    .center-popout-desc = One button opens the applets of the middle section. Applets on the sides stay in view.
 
 panel-style = Style
     .anchor-gap = Gap between panel and screen edges
