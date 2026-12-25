@@ -120,6 +120,8 @@ pub use self::menu::*;
 mod moving;
 pub use self::moving::SeatMoveGrabState;
 mod delay;
+mod toplevel_drag;
+pub use self::toplevel_drag::ToplevelDragGrab;
 
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,6 +675,20 @@ impl MoveGrab {
             serial,
             start_data,
         ))
+    }
+
+    /// Moves the window along with something that isn't this grab itself.
+    pub fn follow(&mut self, state: &mut State, location: Point<f64, Logical>) {
+        if let MoveGrab::Move(m) = self {
+            m.update_location(state, location);
+        }
+    }
+
+    /// Shows the window in its own size, also when it comes from or goes to a tiling workspace.
+    pub fn keep_size(&mut self) {
+        if let MoveGrab::Move(m) = self {
+            m.keep_size();
+        }
     }
 
     pub fn is_tiling_grab(&self) -> bool {

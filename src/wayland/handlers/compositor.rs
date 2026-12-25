@@ -287,6 +287,13 @@ impl CompositorHandler for State {
             refresh_preferred(self, Some(surface));
         }
 
+        // A window that leaves while it is dragged along must not end the drag.
+        if with_renderer_surface_state(surface, |state| state.buffer().is_none()).unwrap_or(false)
+            && self.toplevel_drag_lost(surface, true)
+        {
+            return;
+        }
+
         let mut shell = self.common.shell.write();
 
         // schedule a new render
@@ -412,6 +419,11 @@ impl State {
             {
                 let window = pending.surface.clone();
                 window.on_commit();
+                std::mem::drop(shell);
+                if self.toplevel_drag_map(surface) {
+                    return true;
+                }
+                shell = self.common.shell.write();
                 let res = shell.map_window(
                     &window,
                     &mut self.common.toplevel_info_state,
