@@ -41,6 +41,7 @@ struct Pane {
     clear: Option<f32>,
     /// How much of the backdrop above the pane is on the display, in px.
     above: f32,
+    magnify: f32,
 }
 
 fn matrix(m: [f32; 9]) -> UniformValue {
@@ -49,7 +50,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
 
 impl Pane {
     fn new(material: Option<Material>) -> Self {
-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4 }
+        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4, magnify: 2.0 }
     }
 
     /// The pane over `backdrop`, which reaches `margin` px further on every side.
@@ -72,8 +73,8 @@ impl Pane {
             ("corner_radius", UniformValue::_4f(radius, radius, radius, radius)),
             ("input_to_geo", matrix(to_geo)),
             ("noise", UniformValue::_1f(0.0)),
-            ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
-            ("lens2", UniformValue::_4f(2.0, 0.0, 0.0, m)),
+            ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12 * self.refraction), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
+            ("lens2", UniformValue::_4f(self.magnify, 0.0, 0.0, m)),
             ("lens3", UniformValue::_4f(1.0, if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
             ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
@@ -657,4 +658,64 @@ fn times_at_4k() {
         let layers = material.map_or(0, |m| m.layers());
         println!("4K {:<20} {kept:.3} ms, worked out in place {direct:.3} ms, {layers} textures", pane.name());
     }
+}
+
+/// A blurred grid of 40 px: shows every bend.
+fn grid(w: i32, h: i32) -> Vec<[f32; 4]> {
+    let line = |v: i32| (1.0 - (((v % 40) as f32 - 20.0).abs() - 2.0).max(0.0) / 5.0).max(0.0);
+    (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y, line(x).max(line(y)))))
+        .map(|(x, _, l)| [0.10 + 0.25 * x as f32 / w as f32 + 0.7 * l, 0.22 + 0.65 * l, 0.45 + 0.3 * l, 1.0])
+        .collect()
+}
+
+/// The Refraction and Magnify settings show on a window and on a panel, each at any value of the other. The two pull
+/// opposite ways: with magnify at 2, refraction could once be turned all the way without a visible change at the rim.
+/// `REFRACTION_PICTURES=DIR` writes the panes.
+#[test]
+#[ignore = "requires EGL"]
+fn refraction_and_magnify_each_show() {
+    let _guard = common::lock();
+    Gpu::on_every_node(|_, gpu| {
+        for (key, size) in [None, Some("alexandrite"), Some("moldavite")].into_iter().flat_map(|key| [(key, (900, 600)), (key, (900, 48))]) {
+            let backdrop = grid(size.0 + 100, size.1 + 100);
+            let mut at = |refraction: f32, magnify: f32| {
+                gpu.table = table();
+                let material = key.and_then(Material::from_key);
+                let clear = key.is_none().then_some(refraction);
+                let pane = Pane { size, margin: 50, refraction: refraction / 0.12, clear, magnify, ..Pane::new(material) };
+                let picture = pane.draw(gpu, &backdrop, 1).0;
+                if let Ok(dir) = std::env::var("REFRACTION_PICTURES") {
+                    let mut out = format!("P6\n{} {}\n255\n", size.0 + 100, size.1 + 100).into_bytes();
+                    let seen = picture.iter().zip(&backdrop).flat_map(|(p, b)| [0, 1, 2].map(|i| p[i] + b[i] * (1.0 - p[3])));
+                    out.extend(seen.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+                    std::fs::write(format!("{dir}/{}-{}-{refraction}-{magnify}.ppm", key.unwrap_or("clear"), size.1), out).unwrap();
+                }
+                picture
+            };
+            let mut rim_change = |a: (f32, f32), b: (f32, f32)| {
+                let (a, b) = (at(a.0, a.1), at(b.0, b.1));
+                let band = (0.12 * size.1 as f32) as i32;
+                let (mut n, mut changed) = (0, 0);
+                for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+                    let (x, y) = (i as i32 % (size.0 + 100) - 50, i as i32 / (size.0 + 100) - 50);
+                    let depth = x.min(y).min(size.0 - 1 - x).min(size.1 - 1 - y);
+                    if (0..=band).contains(&depth) {
+                        n += 1;
+                        changed += i32::from((0..3).any(|i| (a[i] - b[i]).abs() > 0.05));
+                    }
+                }
+                changed as f32 / n as f32
+            };
+            for magnify in [1.0, 1.5, 2.0] {
+                let part = rim_change((0.0, magnify), (0.3, magnify));
+                println!("{key:?} {size:?} magnify {magnify}: refraction 0 to 0.3 changes {:.0} % of the rim", 100.0 * part);
+                assert!(part > if magnify > 1.2 { 0.5 } else { 0.35 }, "{key:?} {size:?}, magnify {magnify}: refraction does nothing, {part}");
+            }
+            let pane = |a: Vec<[f32; 4]>, b: Vec<[f32; 4]>| a.iter().zip(&b).filter(|(a, b)| (0..3).any(|i| (a[i] - b[i]).abs() > 0.05)).count();
+            let part = pane(at(0.12, 1.0), at(0.12, 2.0)) as f32 / (size.0 * size.1) as f32;
+            println!("{key:?} {size:?}: magnify 1 to 2 changes {:.0} % of the pane", 100.0 * part);
+            assert!(part > 0.15, "{key:?} {size:?}: magnify does nothing, {part}");
+        }
+    });
 }

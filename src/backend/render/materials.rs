@@ -240,10 +240,11 @@ const STAGE: &str = r"    {
         } else {
             box = mat_box(p, 0.5 * geo_size, corner_radius);
         }
-        // Magnify and tilt, as for the lens: where the pane looks into the copy.
+        // Magnify, tilt and refraction, as for the lens: where the pane looks into the copy.
         vec2 b = 0.5 * geo_size;
         float depth = lens3.y > 0.5 ? 1.0e6 : lens_depth(p, b, corner_radius);
-        vec2 shift = lens_limit(p, b, lens_magnify(p, b, depth));
+        vec2 bend = lens3.y > 0.5 ? vec2(0.0) : lens_bend(p, b, corner_radius, max(depth, 0.0));
+        vec2 shift = lens_limit(p, b, lens_magnify(p, b, depth) + bend);
         // All lengths by the same factor: a larger pane seen from further away.
         float grain = lens3.w;
         vec2 cut = vec2(0.0);

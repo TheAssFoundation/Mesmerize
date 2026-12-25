@@ -26,12 +26,8 @@
             bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * across;
         } else {
             float d = max(lens_depth(p, b, corner_radius), 0.0);
-            float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
-            float amount = (edge * lens.x + pow(edge, 10.0) * lens.y) * short_side;
-            // Eased towards the end of the copy instead of cut there: a cut smears its last pixels over the rim.
-            float reach = d + 0.9 * lens2.w;
             base = lens_magnify(p, b, d);
-            bend = lens_outward(p, b, corner_radius) * amount * reach / max(amount + reach, 0.0001);
+            bend = lens_bend(p, b, corner_radius, d);
         }
         vec2 chroma = bend * lens.w;
         color = texture2D(tex, v_coords + lens_limit(p, b, base + bend) * tex_per_px);

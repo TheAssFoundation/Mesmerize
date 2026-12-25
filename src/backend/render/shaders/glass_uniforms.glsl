@@ -91,13 +91,25 @@ vec2 lens_outward(vec2 p, vec2 b, vec4 radii) {
 }
 
 // Where a pane at `p` looks into the copy because of magnify and tilt, relative to `p`. The enlarged part has the
-// outline of the pane: nothing moves at the rim, all of it from a quarter of the short side on.
+// outline of the pane: nothing moves at the rim, all of it from a quarter of the short side further in. With refraction
+// it begins inside the bevel: there the two pull opposite ways and would cancel each other.
 vec2 lens_magnify(vec2 p, vec2 b, float depth) {
     float short_side = 2.0 * min(b.x, b.y);
     vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * short_side;
     // In a long pane the shift levels off: at the ends of a panel it would be hundreds of pixels within a rim of ten.
     vec2 from_middle = p / sqrt(1.0 + p * p / (short_side * short_side));
-    return from_middle * (1.0 / lens2.x - 1.0) * smoothstep(0.0, 0.25 * short_side, depth) - tilt;
+    float begin = lens.z * short_side * clamp(lens.x / 0.3, 0.0, 1.0);
+    return from_middle * (1.0 / lens2.x - 1.0) * smoothstep(begin, 0.25 * short_side + 0.5 * begin, depth) - tilt;
+}
+
+// How far a pane bends what is behind it at `p`, `d` deep: outwards, most at the rim.
+vec2 lens_bend(vec2 p, vec2 b, vec4 radii, float d) {
+    float short_side = 2.0 * min(b.x, b.y);
+    float edge = 1.0 - smoothstep(0.0, max(lens.z * short_side, 1.0), d);
+    float amount = (edge * lens.x + pow(edge, 10.0) * lens.y) * short_side;
+    // Eased towards the end of the copy instead of cut there: a cut smears its last pixels over the rim.
+    float reach = 0.5 * d + 0.9 * lens2.w;
+    return lens_outward(p, b, radii) * amount * reach / max(amount + reach, 0.0001);
 }
 
 // No sample leaves the blurred copy, and what would lie beyond the edge of the display is mirrored there: a cut would

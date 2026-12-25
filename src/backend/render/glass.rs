@@ -24,7 +24,7 @@ const BEVEL_WIDTH: f32 = 0.12;
 /// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
 const REFRACTION: f32 = 0.12;
 const MAX_REFRACTION: f32 = 0.3;
-/// How much the inside of a pane enlarges what is behind it. Not a setting (owner, 25 December 2026).
+/// How much the inside of a pane enlarges what is behind it, unless the user has set it.
 const MAGNIFY: f32 = 2.0;
 /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
 const ABERRATION: f32 = 0.2;
@@ -54,6 +54,8 @@ pub struct Glass {
     /// The same for the panel and the dock, where their own setting differs from the desktop's.
     pub panels_dark: [Option<bool>; 2],
     pub refraction: f32,
+    /// How much the inside enlarges what is behind it, 0.5 to 2.
+    pub magnify: f32,
     pub tilt_x: f32,
     pub tilt_y: f32,
     /// Colour fringe (chromatic aberration) at the rim, 0 to 1.
@@ -134,6 +136,7 @@ impl Default for Glass {
             dark: true,
             panels_dark: [None; 2],
             refraction: REFRACTION,
+            magnify: MAGNIFY,
             tilt_x: 0.0,
             tilt_y: 0.0,
             aberration: ABERRATION,
@@ -221,7 +224,7 @@ impl Glass {
         let margin = if self.material.is_some() || self.lens { margin.max(0.0) } else { 0.0 };
         (
             [self.refraction, BEVEL_DEPTH, BEVEL_WIDTH, self.aberration],
-            [MAGNIFY, self.tilt_x, self.tilt_y, margin],
+            [self.magnify, self.tilt_x, self.tilt_y, margin],
         )
     }
 }
@@ -252,6 +255,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
         panels_dark: PANELS.map(panel_dark),
         refraction: number("refraction", 0.0, MAX_REFRACTION, d.refraction),
+        magnify: number("magnify", 0.5, 2.0, d.magnify),
         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
         aberration: number("aberration", 0.0, 1.0, d.aberration),
@@ -384,15 +388,15 @@ mod tests {
 
     #[test]
     fn values_are_read_and_clamped() {
-        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.41"), ("magnify", "0.5"), ("tilt_x", "-3.5")]);
-        assert_eq!((glass.lens, glass.refraction, glass.tilt_x), (true, 0.3, -3.5));
-        // no longer a setting: a value left behind by an older applet is ignored
-        assert_eq!(glass.uniforms(10.0).1[0], MAGNIFY);
+        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.41"), ("magnify", "9"), ("tilt_x", "-3.5")]);
+        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.3, 2.0, -3.5));
+        assert_eq!(from(&[("magnify", "1.25")]).uniforms(10.0).1[0], 1.25);
+        assert_eq!(from(&[]).uniforms(10.0).1[0], MAGNIFY);
     }
 
     #[test]
     fn rubbish_falls_back_to_the_default() {
-        let glass = from(&[("refraction", "NaN"), ("tilt_y", "")]);
+        let glass = from(&[("refraction", "NaN"), ("magnify", "wide"), ("tilt_y", "")]);
         assert_eq!(glass, Glass::default());
     }
 
