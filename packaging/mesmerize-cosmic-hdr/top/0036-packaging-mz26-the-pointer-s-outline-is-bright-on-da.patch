@@ -1,0 +1,34 @@
+From f84766a1b6dda8ecbe4749844743380930cdc498 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:49:03 -0500
+Subject: [PATCH] packaging: mz26 (the pointer's outline is bright on dark)
+
+---
+ packaging/arch-mesmerize/PKGBUILD | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 0cecd6ed5..246627e79 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz25
++pkgver=1.12.0+hdr1.mz26
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -54,7 +54,7 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-7f3ccc43f644c288c44a6703d9088ea067c53b58}
++_comp=${COSMIC_HDR_COMP:-f9f52f13a003dfda198a30243aeb4f223fcc1aaa}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ _smithay=${COSMIC_HDR_SMITHAY:-4178bc905fb1cd248ed1f2665c83d561b76a5342}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+-- 
+2.98.0
+

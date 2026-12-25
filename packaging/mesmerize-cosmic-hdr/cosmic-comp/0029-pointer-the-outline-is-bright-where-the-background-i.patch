@@ -1,0 +1,373 @@
+From f9f52f13a003dfda198a30243aeb4f223fcc1aaa Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:48:59 -0500
+Subject: [PATCH] pointer: the outline is bright where the background is dark,
+ so that dark stones stay visible
+
+---
+ cosmic-comp-color/tests/material_shaders.rs   | 61 ++++++++++++++-----
+ src/backend/render/cursor.rs                  | 17 +++---
+ src/backend/render/materials.rs               |  2 +
+ src/backend/render/pointer_glass.rs           | 35 ++++++++++-
+ .../render/shaders/glass_uniforms.glsl        | 34 +++++++----
+ src/backend/render/shaders/lens.glsl          |  2 +
+ src/backend/render/wayland/blur_effect.rs     | 13 ++--
+ 7 files changed, 121 insertions(+), 43 deletions(-)
+
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+index 62e970536..8743a6101 100644
+--- a/cosmic-comp-color/tests/material_shaders.rs
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -365,6 +365,19 @@ fn clear_glass_follows_the_outline_of_the_pane() {
+     assert!(count > 0);
+ }
+ 
++/// The outline of the arrow, as from its picture.
++fn arrow() -> pointer_glass::Mask {
++    let corners = [(0.02, 0.03), (0.76, 0.37), (0.81, 0.60), (0.66, 0.96), (0.30, 0.97), (0.09, 0.84)].map(|(x, y)| (48.0 * x, 48.0 * y));
++    let inside = |x: f32, y: f32| (0..6).all(|i| {
++        let ((ax, ay), (bx, by)) = (corners[i], corners[(i + 1) % 6]);
++        (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0.0
++    });
++    let picture: Vec<u8> = (0..48 * 48)
++        .flat_map(|i| if inside((i % 48) as f32 + 0.5, (i / 48) as f32 + 0.5) { [255; 4] } else { [0; 4] })
++        .collect();
++    pointer_glass::mask(&picture, 48)
++}
++
+ /// The pointer's body is the chosen stone, cut to the arrow's outline.
+ #[test]
+ #[ignore = "requires EGL"]
+@@ -375,6 +388,7 @@ fn the_pointer_is_made_of_every_material() {
+         for material in Material::all() {
+             let pane = Pane { size: (48, 48), margin: 20, pointer: true, baked: false, ..Pane::new(Some(material)) };
+             let wallpaper = pane.wallpaper();
++            gpu.mask = Some((arrow().rgba, (48, 48)));
+             let picture = pane.draw(gpu, &wallpaper, 1).0;
+             pane.save(&picture);
+             let at = |x: i32, y: i32| picture[((y + 20) * 88 + x + 20) as usize];
+@@ -433,10 +447,10 @@ fn every_pointer_shape_is_glass() {
+         let glasses = [None, Some("moldavite"), Some("labradorite"), Some("jade"), Some("obsidian"), Some("ruby"), Some("patina"), Some("milky-opal")];
+         for key in glasses {
+             gpu.table = table();
+-            let mut sheet: Vec<Vec<[f32; 3]>> = Vec::new();
++            let mut sheets: [Vec<Vec<[f32; 3]>>; 3] = Default::default();
++            let mut least = [1f32; 2];
+             for (name, picture) in &shapes {
+                 let mask = pointer_glass::mask(picture, size);
+-                gpu.mask = Some((mask.rgba.clone(), (size as i32, size as i32)));
+                 let pane = Pane {
+                     size: (size as i32, size as i32),
+                     margin: 20,
+@@ -446,11 +460,14 @@ fn every_pointer_shape_is_glass() {
+                     clear: key.is_none().then_some(0.12),
+                     ..Pane::new(key.and_then(Material::from_key))
+                 };
+-                let wallpaper = pane.wallpaper();
+-                let body = pane.draw(gpu, &wallpaper, 1).0;
+                 let mut relief = picture.clone();
++                pointer_glass::without_outline(&mut relief, &mask);
+                 pointer_glass::relief(&mut relief, if key.is_some() { 0.08 } else { 0.34 });
+-                let mut changed = (0, 0);
++                for flat in [None, Some(0.2), Some(0.95)] {
++                gpu.mask = Some((mask.rgba.clone(), (size as i32, size as i32)));
++                let wallpaper = flat.map_or_else(|| pane.wallpaper(), |g: f32| vec![[g, g, g, 1.0]; 88 * 88]);
++                let body = pane.draw(gpu, &wallpaper, 1).0;
++                let (mut changed, mut clear_of) = ((0, 0), (0, 0));
+                 let mut tile = Vec::new();
+                 for (i, (glass, behind)) in body.iter().zip(&wallpaper).enumerate() {
+                     let (x, y) = ((i % 88) as i32 - 20, (i / 88) as i32 - 20);
+@@ -458,36 +475,51 @@ fn every_pointer_shape_is_glass() {
+                     let at = if inside { (y * 48 + x) as usize * 4 } else { 0 };
+                     let alpha = if inside { picture[at + 3] } else { 0 };
+                     assert!(glass.iter().all(|c| c.is_finite()), "{name}");
+-                    if alpha < 80 {
+-                        assert!(glass[3] < 0.01, "{name}, {key:?}: glass outside the shape at {x}, {y}");
+-                    } else if alpha == 255 {
++                    assert!(glass[3] <= f32::from(alpha) / 255.0 + 0.01, "{name}, {key:?}: glass outside the shape at {x}, {y}");
++                    if alpha == 255 {
+                         assert!(glass[3] > 0.99, "{name}, {key:?}: a hole at {x}, {y}: {}", glass[3]);
+                         let far = (0..3).map(|i| (glass[i] - behind[i]).abs()).fold(0.0, f32::max);
+                         changed = (changed.0 + 1, changed.1 + usize::from(far > 0.02));
+                     }
+                     let top = if inside { [2, 1, 0, 3].map(|c| f32::from(relief[at + c]) / 255.0) } else { [0.0; 4] };
+-                    tile.push([0, 1, 2].map(|i| {
++                    let seen = [0, 1, 2].map(|i| {
+                         let under = glass[i] + behind[i] * (1.0 - glass[3]);
+                         top[i] + under * (1.0 - top[3])
+-                    }));
++                    });
++                    if alpha > 100 {
++                        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
++                        let apart = (lum(seen) - lum([behind[0], behind[1], behind[2]])).abs();
++                        clear_of = (clear_of.0 + 1, clear_of.1 + usize::from(apart > 0.3));
++                    }
++                    tile.push(seen);
++                }
++                if let Some(flat) = flat {
++                    // the outline alone makes the shape readable, whatever the stone
++                    let part = clear_of.1 as f32 / clear_of.0 as f32;
++                    least[usize::from(flat > 0.5)] = least[usize::from(flat > 0.5)].min(part);
++                    assert!(part > 0.12, "{name}, {key:?}: lost on {flat}, {part:.2} of it stands out");
+                 }
+-                if key.is_some() {
++                if key.is_some() && flat.is_none() {
+                     assert!(changed.1 * 2 > changed.0, "{name}, {key:?}: looks like the wallpaper, {changed:?}");
+                 }
+                 gone += 1;
+-                sheet.push(tile);
++                sheets[flat.map_or(0, |g| 1 + usize::from(g > 0.5))].push(tile);
++                }
+             }
++            println!("{key:?}: at least {:.0} % of a shape stands out on dark, {:.0} % on light", 100.0 * least[0], 100.0 * least[1]);
+             if let Ok(dir) = std::env::var("SHAPE_PICTURES") {
++                for (sheet, on) in sheets.iter().zip(["wallpaper", "dark", "light"]) {
+                 let rows = sheet.len().div_ceil(columns);
+                 let mut out = format!("P6\n{} {}\n255\n", 88 * columns, 88 * rows).into_bytes();
+                 for (y, x) in (0..88 * rows).flat_map(|y| (0..88 * columns).map(move |x| (y, x))) {
+                     let pixel = sheet.get(y / 88 * columns + x / 88).map_or([0.0; 3], |tile| tile[y % 88 * 88 + x % 88]);
+                     out.extend(pixel.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+                 }
+-                std::fs::write(format!("{dir}/{}.ppm", key.unwrap_or("clear")), out).unwrap();
++                std::fs::write(format!("{dir}/{}-{on}.ppm", key.unwrap_or("clear")), out).unwrap();
++                }
+             }
+         }
+-        assert_eq!(gone, glasses.len() * shapes.len());
++        assert_eq!(gone, 3 * glasses.len() * shapes.len());
+     });
+     assert!(count > 0);
+ }
+@@ -511,6 +543,7 @@ fn the_labradorite_pointer_always_flashes() {
+         let wallpaper = at(0.0).wallpaper();
+         let mut least = f32::MAX;
+         for step in 0..=20 {
++            gpu.mask = Some((arrow().rgba, (48, 48)));
+             let picture = at(step as f32 / 10.0 - 1.0).draw(gpu, &wallpaper, 1).0;
+             let body: Vec<_> = picture.iter().filter(|p| p[3] > 0.99).collect();
+             let blue = body.iter().filter(|p| p[2] > 0.45 && p[2] > p[0] + 0.15).count();
+diff --git a/src/backend/render/cursor.rs b/src/backend/render/cursor.rs
+index f2eef5f68..69c0acfb5 100644
+--- a/src/backend/render/cursor.rs
++++ b/src/backend/render/cursor.rs
+@@ -615,19 +615,16 @@ struct CachedFrame {
+     key: (Shape, u32, usize),
+     image: Image,
+     /// Mesmerize: the outline for the glass body, and its texture in the renderer that drew it last.
+-    mask: Option<pointer_glass::Mask>,
++    mask: Option<(pointer_glass::Mask, bool)>,
+     mask_texture: Option<(ContextId<GlesTexture>, GlesTexture)>,
+     buffer: MemoryRenderBuffer,
+     unmagnified: bool,
+ }
+ 
+ impl CachedFrame {
+-    /// The outline texture and thickness for the glass body: `Some(None)` for the arrow, which needs none, `None` if
+-    /// there is no texture to be had.
+-    fn mask_for<R: AsGlowRenderer>(&mut self, renderer: &mut R) -> Option<Option<(GlesTexture, f32)>> {
+-        let Some(mask) = &self.mask else {
+-            return Some(None);
+-        };
++    /// The outline texture for the glass body, and how thick the shape is unless it is the arrow.
++    fn mask_for<R: AsGlowRenderer>(&mut self, renderer: &mut R) -> Option<(GlesTexture, Option<f32>)> {
++        let (mask, arrow) = self.mask.as_ref()?;
+         let context = renderer.glow_renderer().context_id();
+         if self.mask_texture.as_ref().is_none_or(|(id, _)| *id != context) {
+             let size = Size::from((self.image.width as i32, self.image.height as i32));
+@@ -636,7 +633,7 @@ impl CachedFrame {
+                 .ok()?;
+             self.mask_texture = Some((context, texture));
+         }
+-        self.mask_texture.as_ref().map(|(_, texture)| Some((texture.clone(), mask.thickness)))
++        self.mask_texture.as_ref().map(|(_, texture)| (texture.clone(), (!arrow).then_some(mask.thickness)))
+     }
+ }
+ 
+@@ -1024,12 +1021,14 @@ pub fn draw_cursor<R>(
+                 };
+                 let mut mask = None;
+                 if let Some(body) = kite {
++                    let outline = pointer_glass::mask(&image.pixels_rgba, image.width as usize);
++                    pointer_glass::without_outline(&mut image.pixels_rgba, &outline);
+                     if arrow {
+                         glass::kite_image(&mut image.pixels_rgba, body);
+                     } else {
+-                        mask = Some(pointer_glass::mask(&image.pixels_rgba, image.width as usize));
+                         pointer_glass::relief(&mut image.pixels_rgba, body);
+                     }
++                    mask = Some((outline, arrow));
+                 }
+                 let actual_scale = (image.size / state.size()).max(1);
+                 let buffer = MemoryRenderBuffer::from_slice(
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+index e31c61172..59f356327 100644
+--- a/src/backend/render/materials.rs
++++ b/src/backend/render/materials.rs
+@@ -262,6 +262,8 @@ const BAKE_STAGE: &str = r"    gl_FragColor = mat_bake(v_coords * geo_size);
+ 
+ const FINISH: &str = r"    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
+     color *= lens3.x;
++    if (lens3.y > 0.5)
++        color = pointer_outline(color, (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size, geo_size, texture2D(tex, v_coords));
+ ";
+ 
+ #[cfg(test)]
+diff --git a/src/backend/render/pointer_glass.rs b/src/backend/render/pointer_glass.rs
+index bdb5bdac6..d60750f16 100644
+--- a/src/backend/render/pointer_glass.rs
++++ b/src/backend/render/pointer_glass.rs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+-//! The glass body of the pointer shapes other than the arrow (whose outline is in glass_uniforms.glsl): the outline
+-//! is read from the shape's own picture, so every shape, badge and animation frame of the theme has one.
++//! The glass body of the pointer: the outline is read from the shape's own picture, so every shape, badge and
++//! animation frame of the theme has one. (The facets of the arrow are in glass_uniforms.glsl.)
+ //!
+ //! Only `std` here: `cosmic-comp-color/tests/material_shaders.rs` draws these on the GPU.
+ 
+@@ -90,6 +90,23 @@ pub fn mask(bgra: &[u8], width: usize) -> Mask {
+     Mask { rgba, thickness: thickness.min(1.0) }
+ }
+ 
++/// Take the dark outline off a shape's picture: the shader draws it (`pointer_outline` in glass_uniforms.glsl), dark or
++/// bright, as what is behind the pointer needs. To be done before `relief`; what is bright there stays.
++pub fn without_outline(bgra: &mut [u8], mask: &Mask) {
++    for (pixel, mask) in bgra.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
++        let ramp = |lo: f32, hi: f32, x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
++        let rim = 1.0 - ramp(0.35, 0.90, 12.0 * f32::from(mask[0]) / 255.0);
++        let a = f32::from(pixel[3]) / 255.0;
++        if rim > 0.0 && a > 0.0 {
++            let lum = (0.2126 * f32::from(pixel[2]) + 0.7152 * f32::from(pixel[1]) + 0.0722 * f32::from(pixel[0])) / 255.0 / a;
++            let keep = 1.0 - rim * (1.0 - ramp(0.42, 0.55, lum));
++            for channel in pixel.iter_mut() {
++                *channel = (f32::from(*channel) * keep).round() as u8;
++            }
++        }
++    }
++}
++
+ /// Take the painted colour out of a shape's picture and keep its relief: dark outlines and badges, bright edges and
+ /// facet lines, a little shade. `bgra`: premultiplied B, G, R, A bytes; `body`: how much of the light and shade stays.
+ pub fn relief(bgra: &mut [u8], body: f32) {
+@@ -134,6 +151,20 @@ mod tests {
+         assert!(super::mask(&[], 0).rgba.is_empty());
+     }
+ 
++    #[test]
++    fn the_outline_goes_and_a_badge_and_bright_edges_stay() {
++        // a black disc with one bright pixel on its rim
++        let mut px = picture(48, 48, |x, y| (x as f32 - 23.5).hypot(y as f32 - 23.5) < 16.0);
++        px.chunks_exact_mut(4).for_each(|p| p[..3].fill(0));
++        let rim = (24 * 48 + 8) * 4;
++        px[rim..rim + 4].fill(255);
++        let mask = mask(&px, 48);
++        without_outline(&mut px, &mask);
++        assert_eq!(px[rim..rim + 4], [255; 4]);
++        assert_eq!(px[(24 * 48 + 39) * 4 + 3], 0);
++        assert_eq!(px[(24 * 48 + 24) * 4..][..4], [0, 0, 0, 255]);
++    }
++
+     #[test]
+     fn the_relief_has_no_colour_and_keeps_outline_and_badge() {
+         // coral body, dark outline, bright edge, nothing; premultiplied B, G, R, A
+diff --git a/src/backend/render/shaders/glass_uniforms.glsl b/src/backend/render/shaders/glass_uniforms.glsl
+index 716876d56..38414a8fa 100644
+--- a/src/backend/render/shaders/glass_uniforms.glsl
++++ b/src/backend/render/shaders/glass_uniforms.glsl
+@@ -36,21 +36,33 @@ vec3 kite_shape(vec2 q, vec2 size) {
+     return vec3(d, n);
+ }
+ 
+-// The outline of every other pointer shape, from its picture (pointer_glass.rs).
++// The outline of the pointer, from its picture (pointer_glass.rs).
+ uniform sampler2D glass_mask;
+ 
+-// The pointer shape at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
+-vec4 pointer_shape(vec2 q, vec2 size) {
+-    if (lens3.y < 1.5) {
+-        vec3 kite = kite_shape(q, size);
+-        return vec4(kite, smoothstep(-0.5, 0.5, kite.x));
+-    }
++// The mask at `q`; its alpha is how much of the pixel the pointer covers.
++vec4 pointer_mask(vec2 q, vec2 size) {
+     vec2 uv = q / size;
+     vec2 in_picture = step(vec2(0.0), uv) * step(uv, vec2(1.0));
+-    vec4 mask = texture2D(glass_mask, uv);
+-    // below the dark outline the glass ends a little earlier than the picture, so that no rim of it shows outside
+-    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0,
+-        smoothstep(0.35, 0.95, mask.a) * in_picture.x * in_picture.y);
++    return texture2D(glass_mask, uv) * vec4(1.0, 1.0, 1.0, in_picture.x * in_picture.y);
++}
++
++// The pointer shape at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
++vec4 pointer_shape(vec2 q, vec2 size) {
++    vec4 mask = pointer_mask(q, size);
++    if (lens3.y < 1.5) return vec4(kite_shape(q, size), mask.a);
++    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0, mask.a);
++}
++
++// The pointer's outline over its body `color` (premultiplied): dark, and bright where `behind` is dark, or a dark
++// stone would be lost there. In 24ths of the picture, as `outline` in pointer_glass.rs.
++vec4 pointer_outline(vec4 color, vec2 q, vec2 size, vec4 behind) {
++    vec4 mask = pointer_mask(q, size);
++    float inside = 12.0 * mask.r;
++    float lum = dot(behind.rgb / max(behind.a, 0.02), vec3(0.2126, 0.7152, 0.0722));
++    float on_dark = 1.0 - smoothstep(0.38, 0.50, lum);
++    float dark = (1.0 - smoothstep(0.35, 0.90, inside)) * (1.0 - on_dark);
++    float light = 0.85 * (1.0 - smoothstep(0.60, 1.40, inside)) * on_dark;
++    return mix(color, vec4(vec3(0.92 * light / max(dark + light, 0.001)), 1.0) * mask.a, dark + light);
+ }
+ 
+ // How far across a pointer of short side `short_side` is where it is thickest, on the scale of the arrow (1).
+diff --git a/src/backend/render/shaders/lens.glsl b/src/backend/render/shaders/lens.glsl
+index d0ba64517..34d790826 100644
+--- a/src/backend/render/shaders/lens.glsl
++++ b/src/backend/render/shaders/lens.glsl
+@@ -44,3 +44,5 @@
+     }
+     color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
+     color *= lens3.x * lens_clip;
++    if (lens3.y > 0.5)
++        color = pointer_outline(color, (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size, geo_size, texture2D(tex, v_coords));
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index 8c0a3b77e..a6e685f1a 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -574,28 +574,27 @@ impl BlurElement {
+         )
+     }
+ 
+-    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle, `mask` the outline and
+-    /// thickness of a shape that is not the arrow.
++    /// The glass body of the kite pointer: `geometry` is the pointer image's rectangle, `mask` its outline and
++    /// the thickness of a shape that is not the arrow.
+     pub fn kite<R: ImportAll + AsGlowRenderer>(
+         renderer: &mut R,
+         state: &mut BlurState,
+         geometry: Rectangle<f64, Logical>,
+         output_scale: f64,
+         strength: usize,
+-        mask: Option<(GlesTexture, f32)>,
++        (mask, thickness): (GlesTexture, Option<f32>),
+     ) -> Result<Option<Self>, R::Error> {
+         let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
+-        let look = glass::Look { mask: mask.as_ref().map(|(_, thickness)| *thickness), ..glass::Look::KITE };
+-        let mask = mask.map(|(texture, _)| texture);
++        let look = glass::Look { mask: thickness, ..glass::Look::KITE };
+         // another shape or frame may have the same uniforms
+-        let id = mask.as_ref().map(|texture| texture.tex_id());
++        let id = Some(mask.tex_id());
+         if state.mask != id {
+             state.mask = id;
+             state.commit.increment();
+         }
+         let mut element =
+             Self::internal_look(renderer, state, geometry, &region, output_scale, [0; 4], strength, look)?;
+-        if let Some((element, mask)) = element.as_mut().zip(mask) {
++        if let Some(element) = element.as_mut() {
+             element.textures.push(mask);
+             element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
+         }
+-- 
+2.98.0
+
