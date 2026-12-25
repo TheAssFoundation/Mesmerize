@@ -31,6 +31,7 @@ use crate::{
             output_power::OutputPowerState,
             overlap_notify::OverlapNotifyState,
             session_lock_layer::SessionLockLayerState,
+            tearing_control::TearingControlState,
             toplevel_drag::ToplevelDragState,
             toplevel_info::ToplevelInfoState,
             toplevel_management::{ManagementCapabilities, ToplevelManagementState},
@@ -334,6 +335,7 @@ pub struct Common {
     pub background_effect_state: BackgroundEffectState,
     pub fifo_manager_state: FifoManagerState,
     pub commit_timing_manager_state: CommitTimingManagerState,
+    pub tearing_control_state: TearingControlState,
     pub toplevel_drag_state: ToplevelDragState,
     pub active_toplevel_drag: Option<ActiveToplevelDrag>,
 
@@ -831,6 +833,7 @@ impl State {
         // Mesa only paces with them when it finds both.
         let fifo_manager_state = FifoManagerState::new::<Self>(dh);
         let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
+        let tearing_control_state = TearingControlState::new::<Self>(dh);
         let toplevel_drag_state = ToplevelDragState::new::<Self>(dh);
         XdgSystemBellState::new::<Self>(dh);
         XdgToplevelTagManager::new::<Self>(dh);
@@ -955,6 +958,7 @@ impl State {
                 background_effect_state,
                 fifo_manager_state,
                 commit_timing_manager_state,
+                tearing_control_state,
                 toplevel_drag_state,
                 active_toplevel_drag: None,
                 a11y_state,

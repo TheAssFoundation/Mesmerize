@@ -191,6 +191,8 @@ pub struct SurfaceThreadState {
     /// Why the output is or is not paced, as last logged.
     pace_reason: &'static str,
     frame_callback_seq: usize,
+    /// Frames are shown at once, without waiting for vblank (see `tearing`).
+    tearing: bool,
     /// Start of a drawn frame that had nothing new to show; it counts as shown at the next (estimated) vblank.
     empty_frame: Option<Time<Monotonic>>,
     thread_sender: Sender<SurfaceCommand>,
@@ -741,6 +743,7 @@ fn surface_thread(
         fullscreen_drove: false,
         pace_reason: "",
         frame_callback_seq: 0,
+        tearing: false,
         empty_frame: None,
         thread_sender,
 
@@ -1309,6 +1312,7 @@ impl SurfaceThreadState {
         let _ = self.vblank_frame.take();
 
         // mark last frame completed
+        let tore = compositor.with_compositor(|c| c.frame_tore());
         if let Ok(Some(Some((mut feedback, frames, estimated_presentation_time)))) =
             compositor.frame_submitted()
             && self.mirroring.is_none()
@@ -1345,7 +1349,7 @@ impl SurfaceThreadState {
                 .unwrap()
                 .message(&message, 0);
 
-            let (clock, flags) = if let Some(tp) = presentation_time {
+            let (clock, mut flags) = if let Some(tp) = presentation_time {
                 (
                     tp.into(),
                     wp_presentation_feedback::Kind::Vsync
@@ -1359,6 +1363,10 @@ impl SurfaceThreadState {
                         | wp_presentation_feedback::Kind::HwCompletion,
                 )
             };
+
+            if tore {
+                flags.remove(wp_presentation_feedback::Kind::Vsync);
+            }
 
             let rate = self
                 .output
@@ -1387,7 +1395,12 @@ impl SurfaceThreadState {
 
             feedback.presented(clock, refresh, sequence as u64, flags);
 
-            self.timings.presented(clock);
+            if tore {
+                // Says nothing about when the next vblank is.
+                self.timings.discard_current_frame();
+            } else {
+                self.timings.presented(clock);
+            }
             crate::wayland::handlers::frame_pacing::set_frame_time(
                 &self.output,
                 self.timings.avg_frametime(timings::SAMPLE_TIME_WINDOW),
@@ -1473,7 +1486,12 @@ impl SurfaceThreadState {
         }
 
         let estimated_presentation = self.timings.next_presentation_time(&self.clock);
-        let render_start = self.timings.next_render_time(&self.clock);
+        let render_start = if self.tearing {
+            // There is no vblank to aim for, the newest frame is wanted now.
+            Duration::ZERO
+        } else {
+            self.timings.next_render_time(&self.clock)
+        };
 
         let timer = if render_start.is_zero() {
             trace!("Running late for frame.");
@@ -1567,7 +1585,7 @@ impl SurfaceThreadState {
         let mut additional_frame_flags = FrameFlags::empty();
         let mut remove_frame_flags = FrameFlags::empty();
 
-        let (has_active_fullscreen, fullscreen_drives_refresh_rate, animations_going) = {
+        let (has_active_fullscreen, fullscreen_drives_refresh_rate, fullscreen_asks, animations_going) = {
             let shell = self.shell.read();
             let animations_going = shell.animations_going();
             let output = self.mirroring.as_ref().unwrap_or(&self.output);
@@ -1584,13 +1602,14 @@ impl SurfaceThreadState {
                                 recursive_frame_time_estimation(&self.clock, &surface)
                                     .is_some_and(|dur| dur <= _30_FPS)
                             }),
+                        super::tearing::asks(&fullscreen_surface.surface),
                         animations_going,
                     )
                 } else {
-                    (false, false, animations_going)
+                    (false, false, false, animations_going)
                 }
             } else {
-                (false, false, animations_going)
+                (false, false, false, animations_going)
             }
         };
 
@@ -1603,6 +1622,18 @@ impl SurfaceThreadState {
 
         if self.vrr_mode == AdaptiveSync::Enabled {
             vrr = has_active_fullscreen;
+        }
+
+        let tearing = super::tearing::Frame {
+            fullscreen_asks,
+            vrr,
+            desktop: animations_going || self.mirroring.is_some(),
+        }
+        .may_tear();
+        let tearing = compositor.with_compositor(|c| c.set_tearing(tearing));
+        if tearing != self.tearing {
+            info!(output = self.output.name(), tearing, "Tearing changed");
+            self.tearing = tearing;
         }
 
         color::watch_hdr_content(
