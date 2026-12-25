@@ -673,10 +673,10 @@ index 3ac80f6..0000000
 -}
 diff --git a/src/recovery/engine.rs b/src/recovery/engine.rs
 new file mode 100644
-index 0000000..345632d
+index 0000000..58bf0a5
 --- /dev/null
 +++ b/src/recovery/engine.rs
-@@ -0,0 +1,1010 @@
+@@ -0,0 +1,1066 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The recovery decisions, as a state machine with no I/O and no clock of its
 +//! own: every call is given the current time, and answers with the actions the
@@ -693,6 +693,8 @@ index 0000000..345632d
 +
 +pub const SIGKILL: i32 = 9;
 +pub const SIGTERM: i32 = 15;
++/// What a service waits on (`waiting_on`) while the first ones come up.
++pub const START_ORDER: &str = "start order";
 +const SIGHUP: i32 = 1;
 +const SIGINT: i32 = 2;
 +const SIGQUIT: i32 = 3;
@@ -724,6 +726,8 @@ index 0000000..345632d
 +	pub quarantine_retry_cap_ms: Millis,
 +	/// A started service that is not ready after this long is degraded.
 +	pub ready_timeout_ms: Millis,
++	/// How long the rest of the session waits for the `starts_first` services.
++	pub first_start_ms: Millis,
 +	/// SIGTERM is followed by SIGKILL after this long.
 +	pub stop_timeout_ms: Millis,
 +	/// Time between health probes of one service.
@@ -750,6 +754,7 @@ index 0000000..345632d
 +			quarantine_retry_ms: 300_000,
 +			quarantine_retry_cap_ms: 3_600_000,
 +			ready_timeout_ms: 15_000,
++			first_start_ms: 1_000,
 +			stop_timeout_ms: 3_000,
 +			probe_interval_ms: 15_000,
 +			probe_timeout_ms: 2_000,
@@ -962,6 +967,10 @@ index 0000000..345632d
 +	pub probe: HealthProbe,
 +	/// Other managed services that must be ready first.
 +	pub requires: Vec<String>,
++	/// Started ahead of the rest of the session. The others wait until it is
++	/// ready, but only for `Policy::first_start_ms`: this is an order, not a
++	/// dependency, and a broken service must not hold up the desktop.
++	pub starts_first: bool,
 +	/// Restart when the probe keeps failing. Off: mark degraded and report.
 +	pub restart_on_hang: bool,
 +	/// Exit statuses the service documents as "bad configuration".
@@ -1055,6 +1064,8 @@ index 0000000..345632d
 +	/// Start order, as declared.
 +	order: Vec<String>,
 +	session_ending: bool,
++	/// While the `starts_first` services come up: when the others start anyway.
++	first_start_until: Option<Millis>,
 +	/// The user's switch. Off: a failed service is recorded and reported, and
 +	/// stays down until it is started by hand or the switch is on again.
 +	protection: bool,
@@ -1072,6 +1083,7 @@ index 0000000..345632d
 +			services,
 +			order,
 +			session_ending: false,
++			first_start_until: None,
 +			protection: true,
 +		}
 +	}
@@ -1130,6 +1142,7 @@ index 0000000..345632d
 +				[s.deadline, reset, prolonged]
 +			})
 +			.flatten()
++			.chain(self.first_start_until)
 +			.min()
 +	}
 +
@@ -1186,22 +1199,55 @@ index 0000000..345632d
 +	pub fn start_session(&mut self, now: Millis) -> Vec<Action> {
 +		let mut out = Vec::new();
 +		self.session_ending = false;
-+		for id in self.order.clone() {
-+			let s = &self.services[&id];
-+			if s.desired == Desired::Running
-+				&& matches!(
-+					s.phase,
-+					Phase::Idle
-+						| Phase::Stopped
-+						| Phase::Finished
-+						| Phase::WaitingDependency
-+						| Phase::Quarantined
-+						| Phase::Backoff
-+				) {
++		self.first_start_until = None;
++		let (first, rest): (Vec<String>, Vec<String>) = self
++			.order
++			.iter()
++			.filter(|id| {
++				let s = &self.services[*id];
++				s.desired == Desired::Running
++					&& matches!(
++						s.phase,
++						Phase::Idle
++							| Phase::Stopped
++							| Phase::Finished
++							| Phase::WaitingDependency
++							| Phase::Quarantined
++							| Phase::Backoff
++					)
++			})
++			.cloned()
++			.partition(|id| self.services[id].spec.starts_first);
++		for id in &first {
++			self.launch(id, now, &mut out);
++		}
++		if first.is_empty() {
++			for id in rest {
 +				self.launch(&id, now, &mut out);
++			}
++		} else {
++			self.first_start_until = Some(now + self.policy.first_start_ms);
++			for id in rest {
++				if let Some(s) = self.services.get_mut(&id) {
++					s.waiting_on = vec![START_ORDER.to_string()];
++					s.set(Phase::WaitingDependency, now, None);
++				}
 +			}
 +		}
 +		out
++	}
++
++	/// The `starts_first` services are ready, or have had their time: start
++	/// the rest of the session, in the declared order.
++	fn finish_first_start(&mut self, now: Millis, out: &mut Vec<Action>) {
++		self.first_start_until = None;
++		for id in self.order.clone() {
++			let s = &self.services[&id];
++			if s.phase == Phase::WaitingDependency && s.waiting_on.iter().any(|w| w == START_ORDER)
++			{
++				self.launch(&id, now, out);
++			}
++		}
 +	}
 +
 +	/// A dependency outside the managed set is available again.
@@ -1225,6 +1271,7 @@ index 0000000..345632d
 +	pub fn end_session(&mut self, now: Millis) -> Vec<Action> {
 +		let mut out = Vec::new();
 +		self.session_ending = true;
++		self.first_start_until = None;
 +		let stop_timeout = self.policy.stop_timeout_ms;
 +		for s in self.services.values_mut() {
 +			match s.phase {
@@ -1385,6 +1432,12 @@ index 0000000..345632d
 +			.collect();
 +		for dep in waiting {
 +			self.launch(&dep, now, &mut out);
++		}
++		if self.first_start_until.is_some()
++			&& self.services.values().all(|s| {
++				!s.spec.starts_first || s.desired == Desired::Stopped || s.phase == Phase::Ready
++			}) {
++			self.finish_first_start(now, &mut out);
 +		}
 +		// A dependency is back: quarantined dependants get another go.
 +		let quarantined: Vec<String> = self
@@ -1591,6 +1644,9 @@ index 0000000..345632d
 +	/// Timers.
 +	pub fn tick(&mut self, now: Millis) -> Vec<Action> {
 +		let mut out = Vec::new();
++		if self.first_start_until.is_some_and(|until| now >= until) {
++			self.finish_first_start(now, &mut out);
++		}
 +		let ids: Vec<String> = self.order.clone();
 +		for id in ids {
 +			let reset_due = self.reset_due(&self.services[&id]);
@@ -3186,10 +3242,10 @@ index 0000000..dc72cff
 +}
 diff --git a/src/recovery/services.rs b/src/recovery/services.rs
 new file mode 100644
-index 0000000..f86dc12
+index 0000000..fe9c12d
 --- /dev/null
 +++ b/src/recovery/services.rs
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,157 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The services cosmic-session supervises, with the readiness and health
 +//! criteria each one declares.
@@ -3238,6 +3294,7 @@ index 0000000..f86dc12
 +			readiness: Readiness::DbusName(bus_name.to_string()),
 +			probe: HealthProbe::DbusPing(bus_name.to_string()),
 +			requires: Vec::new(),
++			starts_first: false,
 +			// Not restarted on a failing probe until that has been
 +			// qualified on a real session: reported as degraded instead.
 +			restart_on_hang: false,
@@ -3306,6 +3363,19 @@ index 0000000..f86dc12
 +	def
 +}
 +
++/// Every other component asks this daemon for its settings watchers as soon as
++/// it starts. Started in the same millisecond, they asked before the daemon had
++/// its bus name: at every login each logged "Failed to create watcher" for each
++/// of its settings, and did not see changes until a later retry.
++fn settings_daemon() -> ServiceDef {
++	let mut def = named(
++		"cosmic-settings-daemon",
++		"com.system76.CosmicSettingsDaemon",
++	);
++	def.spec.starts_first = true;
++	def
++}
++
 +/// In start order (the order upstream cosmic-session uses).
 +pub fn session_services() -> Vec<ServiceDef> {
 +	let mut screen_reader = unnamed(SCREEN_READER);
@@ -3314,10 +3384,7 @@ index 0000000..f86dc12
 +	screen_reader.spec.autostart = false;
 +
 +	vec![
-+		named(
-+			"cosmic-settings-daemon",
-+			"com.system76.CosmicSettingsDaemon",
-+		),
++		settings_daemon(),
 +		notifications(),
 +		with_peer(
 +			unnamed("cosmic-panel"),
@@ -3338,10 +3405,10 @@ index 0000000..f86dc12
 +}
 diff --git a/src/recovery/tests.rs b/src/recovery/tests.rs
 new file mode 100644
-index 0000000..e86ed4a
+index 0000000..e9942e6
 --- /dev/null
 +++ b/src/recovery/tests.rs
-@@ -0,0 +1,938 @@
+@@ -0,0 +1,1004 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Deterministic fault injection against the recovery engine. Time is a
 +//! number the test moves; the "processes" are a set the test kills from.
@@ -3355,6 +3422,7 @@ index 0000000..e86ed4a
 +		readiness: Readiness::DbusName(format!("test.{id}")),
 +		probe: HealthProbe::DbusPing(format!("test.{id}")),
 +		requires: Vec::new(),
++		starts_first: false,
 +		restart_on_hang: false,
 +		config_exit_codes: vec![78],
 +		autostart: true,
@@ -3865,6 +3933,71 @@ index 0000000..e86ed4a
 +	let actions = sim.engine.ready("a", sim.now);
 +	sim.apply(actions);
 +	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++fn first(id: &str) -> Spec {
++	Spec {
++		starts_first: true,
++		..spec(id)
++	}
++}
++
++#[test]
++fn the_rest_of_the_session_starts_when_the_first_service_is_ready() {
++	let mut sim = Sim::new(vec![spec("b"), first("a"), spec("c")]);
++	sim.auto_healthy = false;
++	sim.start();
++	assert_eq!(sim.spawn_count("a"), 1);
++	assert_eq!(sim.spawn_count("b") + sim.spawn_count("c"), 0);
++	sim.advance(70);
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(
++		sim.spawns,
++		[(0, "a".into()), (70, "b".into()), (70, "c".into())]
++	);
++	// A later restart of "a" is its own business.
++	sim.die("a", signal(11));
++	sim.advance(60_000);
++	assert_eq!(sim.spawn_count("b"), 1);
++}
++
++#[test]
++fn a_first_service_that_never_gets_ready_does_not_hold_up_the_session() {
++	// It hangs before it is ready ...
++	let mut sim = Sim::new(vec![first("a"), spec("b")]);
++	sim.auto_healthy = false;
++	sim.start();
++	sim.advance(sim.engine.policy.first_start_ms - 1);
++	assert_eq!(sim.spawn_count("b"), 0);
++	sim.advance(1);
++	assert_eq!(sim.spawn_count("b"), 1);
++
++	// ... or is not installed.
++	let mut sim = Sim::new(vec![first("a"), spec("b")]);
++	sim.unspawnable.insert("a".to_string());
++	sim.start();
++	sim.advance(sim.engine.policy.first_start_ms);
++	assert_eq!(sim.spawn_count("b"), 1);
++}
++
++#[test]
++fn a_logout_while_the_first_service_comes_up_starts_nothing_more() {
++	let mut sim = Sim::new(vec![first("a"), spec("b")]);
++	sim.auto_healthy = false;
++	sim.start();
++	let actions = sim.engine.end_session(sim.now);
++	sim.apply(actions);
++	sim.advance(60_000);
++	assert_eq!(sim.spawn_count("b"), 0);
++	assert_eq!(sim.phase("b"), Phase::Stopped);
++	sim.die("a", signal(15));
++	// The next session starts in the same order.
++	sim.start();
++	assert_eq!((sim.spawn_count("a"), sim.spawn_count("b")), (2, 0));
++	let actions = sim.engine.ready("a", sim.now);
++	sim.apply(actions);
++	assert_eq!(sim.spawn_count("b"), 1);
 +}
 +
 +#[test]

@@ -1,0 +1,69 @@
+From 17c6e501fb024deda2c1e1cdf5e5aea81a0ef7e1 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 08:50:07 -0500
+Subject: [PATCH] hdr applet: leave quietly when the panel is gone, instead of
+ aborting
+
+---
+ Cargo.lock                    |  1 +
+ cosmic-hdr-applet/Cargo.toml  |  1 +
+ cosmic-hdr-applet/src/main.rs | 21 +++++++++++++++++++++
+ 3 files changed, 23 insertions(+)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index da3fbac92..5734e4f78 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1458,6 +1458,7 @@ name = "cosmic-hdr-applet"
+ version = "0.1.0"
+ dependencies = [
+  "cosmic-config",
++ "libc",
+  "libcosmic",
+  "ron",
+  "serde",
+diff --git a/cosmic-hdr-applet/Cargo.toml b/cosmic-hdr-applet/Cargo.toml
+index ef044ef7c..32c636410 100644
+--- a/cosmic-hdr-applet/Cargo.toml
++++ b/cosmic-hdr-applet/Cargo.toml
+@@ -9,6 +9,7 @@ publish = false
+ 
+ [dependencies]
+ cosmic-config.workspace = true
++libc = "0.2"
+ serde.workspace = true
+ tracing.workspace = true
+ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+diff --git a/cosmic-hdr-applet/src/main.rs b/cosmic-hdr-applet/src/main.rs
+index 56225ba83..57e1faaef 100644
+--- a/cosmic-hdr-applet/src/main.rs
++++ b/cosmic-hdr-applet/src/main.rs
+@@ -9,7 +9,28 @@ mod strings;
+ 
+ use tracing_subscriber::EnvFilter;
+ 
++/// The panel reads this process's stderr and is also its display server. When
++/// the panel goes away (logout, panel restart) the toolkit still reports the
++/// lost display with `eprintln!`, which panics because nobody reads the pipe
++/// any more: a core dump at every logout. An applet without its panel has
++/// nothing left to do: leave.
++fn exit_when_panel_is_gone() {
++    let default_hook = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        if info
++            .payload_as_str()
++            .is_some_and(|msg| msg.starts_with("failed printing to std"))
++        {
++            // Not `exit`: other threads may still be using what the exit
++            // handlers would tear down.
++            unsafe { libc::_exit(1) }
++        }
++        default_hook(info);
++    }));
++}
++
+ fn main() -> cosmic::iced::Result {
++    exit_when_panel_is_gone();
+     tracing_subscriber::fmt()
+         .with_env_filter(
+             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),

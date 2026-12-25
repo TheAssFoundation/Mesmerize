@@ -1,0 +1,132 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1011eafc..21c9efa4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1290,6 +1290,7 @@ dependencies = [
+  "cosmic-applet-time",
+  "cosmic-applet-workspaces",
+  "cosmic-panel-button",
++ "libc",
+  "libcosmic",
+  "tracing",
+  "tracing-log",
+diff --git a/cosmic-applet-input-sources/src/wayland.rs b/cosmic-applet-input-sources/src/wayland.rs
+index 7bee2245..ef5fbadb 100644
+--- a/cosmic-applet-input-sources/src/wayland.rs
++++ b/cosmic-applet-input-sources/src/wayland.rs
+@@ -147,7 +147,10 @@ fn thread(conn: Connection, sender: mpsc::Sender<Event>) {
+         sender,
+     };
+     loop {
+-        event_queue.blocking_dispatch(&mut app_data).unwrap();
++        if let Err(err) = event_queue.blocking_dispatch(&mut app_data) {
++            tracing::error!("Lost the display connection: {err}");
++            break;
++        }
+     }
+ }
+ 
+diff --git a/cosmic-applet-minimize/src/lib.rs b/cosmic-applet-minimize/src/lib.rs
+index e58b6d02..cfb1044b 100644
+--- a/cosmic-applet-minimize/src/lib.rs
++++ b/cosmic-applet-minimize/src/lib.rs
+@@ -169,7 +169,8 @@ impl cosmic::Application for Minimize {
+                     self.tx = Some(tx);
+                 }
+                 WaylandUpdate::Finished => {
+-                    panic!("Wayland Subscription ended...")
++                    // The panel is gone (logout, panel restart).
++                    std::process::exit(1);
+                 }
+                 WaylandUpdate::Toplevel(t) => match t {
+                     ToplevelUpdate::Add(toplevel_info) | ToplevelUpdate::Update(toplevel_info) => {
+diff --git a/cosmic-applet-minimize/src/wayland_handler.rs b/cosmic-applet-minimize/src/wayland_handler.rs
+index 562693e2..9aa41ed5 100644
+--- a/cosmic-applet-minimize/src/wayland_handler.rs
++++ b/cosmic-applet-minimize/src/wayland_handler.rs
+@@ -488,7 +488,10 @@ pub(crate) fn wayland_handler(
+         if app_data.exit {
+             break;
+         }
+-        event_loop.dispatch(None, &mut app_data).unwrap();
++        if let Err(err) = event_loop.dispatch(None, &mut app_data) {
++            tracing::error!("Lost the display connection: {err}");
++            break;
++        }
+     }
+ }
+ 
+diff --git a/cosmic-applet-tiling/src/wayland.rs b/cosmic-applet-tiling/src/wayland.rs
+index 11df595e..986c73fa 100644
+--- a/cosmic-applet-tiling/src/wayland.rs
++++ b/cosmic-applet-tiling/src/wayland.rs
+@@ -142,7 +142,10 @@ pub fn spawn_workspaces(tx: mpsc::Sender<TilingState>) -> SyncSender<AppRequest>
+                 })
+                 .unwrap();
+             while state.running {
+-                event_loop.dispatch(None, &mut state).unwrap();
++                if let Err(err) = event_loop.dispatch(None, &mut state) {
++                    tracing::error!("Lost the display connection: {err}");
++                    break;
++                }
+             }
+         });
+     } else {
+diff --git a/cosmic-applet-workspaces/src/wayland.rs b/cosmic-applet-workspaces/src/wayland.rs
+index 81ed8f9f..bff97105 100644
+--- a/cosmic-applet-workspaces/src/wayland.rs
++++ b/cosmic-applet-workspaces/src/wayland.rs
+@@ -100,7 +100,10 @@ pub fn spawn_workspaces(tx: mpsc::Sender<Vec<Workspace>>) -> SyncSender<Workspac
+                 })
+                 .unwrap();
+             while state.running {
+-                event_loop.dispatch(None, &mut state).unwrap();
++                if let Err(err) = event_loop.dispatch(None, &mut state) {
++                    tracing::error!("Lost the display connection: {err}");
++                    break;
++                }
+             }
+         });
+     } else {
+diff --git a/cosmic-applets/Cargo.toml b/cosmic-applets/Cargo.toml
+index 682fbd24..2edb60e1 100644
+--- a/cosmic-applets/Cargo.toml
++++ b/cosmic-applets/Cargo.toml
+@@ -28,3 +28,4 @@ libcosmic.workspace = true
+ tracing.workspace = true
+ tracing-subscriber.workspace = true
+ tracing-log.workspace = true
++libc = "0.2"
+diff --git a/cosmic-applets/src/main.rs b/cosmic-applets/src/main.rs
+index df339cc1..38293715 100644
+--- a/cosmic-applets/src/main.rs
++++ b/cosmic-applets/src/main.rs
+@@ -3,7 +3,28 @@
+ 
+ const VERSION: &str = env!("CARGO_PKG_VERSION");
+ 
++/// The panel reads this process's stderr and is also its display server. When
++/// the panel goes away (logout, panel restart) the libraries still report the
++/// lost display with `eprintln!`, which panics because nobody reads the pipe
++/// any more. With `panic = "abort"` that left one core dump per applet at
++/// every logout. An applet without its panel has nothing left to do: leave.
++fn exit_when_panel_is_gone() {
++    let default_hook = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        if info
++            .payload_as_str()
++            .is_some_and(|msg| msg.starts_with("failed printing to std"))
++        {
++            // Not `exit`: other threads may still be using what the exit
++            // handlers would tear down.
++            unsafe { libc::_exit(1) }
++        }
++        default_hook(info);
++    }));
++}
++
+ fn main() -> cosmic::iced::Result {
++    exit_when_panel_is_gone();
+     tracing_subscriber::fmt().with_env_filter("warn").init();
+     let _ = tracing_log::LogTracer::init();
+ 

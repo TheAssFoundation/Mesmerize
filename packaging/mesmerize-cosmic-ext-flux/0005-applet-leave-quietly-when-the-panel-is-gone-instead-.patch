@@ -1,0 +1,68 @@
+From d6277a39362cfe54cd014f1536f609b9d3b0e299 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 08:50:07 -0500
+Subject: [PATCH] applet: leave quietly when the panel is gone, instead of
+ aborting
+
+---
+ Cargo.lock         |  1 +
+ applet/Cargo.toml  |  1 +
+ applet/src/main.rs | 21 +++++++++++++++++++++
+ 3 files changed, 23 insertions(+)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 02b682f..c5344ca 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1010,6 +1010,7 @@ dependencies = [
+  "futures-util",
+  "i18n-embed",
+  "i18n-embed-fl",
++ "libc",
+  "libcosmic",
+  "rust-embed",
+  "tokio",
+diff --git a/applet/Cargo.toml b/applet/Cargo.toml
+index 7c36031..064afec 100644
+--- a/applet/Cargo.toml
++++ b/applet/Cargo.toml
+@@ -30,5 +30,6 @@ rust-embed = "8"
+ ashpd = "0.12"
+ futures-util = "0.3"
+ anyhow = "1"
++libc = "0.2"
+ tracing = "0.1"
+ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+diff --git a/applet/src/main.rs b/applet/src/main.rs
+index ce81844..93274f8 100644
+--- a/applet/src/main.rs
++++ b/applet/src/main.rs
+@@ -5,7 +5,28 @@ mod config;
+ mod dbus_client;
+ mod i18n;
+ 
++/// The panel reads this process's stderr and is also its display server. When
++/// the panel goes away (logout, panel restart) the toolkit still reports the
++/// lost display with `eprintln!`, which panics because nobody reads the pipe
++/// any more; with `panic = "abort"` that is a core dump at every logout. An
++/// applet without its panel has nothing left to do: leave.
++fn exit_when_panel_is_gone() {
++    let default_hook = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        if info
++            .payload_as_str()
++            .is_some_and(|msg| msg.starts_with("failed printing to std"))
++        {
++            // Not `exit`: other threads may still be using what the exit
++            // handlers would tear down.
++            unsafe { libc::_exit(1) }
++        }
++        default_hook(info);
++    }));
++}
++
+ fn main() -> cosmic::iced::Result {
++    exit_when_panel_is_gone();
+     // The applet had no log subscriber, so its tracing went nowhere. Install a
+     // quiet one (warn) that RUST_LOG can turn up — e.g. `just install-debug`
+     // runs the applet with RUST_LOG=...debug + WAYLAND_DEBUG=1 to capture the

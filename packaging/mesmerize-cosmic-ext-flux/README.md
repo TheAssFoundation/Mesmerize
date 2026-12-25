@@ -40,3 +40,6 @@ Built from upstream commit cc9897d with four patches of ours (cross-fade at upst
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 
 Not in makedepends here: `wayland-protocols` (upstream AUR recipe lists it; the build does not use it, the protocol files come with the crates).
+
+`0005-…patch` (pkgrel 8, written with AI assistance, not offered yet): the applet leaves quietly when the panel is gone
+(logout); before, reporting the lost display on the closed log pipe aborted it, with a core dump each time.

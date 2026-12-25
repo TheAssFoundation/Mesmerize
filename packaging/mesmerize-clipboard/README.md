@@ -10,6 +10,7 @@ is no history. Mesmerize uses two existing projects instead of writing its own:
 
 - `PKGBUILD.clippy-land`: the AUR recipe (cosmic-ext-applet-clippy-land, maintainer AngelSherry, commit 344792e) with
   the checksum of upstream's tag v2.0.0 as it is now (upstream re-tagged it three days after the recipe was pinned).
+  It applies `clippy-land-0001-*.patch`: the applet leaves quietly at logout, where it used to abort (core dump).
 - `wl-clip-persist.service`: the user unit (`~/.config/systemd/user/`, enabled for `graphical-session.target`).
 - Panel: `io.github.k33wee.clippy-land` in the right wing of `com.system76.CosmicPanel.Panel/v1/plugins_wings`.
 - Shortcut: `Super+V` in `com.system76.CosmicSettings.Shortcuts/v1/custom`.

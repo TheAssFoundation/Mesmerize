@@ -18,3 +18,6 @@ maintainer's evidence page); on one machine.
 cosmic-applets: (c) System76, GPL-3.0-only. The patch carries the same licence. It was written with AI
 assistance; COSMIC's pull request rules do not accept such content, so it is not offered to pop-os and is kept
 here.
+
+`0002-…patch` (mz3): applets leave quietly when the panel or the display is gone, where each one used to abort with a core
+dump at logout. Checked in a private session with the panel lost once and then a logout: 0 dumps in three runs.

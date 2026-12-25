@@ -1,0 +1,43 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index dfdad4f..de1416c 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1484,6 +1484,7 @@ dependencies = [
+  "i18n-embed-fl",
+  "icu",
+  "indexmap 2.14.2",
++ "libc",
+  "libcosmic",
+  "log",
+  "open",
+diff --git a/Cargo.toml b/Cargo.toml
+index 06d21d5..417ed81 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -59,6 +59,7 @@ features = [
+ 
+ [target.'cfg(unix)'.dependencies]
+ fork = "0.12"
++libc = "0.2"
+ 
+ [build-dependencies]
+ xdgen = "0.1"
+diff --git a/src/main.rs b/src/main.rs
+index b5ff6e7..c61d25e 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -214,7 +214,13 @@ fn main() -> Result<(), Box<dyn Error>> {
+     };
+ 
+     // Run the cosmic app
+-    cosmic::app::run::<App>(settings, flags)?;
++    if let Err(err) = cosmic::app::run::<App>(settings, flags) {
++        // The display is gone (logout, compositor crash). Not `exit`: the
++        // clipboard thread is still taking down its side of that display, and
++        // crashed in it about once in ten times while the exit handlers ran.
++        log::error!("{err}");
++        unsafe { libc::_exit(1) }
++    }
+ 
+     Ok(())
+ }

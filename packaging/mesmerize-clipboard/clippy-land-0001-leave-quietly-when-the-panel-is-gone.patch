@@ -1,0 +1,64 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 510e408..b62daad 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -913,6 +913,7 @@ dependencies = [
+  "i18n-embed",
+  "i18n-embed-fl",
+  "image",
++ "libc",
+  "libcosmic",
+  "os_pipe",
+  "png 0.18.1",
+diff --git a/Cargo.toml b/Cargo.toml
+index af36deb..b82e188 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,7 @@ bytes = "1.12"
+ futures-util = "0.3.34"
+ i18n-embed-fl = "0.10"
+ image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
++libc = "0.2"
+ os_pipe = "1.2.3"
+ png = "0.18.1"
+ rust-embed = "8.13.0"
+diff --git a/src/main.rs b/src/main.rs
+index 58f10ac..934540e 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -4,6 +4,26 @@ mod ipc;
+ mod services;
+ mod settings;
+ 
++/// The panel reads this process's stderr and is also its display server. When
++/// the panel goes away (logout, panel restart) the toolkit still reports the
++/// lost display with `eprintln!`, which panics because nobody reads the pipe
++/// any more: a core dump at every logout. An applet without its panel has
++/// nothing left to do: leave.
++fn exit_when_panel_is_gone() {
++    let default_hook = std::panic::take_hook();
++    std::panic::set_hook(Box::new(move |info| {
++        if info
++            .payload_as_str()
++            .is_some_and(|msg| msg.starts_with("failed printing to std"))
++        {
++            // Not `exit`: other threads may still be using what the exit
++            // handlers would tear down.
++            unsafe { libc::_exit(1) }
++        }
++        default_hook(info);
++    }));
++}
++
+ fn main() -> cosmic::iced::Result {
+     let mut open_popup_on_start = std::env::var_os("COSMIC_PANEL_NAME").is_none();
+ 
+@@ -48,6 +68,8 @@ fn main() -> cosmic::iced::Result {
+         }
+     }
+ 
++    exit_when_panel_is_gone();
++
+     // Take the panel-granted FD before libcosmic starts any worker threads.
+     // --toggle and --help deliberately do not consume applet connections.
+     services::wayland::initialize();

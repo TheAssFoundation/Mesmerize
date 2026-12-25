@@ -20,7 +20,7 @@
 
 pkgname=mesmerize-cosmic-hdr
 pkgver=1.12.0+hdr1.mz24
-pkgrel=1
+pkgrel=2
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')
 url='https://github.com/FisiFla/cosmic-hdr'
@@ -59,7 +59,7 @@ _comp=${COSMIC_HDR_COMP:-752834f71d4df7146e038b98b5434af7ca18ea21}
 _smithay=${COSMIC_HDR_SMITHAY:-4178bc905fb1cd248ed1f2665c83d561b76a5342}
 # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
 # + one fractional scale control a7efac907 + compact Application appearance section + Mesmerize's name (81afbf6dc)
-_settings=${COSMIC_HDR_SETTINGS:-f6c6eb5563c2eb0c82abe5ae0d12eb2a3664ac66}
+_settings=${COSMIC_HDR_SETTINGS:-17c6e501fb024deda2c1e1cdf5e5aea81a0ef7e1}
 _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
 # libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
 _ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329

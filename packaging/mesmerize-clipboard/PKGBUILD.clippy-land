@@ -3,7 +3,7 @@
 # Maintainer: AngelSherry
 pkgname=cosmic-ext-applet-clippy-land
 pkgver=2.0.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Clipboard history applet for the panel'
 arch=('x86_64')
 url='https://github.com/k33wee/clippy-land'
@@ -12,11 +12,15 @@ depends=('cosmic-panel' 'cosmic-icon-theme' 'fontconfig' 'glibc' 'libgcc'
          'libglvnd' 'libxkbcommon' 'wayland')
 makedepends=('cargo' 'cmake' 'git' 'pkgconf')
 conflicts=('cosmic-ext-applet-clippy-land-git')
-source=("clippy-land-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('e42dca504bee038c99744592005d5f27af4ebba10274434bc7414bf8a52e78aa')
+source=("clippy-land-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
+        "clippy-land-0001-leave-quietly-when-the-panel-is-gone.patch")
+sha256sums=('e42dca504bee038c99744592005d5f27af4ebba10274434bc7414bf8a52e78aa'
+            'a21c2c41018eef497049ee9419c4b3fa9b1b5e635a5ab6c53de37cfe89b3db73')
 
 prepare() {
   cd "clippy-land-${pkgver}"
+  # Mesmerize: no core dump at logout, when the panel (and with it stderr and the display) is gone
+  patch -p1 --forward < "$srcdir/clippy-land-0001-leave-quietly-when-the-panel-is-gone.patch"
   # Cargo.lock pins the Git dependencies too; Git here does not make this a VCS package.
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
