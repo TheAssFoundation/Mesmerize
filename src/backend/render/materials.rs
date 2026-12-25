@@ -34,10 +34,52 @@ const PALE: [&str; 11] = [
 const FIRST_GEOLOGICAL: u8 = 16;
 
 const HOST: &str = include_str!("shaders/materials/host.glsl");
+const NOISE: &str = include_str!("shaders/materials/noise.glsl");
 const OPAL: &str = include_str!("shaders/materials/opal.glsl");
 const MINERAL: &str = include_str!("shaders/materials/mineral.glsl");
 const GEOLOGICAL: &str = include_str!("shaders/materials/geological.glsl");
+const BAKE: &str = include_str!("shaders/materials/bake.glsl");
 const SHADE: &str = include_str!("shaders/materials/shade.glsl");
+
+/// What a stone's shader does with its pattern (`BAKE` in bake.glsl).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pattern {
+    /// Works it out for each pixel.
+    Direct = 0,
+    /// Draws it into a texture (uniform `mat_layer`: which one).
+    Bake = 1,
+    /// Reads it from the textures.
+    Baked = 2,
+}
+
+/// Cells along one side of the noise table.
+const NOISE_CELLS: usize = 512;
+/// Width and height of the noise table in texels.
+pub const NOISE_SIZE: (i32, i32) = (2 * NOISE_CELLS as i32, NOISE_CELLS as i32);
+
+/// The table of noise.glsl: R, G, B, A bytes.
+pub fn noise_table() -> Vec<u8> {
+    let fract = |x: f32| x - x.floor();
+    // mineralHash of mineral.glsl
+    let hash = |x: f32, y: f32| {
+        let p = [x, y, x].map(|v| fract(v * 0.1031));
+        let d = p[0] * (p[1] + 33.33) + p[1] * (p[2] + 33.33) + p[2] * (p[0] + 33.33);
+        let p = p.map(|v| v + d);
+        fract((p[0] + p[1]) * p[2])
+    };
+    let byte = |v: f32| (v * 255.0).round() as u8;
+    let cell = |n: usize| (n % NOISE_CELLS) as f32;
+    let mut table = Vec::with_capacity(8 * NOISE_CELLS * NOISE_CELLS);
+    for y in 0..NOISE_CELLS {
+        for x in 0..NOISE_CELLS {
+            table.extend([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| byte(hash(cell(x + i), cell(y + j)))));
+        }
+        for x in 0..NOISE_CELLS {
+            table.extend([byte(hash(cell(x) + 1.7, cell(y) + 1.7)), byte(hash(cell(x) + 9.3, cell(y) + 9.3)), 0, 255]);
+        }
+    }
+    table
+}
 
 /// The parameter blocks of one material: optics, detail, surface, flecks, gemstone, extra.
 type Parameters = [[f32; 4]; 6];
@@ -117,31 +159,47 @@ impl Material {
         }
     }
 
-    /// The draw shader: `source` is clipped_surface.frag, `lens` glass.rs' stage (its uniforms are shared).
-    pub fn shader(self, source: &str, uniforms: &str) -> String {
+    /// How many textures this stone's pattern is kept in (bake.glsl); 0: it is cheap enough to work out each time.
+    pub fn layers(self) -> usize {
+        match self.key() {
+            "jade" | "patina" | "marble" => 2,
+            "labradorite" => 3,
+            _ => 0,
+        }
+    }
+
+    /// The draw shader: `source` is clipped_surface.frag, `uniforms` those of glass.rs' stage (they are shared).
+    pub fn shader(self, source: &str, uniforms: &str, pattern: Pattern) -> String {
         const PRECISION: &str = "precision highp float;\n";
         const SAMPLE: &str = "    vec4 color = texture2D(tex, v_coords);\n";
         const MAIN: &str = "void main() {\n";
         for part in [PRECISION, SAMPLE, MAIN] {
             assert!(source.contains(part), "clipped_surface.frag changed: adapt the material stage");
         }
-        let mut defines = format!("#define MATERIAL {}\n#define PALE {}\n", self.0, u8::from(PALE.contains(&self.key())));
+        let mut defines = format!(
+            "#define MATERIAL {}\n#define PALE {}\n#define BAKE {}\n",
+            self.0,
+            u8::from(PALE.contains(&self.key())),
+            pattern as u8
+        );
         for (name, v) in ["P_OPTICS", "P_DETAIL", "P_SURFACE", "P_FLECKS", "P_GEMSTONE", "P_EXTRA"].iter().zip(self.parameters()) {
             defines += &format!("#define {name} vec4({:?}, {:?}, {:?}, {:?})\n", v[0], v[1], v[2], v[3]);
         }
+        let mineral = MINERAL.replacen("//_BAKE_\n", BAKE, 1);
         let family = match self.0 {
             0 => "".to_string(),
             2 | 3 => OPAL.to_string(),
-            n if n >= FIRST_GEOLOGICAL => format!("{MINERAL}{GEOLOGICAL}"),
-            _ => MINERAL.to_string(),
+            n if n >= FIRST_GEOLOGICAL => format!("{NOISE}{mineral}{GEOLOGICAL}"),
+            _ => format!("{NOISE}{mineral}"),
         };
         // smithay builds six variants of every program. The blurred copy is always a plain texture with
         // alpha, so only that variant carries the material; the others stay small and quick to compile.
         let functions = format!("{uniforms}#if {WANTED}\n{defines}{HOST}{family}{SHADE}#endif\n\n");
+        let stage = if pattern == Pattern::Bake { BAKE_STAGE } else { STAGE };
         source
             .replacen(PRECISION, &format!("#extension GL_OES_standard_derivatives : enable\n{PRECISION}"), 1)
             .replacen(MAIN, &format!("{functions}{MAIN}"), 1)
-            .replacen(SAMPLE, &format!("    vec4 color;\n#if {WANTED}\n{STAGE}#else\n    color = texture2D(tex, v_coords);\n#endif\n{FINISH}"), 1)
+            .replacen(SAMPLE, &format!("    vec4 color;\n#if {WANTED}\n{stage}#else\n    color = texture2D(tex, v_coords);\n#endif\n{FINISH}"), 1)
     }
 }
 
@@ -155,14 +213,37 @@ const STAGE: &str = r"    {
         vec2 extent = (g1 - g0) * geo_size;
         vec2 local = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
         vec2 p = local - 0.5 * geo_size;
-        vec3 box = mat_box(p, 0.5 * geo_size, corner_radius);
+        vec2 size = geo_size;
+        float clip = 1.0;
+        vec3 box;
+        if (lens3.y > 0.5) {
+            // The pointer is small: its rim takes up more of it, and the grain is finer.
+            box = kite_shape(local, geo_size);
+            clip = smoothstep(-0.5, 0.5, box.x);
+            box.x = -box.x;
+            size *= 3.0;
+        } else {
+            box = mat_box(p, 0.5 * geo_size, corner_radius);
+        }
         // Magnify and tilt, as for the lens: where the pane looks into the copy.
         vec2 tilt = vec2(tan(radians(lens2.y)), tan(radians(lens2.z))) * 0.05 * min(geo_size.x, geo_size.y);
         vec2 shift = p / lens2.x - p - tilt;
         float reach = length(shift);
         shift *= min(1.0, lens2.w / max(reach, 0.0001));
-        color = vec4(mat_shade(local, geo_size, box.x, box.yz, v_coords * extent + shift, extent), 1.0);
+        // All lengths by the same factor: a larger pane seen from further away.
+        float grain = lens3.w;
+        vec2 cut = vec2(0.0);
+#if MATERIAL == 8
+        // the pointer is cut from a plate that flashes; the first one is dark
+        if (lens3.y > 0.5) cut = vec2(368.0, 40.0);
+#endif
+        color = vec4(mat_shade(local * grain + cut, size * grain, box.x * grain, box.yz,
+            (v_coords * extent + shift) * grain, extent * grain), 1.0) * clip;
     }
+";
+
+const BAKE_STAGE: &str = r"    gl_FragColor = mat_bake(v_coords * geo_size);
+    return;
 ";
 
 const FINISH: &str = r"    color.rgb = color.rgb * (1.0 - lens4.a) + lens4.rgb * color.a;
@@ -195,7 +276,7 @@ mod tests {
     #[test]
     fn a_shader_holds_only_its_family() {
         let source = include_str!("shaders/clipped_surface.frag");
-        let shader = |key: &str| Material::from_key(key).unwrap().shader(source, "");
+        let shader = |key: &str| Material::from_key(key).unwrap().shader(source, "", Pattern::Direct);
         assert!(shader("marble").contains("shadeGeological") && !shader("marble").contains("struct OpalMaterial"));
         assert!(!shader("jade").contains("GEO_MARBLE"));
         assert!(!shader("acrylic").contains("mineralGrain"));

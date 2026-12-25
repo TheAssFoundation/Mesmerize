@@ -486,7 +486,7 @@ pub struct CursorStateInner {
     cursor_theme_name: String,
     cursor_size: u32,
     /// Mesmerize: the cached images have a glass body (see `glass::kite_image`).
-    glass_images: bool,
+    glass_images: Option<f32>,
     glass_blur: crate::backend::render::wayland::blur_effect::BlurState,
 
     cursors: HashMap<CursorIcon, Cursor>,
@@ -766,7 +766,7 @@ impl CursorStateInner {
             cursor_size: size,
             cursor_theme: theme,
             cursor_theme_name,
-            glass_images: false,
+            glass_images: None,
             glass_blur: Default::default(),
 
             cursors: HashMap::new(),
@@ -848,7 +848,7 @@ pub fn draw_cursor<R>(
             state.image_cache.clear();
             state.current_image = None;
         }
-        let kite = kite_theme && current_cursor == CursorIcon::Default;
+        let kite = kite_theme.filter(|_| current_cursor == CursorIcon::Default);
 
         let output_scale = scale.x.max(scale.y);
         let integer_scale = (output_scale * buffer_scale).ceil() as u32;
@@ -871,8 +871,8 @@ pub fn draw_cursor<R>(
                     let cursor = state.get_named_cursor(current_cursor);
                     cursor.render_frame(size_px, frame_idx)
                 };
-                if kite {
-                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba);
+                if let Some(body) = kite {
+                    crate::backend::render::glass::kite_image(&mut image.pixels_rgba, body);
                 }
                 let actual_scale = (image.size / state.size()).max(1);
                 let buffer = MemoryRenderBuffer::from_slice(
@@ -933,7 +933,7 @@ pub fn draw_cursor<R>(
         );
 
         // below the image: the backdrop, bent by the lens and cut to the pointer's outline
-        if kite
+        if kite.is_some()
             && blur_strength > 0
             && let Ok(Some(body)) = BlurElement::kite(
                 renderer,

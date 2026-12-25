@@ -478,6 +478,18 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
       g.scatter = kind == 0 ? .25 : .5;
       g.light = 1. + .12 * dot(tilt, -key);
   } else if (profile == GEO_MARBLE) {
+#if BAKE == 2 && MATERIAL == 35
+      ior = 1.58;
+      vec4 stone = texture2D(mat_bake0, local / mat_bake_size);
+      vec4 more = texture2D(mat_bake1, local / mat_bake_size);
+      g.body = stone.rgb;
+      g.fill = .72 + .18 * stone.a;
+      g.bend = (more.rg - .5) * 40.;
+      g.scatter = .65;
+      g.absorption = vec3(.44, .44, .476); // the matrix without its faint mottle
+      g.depth = 1.2 - .4 * more.b;
+      g.roughness = more.a;
+#else
       // A milky matrix with flowing veins at several depths. Near veins are
       // crisp; deeper veins are softer and shift with the viewing angle.
       ior = 1.58;
@@ -518,6 +530,11 @@ vec3 shadeGeological(vec2 local, vec2 size, float edgeDistance, vec2 normal, flo
       g.absorption = (vec3(1.) - matrix) * 2. + .3;
       g.depth = 1.2 - .4 * deep;
       g.roughness = .06 + .22 * mineralGrain(p * .9 + 21.);
+#if BAKE == 1
+      mat_pack0 = vec4(g.body, veins);
+      mat_pack1 = vec4(.5 + g.bend / 40., deep, g.roughness);
+#endif
+#endif
   } else if (profile == GEO_BASALT) {
       ior = 1.60;
       g.body = vec3(.17, .17, .18) * (.9 + .25 * mineralFineGrain(local, 1.1, pixelWidth) + .1 * broad);

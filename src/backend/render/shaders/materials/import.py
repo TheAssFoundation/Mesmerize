@@ -7,7 +7,8 @@
 
 The shaders stay as Mineral Glass has them. Only what GLSL ES 1.00 (the version of smithay's vertex shader,
 which a program's fragment shader has to share) lacks is rewritten: `switch` becomes if/else and the one
-transpose() of a constant is written out. Not taken: gem-cut, slime, riptide, retro (AGPL).
+transpose() of a constant is written out, and the noise comes from a table (noise.glsl),
+and the dearest patterns from a texture they are drawn into once (bake.glsl). Not taken: gem-cut, slime, riptide, retro (AGPL).
 """
 import re
 import subprocess
@@ -72,6 +73,67 @@ def es100(text):
     return text
 
 
+def looked_up(text):
+    """Take the random numbers from noise.glsl's table instead of working them out."""
+    grain = "float mineralGrain(vec2 p) {"
+    if grain in text:
+        at = text.index(grain)
+        text = text[:at] + "// mineralGrain: noise.glsl" + text[closing(text, text.index("{", at)) + 1 :]
+    for cell in ("id", "c"):
+        text = text.replace(f"vec2(mineralHash({cell} + 1.7), mineralHash({cell} + 9.3))", f"mineralSite({cell})")
+    return text
+
+
+# What labradorite's flash needs of the pattern, whatever the view angle (read by matLabradorite in bake.glsl).
+LABRADORITE = """#if BAKE == 1
+  float bakedStrength = (.07 + .93 * clear) * max(0., .64 + .96 * (band - .42) + .47 * streak + .33 * grain);
+  float bakedFleck = smoothstep(.70, .92, chips + .73 * grain + .36 * streak);
+  mat_pack0 = vec4(body, broken);
+  mat_pack1 = vec4(.5 + .3 * (-1.49 * (tilt - .5) + .37 * (twin - .5) + dot(plate.offset, vec2(.43,-.24))
+    + .16 * (zoning - .5)), .5 * bakedStrength, .8 * (.32 * tint + .42 * zoning + .26 * density + .14 * streak),
+    .8 * (.34 * tint + .41 * twin + .25 * density + .16 * streak));
+  mat_pack2 = vec4(lip, .41 * bakedFleck
+    + .21 * (1. - smoothstep(0., .84 + aa, abs(split - 1.))) * lengthMask, 0., 1.);
+#endif
+"""
+MARBLE_READ = """
+      ior = 1.58;
+      vec4 stone = texture2D(mat_bake0, local / mat_bake_size);
+      vec4 more = texture2D(mat_bake1, local / mat_bake_size);
+      g.body = stone.rgb;
+      g.fill = .72 + .18 * stone.a;
+      g.bend = (more.rg - .5) * 40.;
+      g.scatter = .65;
+      g.absorption = vec3(.44, .44, .476); // the matrix without its faint mottle
+      g.depth = 1.2 - .4 * more.b;
+      g.roughness = more.a;
+"""
+MARBLE_WRITE = """#if BAKE == 1
+      mat_pack0 = vec4(g.body, veins);
+      mat_pack1 = vec4(.5 + g.bend / 40., deep, g.roughness);
+#endif
+"""
+
+
+def baked(text):
+    """Hooks for bake.glsl: the dear stones' patterns are drawn once into textures and read back."""
+    if "vec3 shadeMineral(" in text:
+        for call, hook in (("= jadeBody(", "= matJade("), ("= patinaBody(", "= matPatina("),
+                           ("= labradoriteFlash(", "= matLabradorite(")):
+            assert text.count(call) == 1, call
+            text = text.replace(call, hook)
+        text = text.replace("vec3 shadeMineral(", "//_BAKE_\nvec3 shadeMineral(")
+        live = "  // The interference peak travels"
+        assert text.count(live) == 1
+        text = text.replace(live, LABRADORITE + live)
+    if "vec3 shadeGeological(" in text:
+        start = text.rindex("(profile == GEO_MARBLE) {") + len("(profile == GEO_MARBLE) {")
+        end = text.rindex("  } else if (profile == GEO_BASALT)")
+        assert start < end and "GEO_" not in text[start:end]
+        text = text[:start] + "\n#if BAKE == 2 && MATERIAL == 35" + MARBLE_READ + "#else" + text[start:end] + MARBLE_WRITE + "#endif\n" + text[end:]
+    return text
+
+
 def main():
     args = sys.argv[1:]
     check = args[:1] == ["--check"]
@@ -84,7 +146,7 @@ def main():
         text = "".join((source / part).read_text().rstrip("\n") + "\n\n" for part in parts)
         text = re.sub(r'^#include "([^"]+)"$', lambda m: (source / m[1]).read_text().rstrip("\n"), text, flags=re.M)
         head = f"// Written by import.py from Mineral Glass ({', '.join(parts)}, revision {revision}). Do not edit.\n"
-        text = head + es100(text).rstrip("\n") + "\n"
+        text = head + baked(looked_up(es100(text))).rstrip("\n") + "\n"
         target = Path(__file__).resolve().parent / name
         if check:
             if not target.exists() or target.read_text() != text:

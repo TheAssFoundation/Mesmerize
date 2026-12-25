@@ -10,10 +10,14 @@ mod materials;
 use common::{Gpu, Uniform, UniformName, UniformType, UniformValue};
 use cosmic_comp_color::primaries::{BT709, BT2020, Chromaticities, rgb_to_rgb};
 use cosmic_comp_color::shader::DecodeUniforms;
-use materials::Material;
+use materials::{Material, Pattern};
 
 const SHADER: &str = include_str!("../../src/backend/render/shaders/clipped_surface.frag");
-const LENS: &str = "uniform vec4 lens;\nuniform vec4 lens2;\nuniform vec4 lens3;\nuniform vec4 lens4;\n";
+const LENS: &str = include_str!("../../src/backend/render/shaders/glass_uniforms.glsl");
+
+fn table() -> Option<(Vec<u8>, (i32, i32))> {
+    Some((materials::noise_table(), materials::NOISE_SIZE))
+}
 
 struct Pane {
     size: (i32, i32),
@@ -24,6 +28,10 @@ struct Pane {
     view: f32,
     frame: &'static Chromaticities,
     material: Option<Material>,
+    /// The stone's pattern from textures, where it has them, as the compositor draws it.
+    baked: bool,
+    /// The body of the glass pointer instead of a pane.
+    pointer: bool,
 }
 
 fn matrix(m: [f32; 9]) -> UniformValue {
@@ -32,7 +40,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
 
 impl Pane {
     fn new(material: Option<Material>) -> Self {
-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material }
+        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false }
     }
 
     /// The pane over `backdrop`, which reaches `margin` px further on every side.
@@ -43,6 +51,7 @@ impl Pane {
         let m = self.margin as f32;
         let to_geo = [sx, 0.0, 0.0, 0.0, sy, 0.0, -m / geo.0, -m / geo.1, 1.0];
         let off = DecodeUniforms::OFF;
+        let grain = if self.pointer { 4.0 } else { 1.0 };
         let values = vec![
             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
             ("corner_radius", UniformValue::_4f(24.0, 24.0, 24.0, 24.0)),
@@ -50,9 +59,15 @@ impl Pane {
             ("noise", UniformValue::_1f(0.0)),
             ("lens", UniformValue::_4f(0.12, 0.03, 0.12, 0.2)),
             ("lens2", UniformValue::_4f(1.0, 0.0, 0.0, m)),
-            ("lens3", UniformValue::_4f(1.0, 0.0, self.view, 0.0)),
+            ("lens3", UniformValue::_4f(1.0, if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
             ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
-            ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, 1.0)),
+            ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
+            ("mat_noise", UniformValue::_1i(1)),
+            ("mat_bake0", UniformValue::_1i(2)),
+            ("mat_bake1", UniformValue::_1i(3)),
+            ("mat_bake2", UniformValue::_1i(4)),
+            ("mat_bake_size", UniformValue::_2f(geo.0, geo.1)),
+            ("mat_layer", UniformValue::_1f(0.0)),
             ("mat_to_srgb", matrix(rgb_to_rgb(self.frame, &BT709).to_cols_f32())),
             ("mat_from_srgb", matrix(rgb_to_rgb(&BT709, self.frame).to_cols_f32())),
             ("color_tf", UniformValue::_1f(off.tf)),
@@ -69,6 +84,7 @@ impl Pane {
             .map(|(name, value)| {
                 let ty = match value {
                     UniformValue::_1f(_) => UniformType::_1f,
+                    UniformValue::_1i(_) => UniformType::_1i,
                     UniformValue::_2f(..) => UniformType::_2f,
                     UniformValue::_4f(..) => UniformType::_4f,
                     _ => UniformType::Matrix3x3,
@@ -77,7 +93,25 @@ impl Pane {
             })
             .collect();
         let uniforms: Vec<_> = values.into_iter().map(|(name, value)| Uniform::new(name, value)).collect();
-        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS));
+        let layers = if self.baked { self.material.map_or(0, |m| m.layers()) } else { 0 };
+        if layers > 0 {
+            let uniforms: Vec<Vec<Uniform<'static>>> = (0..layers)
+                .map(|layer| {
+                    let mut layer_uniforms = uniforms.clone();
+                    layer_uniforms.push(Uniform::new("mat_layer", layer as f32));
+                    layer_uniforms
+                })
+                .collect();
+            let source = self.material.unwrap().shader(SHADER, LENS, Pattern::Bake);
+            let took = gpu
+                .bake(&source, &names, &uniforms, self.size)
+                .unwrap_or_else(|e| panic!("{} into textures: {e}", self.name()));
+            if draws > 1 {
+                println!("{} once into {layers} textures: {:.2} ms", self.name(), took.as_secs_f64() * 1e3);
+            }
+        }
+        let pattern = if layers > 0 { Pattern::Baked } else { Pattern::Direct };
+        let source = self.material.map_or(SHADER.to_string(), |m| m.shader(SHADER, LENS, pattern));
         let (picture, compiled, per_draw) = gpu
             .draw_picture(&source, &names, &uniforms, backdrop, (full.0 as i32, full.1 as i32), draws)
             .unwrap_or_else(|e| panic!("{}: {e}", self.name()));
@@ -120,7 +154,7 @@ impl Pane {
         for (p, b) in picture.iter().zip(backdrop) {
             out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
         }
-        let theme = if self.dark { "dark" } else { "light" };
+        let theme = if self.pointer { "pointer" } else if self.dark { "dark" } else { "light" };
         std::fs::write(format!("{dir}/{}-{theme}.ppm", self.name()), out).unwrap();
     }
 }
@@ -138,6 +172,7 @@ fn mean_difference(a: &[[f32; 4]], b: &[[f32; 4]]) -> f32 {
 fn every_material_draws_is_itself_and_keeps_text_readable() {
     let _guard = common::lock();
     let count = Gpu::on_every_node(|node, gpu| {
+        gpu.table = table();
         let plain = Pane::new(None);
         let wallpaper = plain.wallpaper();
         let mut seen = vec![("plain", plain.draw(gpu, &wallpaper, 1).0)];
@@ -183,6 +218,7 @@ fn every_material_draws_is_itself_and_keeps_text_readable() {
 fn a_wide_gamut_frame_shows_the_same_colours() {
     let _guard = common::lock();
     Gpu::on_every_node(|_, gpu| {
+        gpu.table = table();
         let to = |m: cosmic_comp_color::matrix::Mat3, c: [f32; 4]| {
             let v = m.mul_vec([0, 1, 2].map(|i| (c[i] as f64).max(0.0).powf(2.2)));
             [v[0], v[1], v[2]].map(|x| x.max(0.0).powf(1.0 / 2.2) as f32)
@@ -211,6 +247,62 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
     });
 }
 
+/// The pointer's body is the chosen stone, cut to the arrow's outline.
+#[test]
+#[ignore = "requires EGL"]
+fn the_pointer_is_made_of_every_material() {
+    let _guard = common::lock();
+    Gpu::on_every_node(|_, gpu| {
+        gpu.table = table();
+        for material in Material::all() {
+            let pane = Pane { size: (48, 48), margin: 20, pointer: true, baked: false, ..Pane::new(Some(material)) };
+            let wallpaper = pane.wallpaper();
+            let picture = pane.draw(gpu, &wallpaper, 1).0;
+            pane.save(&picture);
+            let at = |x: i32, y: i32| picture[((y + 20) * 88 + x + 20) as usize];
+            assert!(picture.iter().flatten().all(|c| c.is_finite() && (-0.001..=1.6).contains(c)), "{}", pane.name());
+            assert!((at(24, 28)[3] - 1.0).abs() < 0.001, "{}: no body", pane.name());
+            for (x, y) in [(46, 2), (2, 46), (46, 46), (-5, 10)] {
+                assert_eq!(at(x, y), [0.0; 4], "{}: outside the arrow at {x}, {y}", pane.name());
+            }
+            let body = picture.iter().zip(&wallpaper).filter(|(p, _)| p[3] > 0.99);
+            let d: Vec<f32> = body.map(|(p, w)| (0..3).map(|i| (p[i] - w[i]).abs()).fold(0.0, f32::max)).collect();
+            let mean = d.iter().sum::<f32>() / d.len() as f32;
+            println!("{:<20} pointer: {} px, {mean:.3} from the wallpaper", pane.name(), d.len());
+            assert!(d.len() > 700 && mean > 0.01, "{}: {} px, {mean}", pane.name(), d.len());
+        }
+    });
+}
+
+/// Read from the textures a stone looks as if it was worked out in place, also in the light theme and mid-sweep.
+#[test]
+#[ignore = "requires EGL"]
+fn a_baked_pattern_is_the_pattern() {
+    let _guard = common::lock();
+    Gpu::on_every_node(|_, gpu| {
+        gpu.table = table();
+        for material in Material::all().filter(|m| m.layers() > 0) {
+            for (dark, view) in [(true, 0.0), (false, 0.0), (true, 0.8)] {
+                // only labradorite is ever seen at an angle
+                if view != 0.0 && material.key() != "labradorite" {
+                    continue;
+                }
+                let baked = Pane { dark, view, ..Pane::new(Some(material)) };
+                let wallpaper = baked.wallpaper();
+                let a = baked.draw(gpu, &wallpaper, 1).0;
+                let b = Pane { baked: false, ..baked }.draw(gpu, &wallpaper, 1).0;
+                let mean = mean_difference(&a, &b);
+                let mut each: Vec<f32> =
+                    a.iter().zip(&b).map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max)).collect();
+                each.sort_by(f32::total_cmp);
+                let p99 = each[each.len() * 99 / 100];
+                println!("{:<12} dark {dark} view {view}: mean {mean:.5}, 99 % within {p99:.4}", baked.name());
+                assert!(mean < 0.004 && p99 < 0.03, "{} differs: mean {mean}, p99 {p99}", baked.name());
+            }
+        }
+    });
+}
+
 /// The sweep: labradorite's flash travels with the view angle, a little at each step, and its stone stays put.
 /// `SWEEP_PICTURES=DIR` writes one whole sweep, 270 pictures, as DIR/NNN.ppm.
 #[test]
@@ -218,6 +310,7 @@ fn a_wide_gamut_frame_shows_the_same_colours() {
 fn labradorite_flashes_with_the_view_angle() {
     let _guard = common::lock();
     Gpu::on_every_node(|node, gpu| {
+        gpu.table = table();
         let draw = |gpu: &mut Gpu, key: &str, view: f32| {
             let pane = Pane { view, ..Pane::new(Material::from_key(key)) };
             let wallpaper = pane.wallpaper();
@@ -235,6 +328,7 @@ fn labradorite_flashes_with_the_view_angle() {
     });
     let Ok(dir) = std::env::var("SWEEP_PICTURES") else { return };
     let mut gpu = Gpu::new();
+    gpu.table = table();
     for i in 0..270 {
         let view = (i as f32 / 270.0 * std::f32::consts::TAU).sin();
         let pane = Pane { view, ..Pane::new(Material::from_key("labradorite")) };
@@ -248,19 +342,21 @@ fn labradorite_flashes_with_the_view_angle() {
     }
 }
 
-/// `MATERIAL_TIMES=1`: the GPU time of a whole 4K screen of each material (the worst case there is).
+/// `MATERIAL_TIMES=all` or `MATERIAL_TIMES=jade,marble`: the GPU time of a whole 4K screen of each (the worst case there is).
 #[test]
 #[ignore = "requires EGL"]
 fn times_at_4k() {
-    if std::env::var("MATERIAL_TIMES").is_err() {
-        return;
-    }
+    let Ok(wanted) = std::env::var("MATERIAL_TIMES") else { return };
     let _guard = common::lock();
     let mut gpu = Gpu::new();
+    gpu.table = table();
     let whole = |material| Pane { size: (3840, 2160), margin: 0, ..Pane::new(material) };
     let wallpaper = whole(None).wallpaper();
     for material in std::iter::once(None).chain(Material::all().map(Some)) {
         let pane = whole(material);
+        if wanted != "all" && !wanted.split(',').any(|name| name == pane.name()) {
+            continue;
+        }
         let (_, _, per_draw) = pane.draw(&mut gpu, &wallpaper, 40);
         println!("4K {:<20} {per_draw:.3} ms", pane.name());
     }

@@ -22,6 +22,8 @@ const BEVEL_DEPTH: f32 = 0.03;
 const BEVEL_WIDTH: f32 = 0.12;
 /// The applet's default refraction, at which the materials bend the backdrop as they do in Mineral Glass.
 const REFRACTION: f32 = 0.12;
+/// The most refraction: above it the bend reaches past the rim and distorts titles and edges.
+const MAX_REFRACTION: f32 = 0.2;
 /// Colour fringe at the rim when the user has not set one (liquidGL's own 0.8 is far too wide here).
 const ABERRATION: f32 = 0.2;
 /// Corner radius of a widget's glass when the widget does not tell the compositor its own.
@@ -39,7 +41,7 @@ const REFRESH: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
-    /// The LiquidGL lens: material "liquid". The pointer's glass body has it whatever the material.
+    /// The LiquidGL lens: material "liquid".
     pub lens: bool,
     /// One of the still materials of Mineral Glass. Neither this nor `lens`: plain blur (animated ones).
     pub material: Option<Material>,
@@ -90,12 +92,16 @@ impl Look {
     pub const KITE: Look = Look { tint: [0.0; 4], kite: true };
 }
 
-/// How much of the pointer image's body stays when the body is glass.
+/// How much of the pointer image's body stays when the body is clear glass.
 const KITE_BODY: f32 = 0.34;
+/// The same when the body is a stone, which has a colour of its own.
+const KITE_BODY_STONE: f32 = 0.08;
+/// A stone's grain is made for panels and wider than the pointer: there it is this much finer.
+const KITE_GRAIN: f32 = 4.0;
 
 /// Make the body of the kite pointer image see-through and keep its dark outline and its light
-/// facet lines. `bgra`: premultiplied B, G, R, A bytes.
-pub fn kite_image(bgra: &mut [u8]) {
+/// facet lines. `bgra`: premultiplied B, G, R, A bytes; `body`: how much of the body stays.
+pub fn kite_image(bgra: &mut [u8], body: f32) {
     let ramp = |lo: f32, hi: f32, x: f32| ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     for pixel in bgra.chunks_exact_mut(4) {
         let a = f32::from(pixel[3]) / 255.0;
@@ -105,7 +111,7 @@ pub fn kite_image(bgra: &mut [u8]) {
         let (b, g, r) = (f32::from(pixel[0]) / 255.0 / a, f32::from(pixel[1]) / 255.0 / a, f32::from(pixel[2]) / 255.0 / a);
         let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         let line = ramp(0.55, 0.72, lum).max(1.0 - ramp(0.05, 0.14, lum));
-        let keep = KITE_BODY + (1.0 - KITE_BODY) * line;
+        let keep = body + (1.0 - body) * line;
         for channel in pixel.iter_mut() {
             *channel = (f32::from(*channel) * keep).round() as u8;
         }
@@ -159,20 +165,22 @@ impl Glass {
         self.sweep && self.material.is_some_and(|material| material.key() == "labradorite")
     }
 
-    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, one unused.
+    /// Third uniform: reveal, shape (0 rounded box, 1 the kite pointer), view angle of the stone, grain.
     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
-        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, 0.0]
+        [self.reveal, if look.kite { 1.0 } else { 0.0 }, view, if look.kite { KITE_GRAIN } else { 1.0 }]
     }
 
-    /// Whether the pointer of cursor theme `theme` gets a glass body now.
-    pub fn kite(&self, theme: &str) -> bool {
-        self.cursor_glass && !self.cursor_plane && theme == KITE_THEME
+    /// Whether the pointer of cursor theme `theme` gets a glass body now, and how much of its image's body
+    /// stays on it.
+    pub fn kite(&self, theme: &str) -> Option<f32> {
+        (self.cursor_glass && !self.cursor_plane && theme == KITE_THEME)
+            .then_some(if self.material.is_some() { KITE_BODY_STONE } else { KITE_BODY })
     }
 
-    /// The lens of the kite pointer: a stone's grain is wider than the pointer, so it stays LiquidGL.
+    /// The pointer has the material of all glass; where that is plain blur it is the lens.
     pub fn for_look(self, look: Look) -> Self {
-        if look.kite { Glass { lens: true, material: None, ..self } } else { self }
+        if look.kite && self.material.is_none() { Glass { lens: true, ..self } } else { self }
     }
 
     /// Whether the text on the surface being drawn is light.
@@ -181,12 +189,12 @@ impl Glass {
     }
 
     /// The materials' own uniform `mat` (see host.glsl). `scale` is the output's.
-    pub fn material_uniform(&self, scale: f64) -> [f32; 4] {
+    pub fn material_uniform(&self, look: Look, scale: f64) -> [f32; 4] {
         [
             self.refraction / REFRACTION,
             self.aberration / ABERRATION,
             if self.dark_here() { 1.0 } else { 0.0 },
-            1.0 / scale.max(0.01) as f32,
+            if look.kite { KITE_GRAIN } else { 1.0 } / scale.max(0.01) as f32,
         ]
     }
 
@@ -225,7 +233,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
         sweep: read("sweep").is_none_or(|text| text.trim() != "false"),
         dark: read("../../com.system76.CosmicTheme.Mode/v1/is_dark").is_none_or(|text| text.trim() != "false"),
         panels_dark: PANELS.map(panel_dark),
-        refraction: number("refraction", 0.0, 0.3, d.refraction),
+        refraction: number("refraction", 0.0, MAX_REFRACTION, d.refraction),
         magnify: number("magnify", 0.5, 2.0, d.magnify),
         tilt_x: number("tilt_x", -45.0, 45.0, d.tilt_x),
         tilt_y: number("tilt_y", -45.0, 45.0, d.tilt_y),
@@ -348,29 +356,9 @@ pub fn lens_shader(source: &str) -> String {
     source.replacen(MAIN, &format!("{LENS_UNIFORMS}{LENS_FUNCTIONS}{MAIN}"), 1).replacen(SAMPLE, LENS_SAMPLE, 1)
 }
 
-pub const LENS_UNIFORMS: &str = r"
-// Mesmerize glass lens (edge refraction of liquidGL, MIT). lens: refraction, bevel depth, bevel width,
-// aberration. lens2: magnify, tilt x (degrees), tilt y, margin in px (0: no lens).
-uniform vec4 lens;
-uniform vec4 lens2;
-// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer), view angle of the stone, one unused.
-uniform vec4 lens3;
-// lens4: tint over the blurred backdrop, premultiplied.
-uniform vec4 lens4;
-";
+pub const LENS_UNIFORMS: &str = include_str!("shaders/glass_uniforms.glsl");
 
 const LENS_FUNCTIONS: &str = r"
-// One edge of the kite pointer's outline (convex, clockwise on screen). d: distance inside, n: outward normal.
-void kite_edge(vec2 p, vec2 a, vec2 b, inout float d, inout vec2 n) {
-    vec2 e = normalize(b - a);
-    vec2 inward = vec2(-e.y, e.x);
-    float dist = dot(p - a, inward);
-    if (dist < d) {
-        d = dist;
-        n = -inward;
-    }
-}
-
 float lens_box(vec2 p, vec2 b, float r) {
     return length(max(abs(p) - b + vec2(r), vec2(0.0))) - r;
 }
@@ -407,12 +395,9 @@ const LENS_SAMPLE: &str = r"    vec4 color;
     vec2 kite_n = vec2(0.0, 1.0);
     if (lens3.y > 0.5) {
         vec2 q = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
-        kite_edge(q, vec2(0.02, 0.03) * geo_size, vec2(0.76, 0.37) * geo_size, kite_d, kite_n);
-        kite_edge(q, vec2(0.76, 0.37) * geo_size, vec2(0.81, 0.60) * geo_size, kite_d, kite_n);
-        kite_edge(q, vec2(0.81, 0.60) * geo_size, vec2(0.66, 0.96) * geo_size, kite_d, kite_n);
-        kite_edge(q, vec2(0.66, 0.96) * geo_size, vec2(0.30, 0.97) * geo_size, kite_d, kite_n);
-        kite_edge(q, vec2(0.30, 0.97) * geo_size, vec2(0.09, 0.84) * geo_size, kite_d, kite_n);
-        kite_edge(q, vec2(0.09, 0.84) * geo_size, vec2(0.02, 0.03) * geo_size, kite_d, kite_n);
+        vec3 kite = kite_shape(q, geo_size);
+        kite_d = kite.x;
+        kite_n = kite.yz;
         lens_clip = smoothstep(-0.5, 0.5, kite_d);
     }
     if (lens2.w > 0.0) {
@@ -469,8 +454,8 @@ mod tests {
 
     #[test]
     fn values_are_read_and_clamped() {
-        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.25"), ("magnify", "9"), ("tilt_x", "-3.5")]);
-        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.25, 2.0, -3.5));
+        let glass = from(&[("material", "\"liquid\"\n"), ("refraction", "0.201"), ("magnify", "9"), ("tilt_x", "-3.5")]);
+        assert_eq!((glass.lens, glass.refraction, glass.magnify, glass.tilt_x), (true, 0.2, 2.0, -3.5));
     }
 
     #[test]
@@ -489,18 +474,22 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_stays_liquid() {
+    fn the_pointer_has_the_chosen_material() {
         let pumice = from(&[("material", "\"pumice\"")]);
-        assert_eq!(pumice.for_look(Look::KITE).material, None);
-        assert!(pumice.for_look(Look::KITE).lens);
-        assert_eq!(pumice.for_look(Look::default()), pumice);
+        assert_eq!(pumice.for_look(Look::KITE), pumice);
+        assert_eq!(pumice.kite(KITE_THEME), Some(KITE_BODY_STONE));
+        // plain blur has no edge of its own: the pointer is the lens
+        let slime = from(&[("material", "\"slime\"")]);
+        assert!(slime.for_look(Look::KITE).lens && !slime.for_look(Look::default()).lens);
+        assert_eq!(slime.kite(KITE_THEME), Some(KITE_BODY));
     }
 
     #[test]
     fn materials_are_calibrated_at_the_defaults_and_know_the_theme() {
-        assert_eq!(from(&[]).material_uniform(2.0), [1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(from(&[]).material_uniform(Look::default(), 2.0), [1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(from(&[]).material_uniform(Look::KITE, 2.0)[3], 0.5 * KITE_GRAIN);
         let light = from(&[("../../com.system76.CosmicTheme.Mode/v1/is_dark", "false\n"), ("refraction", "0")]);
-        assert_eq!(light.material_uniform(1.0), [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(light.material_uniform(Look::default(), 1.0), [0.0, 1.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -517,7 +506,7 @@ mod tests {
         assert!(!from(&[("material", "\"labradorite\""), ("sweep", "false\n")]).sweeping());
         assert!(!from(&[("material", "\"alexandrite\"")]).sweeping());
         assert!(!from(&[]).sweeping());
-        assert!(!from(&[("material", "\"labradorite\"")]).for_look(Look::KITE).sweeping());
+        assert!(from(&[("material", "\"labradorite\"")]).for_look(Look::KITE).sweeping());
         let still = from(&[("material", "\"labradorite\""), ("sweep", "false")]);
         assert_eq!(still.uniforms3(Look::default())[2], 0.0);
     }
@@ -562,23 +551,23 @@ mod tests {
         let glass = from(&[("aberration", "0.05"), ("reveal", "0.5")]);
         assert_eq!(glass.uniforms(10.0).0[3], 0.05);
         assert_eq!(glass.uniforms3(Look::default())[0], 0.5);
-        assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(from(&[]).uniforms3(Look::default()), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(from(&[]).uniforms3(Look::KITE)[1], 1.0);
     }
 
     #[test]
     fn only_the_kite_pointer_in_the_frame_is_glass() {
-        assert!(from(&[]).kite("MineralKiteMesh"));
-        assert!(!from(&[]).kite("Adwaita"));
-        assert!(!from(&[("cursor_glass", "false")]).kite("MineralKiteMesh"));
-        assert!(!from(&[("cursor_plane", "true")]).kite("MineralKiteMesh"));
+        assert!(from(&[]).kite("MineralKiteMesh").is_some());
+        assert!(from(&[]).kite("Adwaita").is_none());
+        assert!(from(&[("cursor_glass", "false")]).kite("MineralKiteMesh").is_none());
+        assert!(from(&[("cursor_plane", "true")]).kite("MineralKiteMesh").is_none());
     }
 
     #[test]
     fn the_kite_image_keeps_outline_and_lines_and_thins_the_body() {
         // B, G, R, A premultiplied: outline (black), facet line (near white), body (mid brown), half-covered body, empty
         let mut px = [0, 0, 0, 255, 240, 240, 230, 255, 70, 80, 120, 255, 35, 40, 60, 128, 0, 0, 0, 0];
-        kite_image(&mut px);
+        kite_image(&mut px, KITE_BODY);
         assert_eq!(&px[0..4], &[0, 0, 0, 255]);
         assert_eq!(&px[4..8], &[240, 240, 230, 255]);
         assert_eq!(px[11], (255.0 * KITE_BODY).round() as u8);
@@ -613,7 +602,7 @@ mod tests {
             ("../../com.system76.CosmicPanel.Panel/v1/background", "Dark"),
             ("../../com.system76.CosmicPanel.Dock/v1/background", "ThemeDefault"),
         ]);
-        let light_text = || glass.material_uniform(1.0)[2];
+        let light_text = || glass.material_uniform(Look::default(), 1.0)[2];
         assert_eq!(light_text(), 0.0);
         {
             let _panel = PanelGuard::set("Panel");

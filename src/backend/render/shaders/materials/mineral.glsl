@@ -160,13 +160,7 @@ float mineralHash(vec2 cell) {
   return fract((p.x + p.y) * p.z);
 }
 
-float mineralGrain(vec2 p) {
-  vec2 cell = floor(p);
-  vec2 f = fract(p);
-  vec2 w = f * f * (3. - 2. * f);
-  return mix(mix(mineralHash(cell), mineralHash(cell + vec2(1.,0.)), w.x),
-    mix(mineralHash(cell + vec2(0.,1.)), mineralHash(cell + 1.), w.x), w.y);
-}
+// mineralGrain: noise.glsl
 
 struct AmberInclusion {
   vec3 transmission;
@@ -568,7 +562,7 @@ GeoCell geoCells(vec2 p, float jitter) {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 id = cell + vec2(float(i), float(j));
-      vec2 site = id + .5 + jitter * (vec2(mineralHash(id + 1.7), mineralHash(id + 9.3)) - .5);
+      vec2 site = id + .5 + jitter * (mineralSite(id) - .5);
       vec2 offset = site - p;
       float distance = length(offset);
       if (distance < result.f1) {
@@ -643,6 +637,16 @@ vec3 labradoriteFlash(vec2 local, float pixelWidth, float seed, float view, floa
   body *= 1. - .72 * broken;
   fill = mix(.88, .99, broken);
 
+#if BAKE == 1
+  float bakedStrength = (.07 + .93 * clear) * max(0., .64 + .96 * (band - .42) + .47 * streak + .33 * grain);
+  float bakedFleck = smoothstep(.70, .92, chips + .73 * grain + .36 * streak);
+  mat_pack0 = vec4(body, broken);
+  mat_pack1 = vec4(.5 + .3 * (-1.49 * (tilt - .5) + .37 * (twin - .5) + dot(plate.offset, vec2(.43,-.24))
+    + .16 * (zoning - .5)), .5 * bakedStrength, .8 * (.32 * tint + .42 * zoning + .26 * density + .14 * streak),
+    .8 * (.34 * tint + .41 * twin + .25 * density + .16 * streak));
+  mat_pack2 = vec4(lip, .41 * bakedFleck
+    + .21 * (1. - smoothstep(0., .84 + aa, abs(split - 1.))) * lengthMask, 0., 1.);
+#endif
   // The interference peak travels across a plate; neighbouring twins have
   // different normals. The same boundary clips both the core and its halo.
   float angle = .63 * view - 1.49 * (tilt - .5) + .37 * (twin - .5)
@@ -681,7 +685,7 @@ vec2 mineralConchoidal(vec2 p, float amount, out vec2 bend) {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 c = cell + vec2(float(i), float(j));
-      vec2 site = c + .5 + .9 * (vec2(mineralHash(c + 1.7), mineralHash(c + 9.3)) - .5);
+      vec2 site = c + .5 + .9 * (mineralSite(c) - .5);
       float distance = length(site - q);
       if (distance < nearest) { nearest = distance; offset = q - site; id = c; }
     }
@@ -699,6 +703,7 @@ vec3 mineralLinearSample(vec2 point, vec2 size) {
   return lgOpticalBackdropLinear(clamp(point / size, 0., 1.));
 }
 
+//_BAKE_
 vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
                   vec2 screen, vec2 backdropSize, int profile, float bevel,
                   float refractionBand, float bezel, vec2 chromaticOffset,
@@ -764,7 +769,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
   float surfaceLight = 1.;
   float gloss = 0.;
   if (profile == JADE) {
-      MineralBody stone = jadeBody(local, pixelWidth, seed, normal * edge + vec2(viewAngle, 0.), detail);
+      MineralBody stone = matJade(local, pixelWidth, seed, normal * edge + vec2(viewAngle, 0.), detail);
       body = stone.body;
       fill = stone.fill;
       optics.sheen = stone.sheen;
@@ -776,7 +781,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
           + mineralLinearSample(lookup - d, backdropSize)), stone.scatter * .7);
       }
   } else if (profile == PATINA) {
-      MineralBody metal = patinaBody(local, pixelWidth, seed, detail);
+      MineralBody metal = matPatina(local, pixelWidth, seed, detail);
       body = metal.body;
       fill = metal.fill;
       optics.sheen = metal.sheen;
@@ -811,7 +816,7 @@ vec3 shadeMineral(vec2 local, float edgeDistance, vec2 normal, float pixelWidth,
       optics.absorption = mix(vec3(.34,.95,2.45), vec3(.12,.54,1.71), swirls);
       fill -= .12 * swirls;
   } else if (profile == LABRADORITE) {
-      internal = labradoriteFlash(local, pixelWidth, seed, viewAngle + .41 * normal.x * edge, detail.a.w, body, fill);
+      internal = matLabradorite(local, pixelWidth, seed, viewAngle + .41 * normal.x * edge, detail.a.w, body, fill);
   } else if (profile == OBSIDIAN) {
       float banding = 2. * clamp(detail.b.z, 0., 1.);
       float flowLine = pow(.5 + .5 * sin(5. * p.y + 3.3 * broad + 1.7 * p.x), 6.);

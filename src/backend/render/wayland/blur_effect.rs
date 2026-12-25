@@ -3,6 +3,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 use glam::{Affine2, Mat3, Vec2};
@@ -10,7 +11,7 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, BlitFrame, Color32F, ContextId, Frame, FrameContext, ImportAll, Offscreen,
+            Bind, BlitFrame, Color32F, ContextId, Frame, FrameContext, ImportAll, ImportMem, Offscreen,
             Renderer, Texture, TextureFilter,
             element::{Element, Id, Kind, RenderElement},
             gles::{
@@ -31,7 +32,8 @@ use tracing::{info, trace, warn};
 
 use crate::{
     backend::render::{
-        color, element::AsGlowRenderer, glass, materials::Material,
+        color, element::AsGlowRenderer, glass,
+        materials::{self, Material, Pattern},
         wayland::clipped_surface::CLIPPING_SHADER,
     },
     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
@@ -142,6 +144,12 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
         ("mat", UniformType::_4f),
         ("mat_to_srgb", UniformType::Matrix3x3),
         ("mat_from_srgb", UniformType::Matrix3x3),
+        ("mat_noise", UniformType::_1i),
+        ("mat_bake0", UniformType::_1i),
+        ("mat_bake1", UniformType::_1i),
+        ("mat_bake2", UniformType::_1i),
+        ("mat_bake_size", UniformType::_2f),
+        ("mat_layer", UniformType::_1f),
     ]
     .into_iter()
     .map(|(name, ty)| UniformName::new(name, ty))
@@ -149,41 +157,262 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
     .collect()
 }
 
-/// The materials' draw shaders, each compiled when it is first needed. `None`: it does not compile here.
+/// What the materials keep on the GPU, made when it is first needed.
 #[derive(Default)]
-pub struct MaterialShaders(RefCell<HashMap<Material, Option<GlesTexProgram>>>);
+pub struct MaterialShaders(RefCell<MaterialCache>);
+
+#[derive(Default)]
+struct MaterialCache {
+    /// `None`: it does not compile here.
+    programs: HashMap<(Material, Pattern), Option<GlesTexProgram>>,
+    /// The noise table that all stones read (noise.glsl).
+    noise: Option<GlesTexture>,
+    /// The patterns drawn into textures (bake.glsl), one entry per output scale.
+    baked: Vec<Baked>,
+    last_bake: Option<Instant>,
+}
+
+/// The pattern of one stone at one output scale. Texel n is pixel n of every surface it is on, so one entry
+/// serves them all, and it is as large as the largest of them.
+#[derive(Debug, Clone)]
+struct Baked {
+    material: Material,
+    scale: f64,
+    size: Size<i32, Buffer>,
+    layers: Vec<GlesTexture>,
+    used: Instant,
+}
+
+/// Patterns grow in steps of this many pixels, so that a window being resized rarely needs a new one.
+const BAKE_STEP: i32 = 1024;
+/// Larger surfaces have their pattern worked out per pixel.
+const BAKE_MAX: i32 = 8192;
+/// Between two of these the pattern is worked out per pixel, which looks the same: a scale or a size that
+/// changes with every frame must not draw a new texture for every frame.
+const BAKE_PAUSE: Duration = Duration::from_millis(250);
+/// Patterns nothing has asked for in this time are dropped when another is made.
+const BAKE_KEEP: Duration = Duration::from_secs(20);
+
+/// What a stone is drawn with: the program and the textures for the units from 1.
+struct Stone {
+    program: GlesTexProgram,
+    textures: Vec<GlesTexture>,
+    /// Logical pixels that the pattern textures cover.
+    covers: (f32, f32),
+}
 
 impl MaterialShaders {
-    /// The shader of `material`, or `None` if this driver refuses it (the lens is drawn instead).
-    fn get<R: AsGlowRenderer>(renderer: &mut R, material: Material) -> Option<GlesTexProgram> {
+    /// How to draw `material` on a surface of `size` pixels, or `None` if this driver refuses it (the lens
+    /// is drawn instead). `bake`: its pattern may come from a texture.
+    fn get<R: AsGlowRenderer>(
+        renderer: &mut R,
+        material: Material,
+        size: Size<i32, Buffer>,
+        scale: f64,
+        bake: bool,
+    ) -> Option<Stone> {
         let gles = BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut());
-        let known = gles
-            .egl_context()
-            .user_data()
-            .get::<MaterialShaders>()?
-            .0
-            .borrow()
-            .get(&material)
-            .cloned();
-        if let Some(program) = known {
-            return program;
+        // taken out while the renderer is busy with it
+        let mut cache = gles.egl_context().user_data().get::<MaterialShaders>()?.0.take();
+        let stone = cache.stone(gles, material, size, scale, bake);
+        if let Some(shaders) = gles.egl_context().user_data().get::<MaterialShaders>() {
+            shaders.0.replace(cache);
         }
-        let started = std::time::Instant::now();
-        let source = material.shader(CLIPPING_SHADER, glass::LENS_UNIFORMS);
-        let program = match gles.compile_custom_texture_shader(source, &draw_uniform_names()) {
-            Ok(program) => {
-                info!("Glass material {} compiled in {:?}", material.key(), started.elapsed());
-                Some(program)
-            }
-            Err(err) => {
-                warn!("Glass material {} does not compile, drawing the lens: {err}", material.key());
-                None
-            }
-        };
-        let shaders = gles.egl_context().user_data().get::<MaterialShaders>()?;
-        shaders.0.borrow_mut().insert(material, program.clone());
-        program
+        stone
     }
+}
+
+impl MaterialCache {
+    fn stone(
+        &mut self,
+        gles: &mut GlesRenderer,
+        material: Material,
+        size: Size<i32, Buffer>,
+        scale: f64,
+        bake: bool,
+    ) -> Option<Stone> {
+        if self.noise.is_none() {
+            self.noise = noise_texture(gles)
+                .inspect_err(|err| warn!("No noise table for the glass materials: {err}"))
+                .ok();
+        }
+        let noise = self.noise.clone()?;
+        if bake
+            && material.layers() > 0
+            && let Some(program) = self.program(gles, material, Pattern::Baked)
+            && let Some(baked) = self.baked(gles, material, size, scale)
+        {
+            let covers = (baked.size.w as f32 / scale as f32, baked.size.h as f32 / scale as f32);
+            let textures = std::iter::once(noise).chain(baked.layers).collect();
+            return Some(Stone { program, textures, covers });
+        }
+        let program = self.program(gles, material, Pattern::Direct)?;
+        Some(Stone { program, textures: vec![noise], covers: (1.0, 1.0) })
+    }
+
+    fn program(
+        &mut self,
+        gles: &mut GlesRenderer,
+        material: Material,
+        pattern: Pattern,
+    ) -> Option<GlesTexProgram> {
+        self.programs
+            .entry((material, pattern))
+            .or_insert_with(|| {
+                let started = Instant::now();
+                let source = material.shader(CLIPPING_SHADER, glass::LENS_UNIFORMS, pattern);
+                gles.compile_custom_texture_shader(source, &draw_uniform_names())
+                    .inspect(|_| {
+                        info!("Glass material {} ({pattern:?}) compiled in {:?}", material.key(), started.elapsed())
+                    })
+                    .inspect_err(|err| {
+                        warn!("Glass material {} ({pattern:?}) does not compile: {err}", material.key())
+                    })
+                    .ok()
+            })
+            .clone()
+    }
+
+    /// The textures of `material` for a surface of `size` pixels, drawn now if there are none that fit.
+    fn baked(
+        &mut self,
+        gles: &mut GlesRenderer,
+        material: Material,
+        size: Size<i32, Buffer>,
+        scale: f64,
+    ) -> Option<Baked> {
+        let now = Instant::now();
+        let known = self.baked.iter().position(|b| b.material == material && b.scale == scale);
+        let old = known.map_or(Size::default(), |n| self.baked[n].size);
+        if let Some(n) = known
+            && size.w <= old.w
+            && size.h <= old.h
+        {
+            self.baked[n].used = now;
+            return Some(self.baked[n].clone());
+        }
+        let step = |new: i32, old: i32| ((new + BAKE_STEP - 1) / BAKE_STEP * BAKE_STEP).max(old);
+        let size = Size::<i32, Buffer>::from((step(size.w, old.w), step(size.h, old.h)));
+        if size.w > BAKE_MAX
+            || size.h > BAKE_MAX
+            || self.last_bake.is_some_and(|at| now - at < BAKE_PAUSE)
+        {
+            return None;
+        }
+        self.last_bake = Some(now);
+        let program = self.program(gles, material, Pattern::Bake)?;
+        let layers = bake(gles, &program, self.noise.as_ref()?, material, size, scale)
+            .inspect_err(|err| warn!("Glass material {} is not kept in textures: {err}", material.key()))
+            .ok()?;
+        info!(
+            "Glass material {} at {scale}: {} textures of {}x{} in {:?}",
+            material.key(),
+            layers.len(),
+            size.w,
+            size.h,
+            now.elapsed()
+        );
+        let baked = Baked { material, scale, size, layers, used: now };
+        self.baked.retain(|b| {
+            b.material == material && b.scale != scale && now - b.used < BAKE_KEEP
+        });
+        self.baked.push(baked.clone());
+        Some(baked)
+    }
+
+    /// Whatever is kept for stones other than `material` is no longer needed.
+    fn forget_others(&mut self, material: Option<Material>) {
+        self.baked.retain(|b| Some(b.material) == material);
+    }
+}
+
+impl MaterialShaders {
+    /// Free the patterns of the stones that are no longer chosen.
+    fn keep_only<R: AsGlowRenderer>(renderer: &R, material: Option<Material>) {
+        let gles = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer());
+        if let Some(shaders) = gles.egl_context().user_data().get::<MaterialShaders>()
+            && let Ok(mut cache) = shaders.0.try_borrow_mut()
+        {
+            cache.forget_others(material);
+        }
+    }
+}
+
+fn noise_texture(gles: &mut GlesRenderer) -> Result<GlesTexture, GlesError> {
+    let size = Size::<i32, Buffer>::from(materials::NOISE_SIZE);
+    let texture = gles.import_memory(&materials::noise_table(), Fourcc::Abgr8888, size, false)?;
+    gles.with_context(|gl| unsafe {
+        gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+        texture_parameters(gl, ffi::NEAREST, ffi::REPEAT);
+        gl.BindTexture(ffi::TEXTURE_2D, 0);
+    })?;
+    Ok(texture)
+}
+
+unsafe fn texture_parameters(gl: &ffi::Gles2, filter: u32, wrap: u32) {
+    unsafe {
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, filter as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, filter as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, wrap as i32);
+        gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, wrap as i32);
+    }
+}
+
+/// Bind the textures of a stone to the units from 1; unit 0 stays the current one.
+fn bind_textures(gl: &ffi::Gles2, textures: &[GlesTexture]) {
+    unsafe {
+        for (unit, texture) in (ffi::TEXTURE1..).zip(textures) {
+            gl.ActiveTexture(unit);
+            gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+        }
+        gl.ActiveTexture(ffi::TEXTURE0);
+    }
+}
+
+/// Draw the pattern of `material` into its textures: pixel n of a surface at output `scale` is texel n.
+fn bake(
+    gles: &mut GlesRenderer,
+    program: &GlesTexProgram,
+    noise: &GlesTexture,
+    material: Material,
+    size: Size<i32, Buffer>,
+    scale: f64,
+) -> Result<Vec<GlesTexture>, GlesError> {
+    let area = Rectangle::from_size(size.to_logical(1, Transform::Normal).to_physical(1));
+    (0..material.layers())
+        .map(|layer| {
+            let mut texture: GlesTexture = gles.create_buffer(Fourcc::Abgr8888, size)?;
+            let mut target = gles.bind(&mut texture)?;
+            let mut frame = gles.render(&mut target, area.size, Transform::Normal)?;
+            frame.with_context(|gl| bind_textures(gl, std::slice::from_ref(noise)))?;
+            // The input is not looked at. All of the target is opaque: what is in the alpha is not coverage.
+            frame.render_texture_from_to(
+                noise,
+                Rectangle::from_size(noise.size().to_f64()),
+                area,
+                &[area],
+                &[area],
+                Transform::Normal,
+                1.0,
+                Some(program),
+                &[
+                    Uniform::new("mat", [1.0, 1.0, 1.0, (1.0 / scale) as f32]),
+                    Uniform::new("mat_noise", UniformValue::_1i(1)),
+                    Uniform::new("mat_layer", layer as f32),
+                    Uniform::new("geo_size", ((size.w as f64 / scale) as f32, (size.h as f64 / scale) as f32)),
+                ],
+            )?;
+            let sync = frame.finish()?;
+            drop(target);
+            gles.wait(&sync)?;
+            gles.with_context(|gl| unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+                texture_parameters(gl, ffi::LINEAR, ffi::CLAMP_TO_EDGE);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            })?;
+            Ok(texture)
+        })
+        .collect()
 }
 
 type BlurTexture<T> = Mutex<Option<T>>;
@@ -229,6 +458,8 @@ pub struct BlurElement {
     geometry: Rectangle<f64, Logical>,
     scaling_shaders: BlurShaders,
     render_shader: GlesTexProgram,
+    /// The stone's textures, for the units from 1.
+    textures: Vec<GlesTexture>,
     region: Vec<Rectangle<i32, Logical>>,
     offset: f64,
     passes: usize,
@@ -400,9 +631,17 @@ impl BlurElement {
 
         let mut glass = glass::current().for_look(look);
         let mut render_shader = BlurShaders::get(renderer).lens;
+        let mut textures = Vec::new();
+        let mut covers = (1.0, 1.0);
+        MaterialShaders::keep_only(renderer, glass.material);
         if let Some(material) = glass.material {
-            match MaterialShaders::get(renderer, material) {
-                Some(program) => render_shader = program,
+            let pixels = Size::from((geo.size.w.ceil() as i32, geo.size.h.ceil() as i32));
+            match MaterialShaders::get(renderer, material, pixels, output_scale, !look.kite) {
+                Some(stone) => {
+                    render_shader = stone.program;
+                    textures = stone.textures;
+                    covers = stone.covers;
+                }
                 None => {
                     glass.lens = true;
                     glass.material = None;
@@ -413,7 +652,7 @@ impl BlurElement {
             glass::note_sweep();
         }
         let (lens1, lens2) = glass.uniforms((radius / output_scale) as f32);
-        let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(output_scale)];
+        let lens = [lens1, lens2, glass.uniforms3(look), look.tint, glass.material_uniform(look, output_scale)];
         let uniforms = vec![
             Uniform::new("lens", lens[0]),
             Uniform::new("lens2", lens[1]),
@@ -438,6 +677,11 @@ impl BlurElement {
                 },
             ),
             Uniform::new("noise", UniformValue::_1f(NOISE)),
+            Uniform::new("mat_noise", UniformValue::_1i(1)),
+            Uniform::new("mat_bake0", UniformValue::_1i(2)),
+            Uniform::new("mat_bake1", UniformValue::_1i(3)),
+            Uniform::new("mat_bake2", UniformValue::_1i(4)),
+            Uniform::new("mat_bake_size", covers),
         ]
         .into_iter()
         // blurred content is already in the compositor's colour space
@@ -481,6 +725,7 @@ impl BlurElement {
             extended_offset,
             scaling_shaders: BlurShaders::get(renderer),
             render_shader,
+            textures,
             offset: state.offset,
             passes: state.passes,
             region: region
@@ -658,8 +903,13 @@ where
             let mut uniforms = self.uniforms.clone();
             uniforms.push(matrix("mat_to_srgb", &primaries, &BT709));
             uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
-            BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
-                .override_default_tex_program(self.render_shader.clone(), uniforms);
+            let gles_frame = BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
+            if !self.textures.is_empty() {
+                gles_frame
+                    .with_context(|gl| bind_textures(gl, &self.textures))
+                    .map_err(R::from_gles_error)?;
+            }
+            gles_frame.override_default_tex_program(self.render_shader.clone(), uniforms);
             frame.render_texture_from_to(
                 tex,
                 src,

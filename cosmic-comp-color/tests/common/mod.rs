@@ -30,6 +30,10 @@ pub fn lock() -> MutexGuard<'static, ()> {
 
 pub struct Gpu {
     renderer: GlesRenderer,
+    /// A second texture (R, G, B, A bytes; nearest, repeating) on unit 1 for `draw_picture`.
+    pub table: Option<(Vec<u8>, (i32, i32))>,
+    /// What `bake` drew.
+    baked: Vec<GlesTexture>,
 }
 
 impl Gpu {
@@ -137,7 +141,7 @@ impl Gpu {
         let probe: Result<GlesTexture, _> =
             renderer.create_buffer(Fourcc::Abgr16161616f, Size::from((1, 1)));
         probe.map_err(|e| format!("no RGBA16F render target: {e}"))?;
-        let mut gpu = Gpu { renderer };
+        let mut gpu = Gpu { renderer, table: None, baked: Vec::new() };
         gpu.set_filter(TextureFilter::Nearest);
         Ok(gpu)
     }
@@ -251,6 +255,77 @@ impl Gpu {
             .collect()
     }
 
+    fn set_table(&mut self) -> Result<(), String> {
+        if let Some((bytes, size)) = self.table.take() {
+            self.renderer
+                .with_context(|gl| unsafe {
+                    let mut id = 0;
+                    gl.GenTextures(1, &mut id);
+                    gl.ActiveTexture(ffi::TEXTURE1);
+                    gl.BindTexture(ffi::TEXTURE_2D, id);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::NEAREST as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::NEAREST as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::REPEAT as i32);
+                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::REPEAT as i32);
+                    gl.TexImage2D(ffi::TEXTURE_2D, 0, ffi::RGBA as i32, size.0, size.1, 0, ffi::RGBA,
+                        ffi::UNSIGNED_BYTE, bytes.as_ptr() as *const _);
+                    gl.ActiveTexture(ffi::TEXTURE0);
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Draws `layers` pictures with one program (uniforms by layer), leaves them on the texture units from 2 and
+    /// returns the time it took, without compiling.
+    pub fn bake(
+        &mut self,
+        frag_src: &str,
+        names: &[UniformName<'static>],
+        layers: &[Vec<Uniform<'static>>],
+        size: (i32, i32),
+    ) -> Result<Duration, String> {
+        self.set_table()?;
+        let any = self
+            .renderer
+            .import_memory(&[255; 4], Fourcc::Abgr8888, Size::from((1, 1)), false)
+            .map_err(|e| e.to_string())?;
+        let program = self.renderer.compile_custom_texture_shader(frag_src, names).map_err(|e| e.to_string())?;
+        self.renderer.with_context(|gl| unsafe { gl.Finish() }).map_err(|e| e.to_string())?;
+        let started = Instant::now();
+        self.baked.clear();
+        for (n, uniforms) in layers.iter().enumerate() {
+            let mut out: GlesTexture =
+                self.renderer.create_buffer(Fourcc::Abgr8888, Size::from(size)).map_err(|e| e.to_string())?;
+            let mut target = self.renderer.bind(&mut out).map_err(|e| e.to_string())?;
+            let dst = Rectangle::<i32, Physical>::from_size(Size::from(size));
+            let mut frame =
+                self.renderer.render(&mut target, dst.size, Transform::Normal).map_err(|e| e.to_string())?;
+            let src = Rectangle::from_size(Size::from((1.0, 1.0)));
+            frame
+                .render_texture_from_to(&any, src, dst, &[dst], &[dst], Transform::Normal, 1.0, Some(&program), uniforms)
+                .map_err(|e| e.to_string())?;
+            let _ = frame.finish().map_err(|e| e.to_string())?;
+            drop(target);
+            self.renderer
+                .with_context(|gl| unsafe {
+                    gl.ActiveTexture(ffi::TEXTURE2 + n as u32);
+                    gl.BindTexture(ffi::TEXTURE_2D, out.tex_id());
+                    for side in [ffi::TEXTURE_MIN_FILTER, ffi::TEXTURE_MAG_FILTER] {
+                        gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::LINEAR as i32);
+                    }
+                    for side in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                        gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::CLAMP_TO_EDGE as i32);
+                    }
+                    gl.ActiveTexture(ffi::TEXTURE0);
+                    gl.Finish();
+                })
+                .map_err(|e| e.to_string())?;
+            self.baked.push(out);
+        }
+        Ok(started.elapsed())
+    }
+
     /// Compiles `frag_src` and draws `input` (`size` texels, row-major, texel (0, 0) top left) 1:1 through it,
     /// `draws` times. Returns the picture, the time to compile and the GPU's time per draw (wall clock around
     /// glFinish, the first draw left out).
@@ -270,6 +345,7 @@ impl Gpu {
             .renderer
             .import_memory(&bytes, Fourcc::Abgr16161616f, buf_size, false)
             .map_err(|e| e.to_string())?;
+        self.set_table()?;
         let started = Instant::now();
         let program = self.renderer.compile_custom_texture_shader(frag_src, names).map_err(|e| e.to_string())?;
         let compiled = started.elapsed();
