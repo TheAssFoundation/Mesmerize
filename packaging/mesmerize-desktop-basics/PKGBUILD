@@ -1,0 +1,48 @@
+# System services every desktop is expected to have: firewall, disk health, firmware news, password store.
+# Written for Mesmerize (GPL-3.0-only). The programs themselves come from the distribution's packages.
+pkgname=mesmerize-desktop-basics
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='Mesmerize: firewall, disk-health and firmware notifications, password store for apps, GameMode'
+arch=('any')
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=('GPL-3.0-only')
+depends=('nftables' 'smartmontools' 'fwupd' 'libnotify' 'python' 'util-linux' 'kwallet' 'kwallet-pam' 'socat' 'gamemode')
+optdepends=('lib32-gamemode: GameMode for 32-bit games' 'cups: printing' 'system-config-printer: set up printers')
+conflicts=('gnome-keyring') # the same D-Bus name; two password stores would fight over it
+backup=('etc/mesmerize/firewall-services.nft')
+install=$pkgname.install
+source=(firewall.nft firewall-services.nft mesmerize-firewall.service smartd.conf smartd-dropin.conf disk-warning notify-users
+        firmware-notice mesmerize-firmware-notice.service mesmerize-firmware-notice.timer org.freedesktop.secrets.service
+        mesmerize-wallet-login.service 50-mesmerize-desktop-basics.preset 50-mesmerize-gamemode.rules test.sh)
+sha256sums=('ea7815dea7d2bb3dc08f5b5b4f0b883216e84e22cfb911c5c1d64bf575a006a5'
+            '1592bf8a33c2591759e20dfca04e537ced91bd0deb6bde4fdaec4408cd334fcd'
+            '0a984041019f19d10cdba550ad17ca1868a8461008f18448c5420ef75dcd2159'
+            '1402da27d5a81f7a8da3ba661175c136c691e4e15594563907e6f31f6277d47c'
+            '0d685c07ab7afb249371a3229da6a88ffd04dcb890ea3a9c617ee70cd6b76e96'
+            '0b695d1f2077cb76ac4a1359dd615f308bbd8b66e57b56a5752b58345d8dedca'
+            'b72eb87cd45ff6385e5bc10fe7170c8b5f4ccb0570edfa3c42478cceb91e382c'
+            'ab85fd34de1c9450681c9e8e677a46d1938b595b514f7a880870f67af9f7ea1b'
+            '9a423aebb838526f5cf16e19eb1eb26e6015eff98d8ba6252206959f4549910e'
+            '18dbe76d8f9d781800a1125c129d3801d3326726271cc71cd6363fb270560207'
+            'cb5122d2aadb8fc7e1360f7bad83a941579c637083a3c7d9502526d11ac1ef69'
+            '5333db92ae505faa4d70d358b0ccf016000eaff3cd55ecd1b07bfa3e0c4d4108'
+            '83c92fc7b6aa7c862c33d5f18e9087248727791a0434322d72bb06e6f6af5648'
+            'a7eef76575dfa6be85b5e3028a6613ff028881fb9ea65fa8bfdf135755959beb'
+            '6592102a58d571ddabc371c4d1e0f3d4f74a64230709a92fe46a263dd44c0be5')
+
+check() { bash test.sh; }
+
+package() {
+  install -Dm644 -t "$pkgdir/usr/share/mesmerize" firewall.nft smartd.conf
+  install -Dm644 -t "$pkgdir/etc/mesmerize" firewall-services.nft
+  install -Dm755 -t "$pkgdir/usr/lib/mesmerize" disk-warning notify-users firmware-notice
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" mesmerize-firewall.service mesmerize-firmware-notice.{service,timer}
+  install -Dm644 smartd-dropin.conf "$pkgdir/usr/lib/systemd/system/smartd.service.d/10-mesmerize.conf"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" 50-mesmerize-desktop-basics.preset
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" mesmerize-wallet-login.service
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../mesmerize-wallet-login.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/"
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/rules.d" 50-mesmerize-gamemode.rules
+  install -Dm644 -t "$pkgdir/usr/share/dbus-1/services" org.freedesktop.secrets.service
+}

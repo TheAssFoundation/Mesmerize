@@ -1,0 +1,33 @@
+#!/usr/bin/nft -f
+# Mesmerize firewall: nothing on the network can connect to this computer unless it is listed.
+# Only its own table is touched, so Docker, Podman and libvirt keep theirs. Forwarded traffic is left to them.
+# Your own services go into /etc/mesmerize/firewall-services.nft.
+
+destroy table inet mesmerize
+table inet mesmerize {
+  # the home network: private and link-local addresses
+  set home4 { type ipv4_addr; flags interval; elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } }
+  set home6 { type ipv6_addr; flags interval; elements = { fe80::/10, fc00::/7 } }
+
+  chain services {
+    include "/etc/mesmerize/firewall-services.nft"
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state { established, related } accept comment "answers to what this computer asked for"
+    ct state invalid drop
+    iif lo accept
+    meta l4proto { icmp, ipv6-icmp, igmp } accept comment "ping, IPv6 neighbours and addresses, multicast"
+    udp dport 5353 ip daddr 224.0.0.251 accept comment "find devices (mDNS)"
+    udp dport 5353 ip6 daddr ff02::fb accept
+    udp dport 5353 ip saddr @home4 accept
+    udp dport 5353 ip6 saddr @home6 accept
+    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept comment "address from the router (DHCPv6)"
+    iifname { "docker*", "br-*", "podman*", "virbr*", "waydroid*" } meta l4proto { tcp, udp } th dport 53 accept comment "containers and virtual machines: names"
+    iifname { "docker*", "br-*", "podman*", "virbr*", "waydroid*" } udp dport 67 accept comment "and addresses"
+    ip saddr @home4 jump services
+    ip6 saddr @home6 jump services
+    counter comment "blocked"
+  }
+}

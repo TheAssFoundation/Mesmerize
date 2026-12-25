@@ -1,0 +1,16 @@
+[Unit]
+Description=Hand the login password's key to the password store
+ConditionPathExists=%t/kwallet5.socket
+PartOf=graphical-session.target
+After=graphical-session.target
+Before=xdg-desktop-autostart.target
+
+[Service]
+Type=oneshot
+# pam_kwallet puts its socket here; the variable itself stays in the login process
+Environment=PAM_KWALLET5_LOGIN=%t/kwallet5.socket
+ExecStart=/usr/lib/pam_kwallet_init
+Slice=background.slice
+
+[Install]
+WantedBy=graphical-session.target

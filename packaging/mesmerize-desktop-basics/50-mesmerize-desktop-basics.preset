@@ -1,0 +1,4 @@
+enable mesmerize-firewall.service
+enable mesmerize-firmware-notice.timer
+enable fwupd-refresh.timer
+enable smartd.service

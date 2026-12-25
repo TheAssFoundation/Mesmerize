@@ -1,0 +1,12 @@
+#!/bin/sh
+# notify-users URGENCY ICON TITLE TEXT: a desktop notification to everyone who is logged in (run as root).
+run=${MESMERIZE_RUN_USER:-/run/user}
+for bus in "$run"/*/bus; do
+  [ -S "$bus" ] || continue
+  uid=$(basename "$(dirname "$bus")")
+  [ "$uid" -ge 1000 ] 2>/dev/null || continue
+  # setpriv and not su: no login shell, nothing of root's environment
+  if [ "$(id -u)" = 0 ]; then as="setpriv --reuid=$uid --regid=$(id -g "$uid") --init-groups"; else as=""; fi
+  $as env -i PATH=/usr/bin DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+    timeout 10 notify-send --app-name=Mesmerize --urgency="$1" --icon="$2" -- "$3" "$4" || true
+done

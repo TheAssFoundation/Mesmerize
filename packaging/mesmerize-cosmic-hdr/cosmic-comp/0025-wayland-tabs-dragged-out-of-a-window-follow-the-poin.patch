@@ -1,0 +1,1267 @@
+From f67463e46e4841b4c5fb0d74f67615431cf33e3a Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:10:50 -0500
+Subject: [PATCH 25/26] wayland: tabs dragged out of a window follow the
+ pointer as windows
+
+xdg_toplevel_drag_v1, which browsers use to tear off tabs. The window is moved by an ordinary move grab
+that follows the drag and drop, and is on no workspace meanwhile, so the windows below stay drop targets.
+A drop without a target sends dnd_drop_performed before cancelled, or Chromium takes the tab back.
+
+Written with AI assistance (Claude).
+---
+ src/shell/grabs/mod.rs                 |  16 +
+ src/shell/grabs/moving.rs              |  20 +-
+ src/shell/grabs/toplevel_drag.rs       | 228 ++++++++++++++
+ src/shell/mod.rs                       |  87 ++++++
+ src/state.rs                           |  11 +-
+ src/wayland/handlers/compositor.rs     |  12 +
+ src/wayland/handlers/data_device.rs    |  23 +-
+ src/wayland/handlers/mod.rs            |   1 +
+ src/wayland/handlers/toplevel_drag.rs  | 402 +++++++++++++++++++++++++
+ src/wayland/handlers/xdg_shell/mod.rs  |   2 +
+ src/wayland/protocols/mod.rs           |   1 +
+ src/wayland/protocols/toplevel_drag.rs | 218 ++++++++++++++
+ 12 files changed, 1016 insertions(+), 5 deletions(-)
+ create mode 100644 src/shell/grabs/toplevel_drag.rs
+ create mode 100644 src/wayland/handlers/toplevel_drag.rs
+ create mode 100644 src/wayland/protocols/toplevel_drag.rs
+
+diff --git a/src/shell/grabs/mod.rs b/src/shell/grabs/mod.rs
+index f7308c3e0..a362d3258 100644
+--- a/src/shell/grabs/mod.rs
++++ b/src/shell/grabs/mod.rs
+@@ -120,6 +120,8 @@ pub use self::menu::*;
+ mod moving;
+ pub use self::moving::SeatMoveGrabState;
+ mod delay;
++mod toplevel_drag;
++pub use self::toplevel_drag::ToplevelDragGrab;
+ 
+ bitflags::bitflags! {
+     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -675,6 +677,20 @@ impl MoveGrab {
+         ))
+     }
+ 
++    /// Moves the window along with something that isn't this grab itself.
++    pub fn follow(&mut self, state: &mut State, location: Point<f64, Logical>) {
++        if let MoveGrab::Move(m) = self {
++            m.update_location(state, location);
++        }
++    }
++
++    /// Shows the window in its own size, also when it comes from or goes to a tiling workspace.
++    pub fn keep_size(&mut self) {
++        if let MoveGrab::Move(m) = self {
++            m.keep_size();
++        }
++    }
++
+     pub fn is_tiling_grab(&self) -> bool {
+         match self {
+             MoveGrab::Move(m) => m.is_tiling_grab(),
+diff --git a/src/shell/grabs/moving.rs b/src/shell/grabs/moving.rs
+index d8b2dde91..ed3bfb475 100644
+--- a/src/shell/grabs/moving.rs
++++ b/src/shell/grabs/moving.rs
+@@ -74,6 +74,7 @@ pub struct MoveGrabState {
+     indicator_thickness: u8,
+     start: Instant,
+     previous: ManagedLayer,
++    keep_size: bool,
+     snapping_zone: Option<SnappingZone>,
+     stacking_indicator: Option<(StackHover, Point<i32, Logical>)>,
+     location: Point<f64, Logical>,
+@@ -94,7 +95,7 @@ impl MoveGrabState {
+         R::TextureId: Send + Clone + 'static,
+         CosmicMappedRenderElement<R>: RenderElement<R>,
+     {
+-        let scale = if self.previous == ManagedLayer::Tiling {
++        let scale = if self.previous == ManagedLayer::Tiling && !self.keep_size {
+             0.6 + ((1.0
+                 - (Instant::now().duration_since(self.start).as_millis() as f64
+                     / RESCALE_ANIMATION_DURATION)
+@@ -383,7 +384,7 @@ pub struct MoveGrab {
+ }
+ 
+ impl MoveGrab {
+-    fn update_location(&mut self, state: &mut State, location: Point<f64, Logical>) {
++    pub(super) fn update_location(&mut self, state: &mut State, location: Point<f64, Logical>) {
+         let mut shell = state.common.shell.write();
+ 
+         let Some(current_output) = shell
+@@ -852,6 +853,7 @@ impl MoveGrab {
+             stacking_indicator: None,
+             snapping_zone: None,
+             previous: previous_layer,
++            keep_size: false,
+             location: start_data.location(),
+             cursor_output: cursor_output.clone(),
+         };
+@@ -881,6 +883,20 @@ impl MoveGrab {
+         }
+     }
+ 
++    pub(super) fn keep_size(&mut self) {
++        if let Some(state) = self
++            .seat
++            .user_data()
++            .get::<SeatMoveGrabState>()
++            .unwrap()
++            .lock()
++            .unwrap()
++            .as_mut()
++        {
++            state.keep_size = true;
++        }
++    }
++
+     pub fn is_tiling_grab(&self) -> bool {
+         self.previous == ManagedLayer::Tiling
+     }
+diff --git a/src/shell/grabs/toplevel_drag.rs b/src/shell/grabs/toplevel_drag.rs
+new file mode 100644
+index 000000000..f6d4da6b5
+--- /dev/null
++++ b/src/shell/grabs/toplevel_drag.rs
+@@ -0,0 +1,228 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! The drag and drop grab, with a window moving along (see `wayland/handlers/toplevel_drag.rs`).
++
++use smithay::{
++    backend::input::ButtonState,
++    input::{
++        dnd::DnDGrab,
++        pointer::{
++            AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
++            GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
++            GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
++            GrabStartData as PointerGrabStartData, MotionEvent as PointerMotionEvent, PointerGrab,
++            PointerInnerHandle, RelativeMotionEvent,
++        },
++        touch::{
++            DownEvent, GrabStartData as TouchGrabStartData, MotionEvent as TouchMotionEvent,
++            OrientationEvent, ShapeEvent, TouchGrab, TouchInnerHandle, UpEvent,
++        },
++    },
++    utils::{Logical, Point},
++};
++
++use crate::{
++    shell::focus::target::PointerFocusTarget, state::State,
++    wayland::handlers::toplevel_drag::ToplevelDragSource,
++};
++
++type Dnd = DnDGrab<State, ToplevelDragSource, PointerFocusTarget>;
++
++pub struct ToplevelDragGrab {
++    pub dnd: Dnd,
++    pub source: ToplevelDragSource,
++}
++
++impl PointerGrab<State> for ToplevelDragGrab {
++    fn motion(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
++        event: &PointerMotionEvent,
++    ) {
++        PointerGrab::motion(&mut self.dnd, data, handle, focus, event);
++        data.toplevel_drag_motion(event.location);
++    }
++
++    fn relative_motion(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
++        event: &RelativeMotionEvent,
++    ) {
++        self.dnd.relative_motion(data, handle, focus, event);
++    }
++
++    fn button(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &ButtonEvent,
++    ) {
++        self.source
++            .set_released(event.state == ButtonState::Released);
++        self.dnd.button(data, handle, event);
++        self.source.set_released(false);
++    }
++
++    fn axis(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        details: AxisFrame,
++    ) {
++        self.dnd.axis(data, handle, details);
++    }
++
++    fn frame(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>) {
++        PointerGrab::frame(&mut self.dnd, data, handle);
++    }
++
++    fn gesture_swipe_begin(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureSwipeBeginEvent,
++    ) {
++        self.dnd.gesture_swipe_begin(data, handle, event);
++    }
++
++    fn gesture_swipe_update(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureSwipeUpdateEvent,
++    ) {
++        self.dnd.gesture_swipe_update(data, handle, event);
++    }
++
++    fn gesture_swipe_end(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureSwipeEndEvent,
++    ) {
++        self.dnd.gesture_swipe_end(data, handle, event);
++    }
++
++    fn gesture_pinch_begin(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GesturePinchBeginEvent,
++    ) {
++        self.dnd.gesture_pinch_begin(data, handle, event);
++    }
++
++    fn gesture_pinch_update(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GesturePinchUpdateEvent,
++    ) {
++        self.dnd.gesture_pinch_update(data, handle, event);
++    }
++
++    fn gesture_pinch_end(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GesturePinchEndEvent,
++    ) {
++        self.dnd.gesture_pinch_end(data, handle, event);
++    }
++
++    fn gesture_hold_begin(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureHoldBeginEvent,
++    ) {
++        self.dnd.gesture_hold_begin(data, handle, event);
++    }
++
++    fn gesture_hold_end(
++        &mut self,
++        data: &mut State,
++        handle: &mut PointerInnerHandle<'_, State>,
++        event: &GestureHoldEndEvent,
++    ) {
++        self.dnd.gesture_hold_end(data, handle, event);
++    }
++
++    fn start_data(&self) -> &PointerGrabStartData<State> {
++        PointerGrab::start_data(&self.dnd)
++    }
++
++    fn unset(&mut self, data: &mut State) {
++        PointerGrab::unset(&mut self.dnd, data);
++    }
++}
++
++impl TouchGrab<State> for ToplevelDragGrab {
++    fn down(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
++        event: &DownEvent,
++    ) {
++        self.dnd.down(data, handle, focus, event);
++    }
++
++    fn up(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>, event: &UpEvent) {
++        self.source.set_released(true);
++        self.dnd.up(data, handle, event);
++        self.source.set_released(false);
++    }
++
++    fn motion(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        focus: Option<(PointerFocusTarget, Point<f64, Logical>)>,
++        event: &TouchMotionEvent,
++    ) {
++        let ours = event.slot == TouchGrab::start_data(&self.dnd).slot;
++        TouchGrab::motion(&mut self.dnd, data, handle, focus, event);
++        if ours {
++            data.toplevel_drag_motion(event.location);
++        }
++    }
++
++    fn frame(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
++        TouchGrab::frame(&mut self.dnd, data, handle);
++    }
++
++    fn cancel(&mut self, data: &mut State, handle: &mut TouchInnerHandle<'_, State>) {
++        TouchGrab::cancel(&mut self.dnd, data, handle);
++    }
++
++    fn shape(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        event: &ShapeEvent,
++    ) {
++        self.dnd.shape(data, handle, event);
++    }
++
++    fn orientation(
++        &mut self,
++        data: &mut State,
++        handle: &mut TouchInnerHandle<'_, State>,
++        event: &OrientationEvent,
++    ) {
++        self.dnd.orientation(data, handle, event);
++    }
++
++    fn start_data(&self) -> &TouchGrabStartData<State> {
++        TouchGrab::start_data(&self.dnd)
++    }
++
++    fn unset(&mut self, data: &mut State) {
++        TouchGrab::unset(&mut self.dnd, data);
++    }
++}
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index 4d81db161..c7dea0b02 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -3215,6 +3215,93 @@ impl Shell {
+         new_target
+     }
+ 
++    /// Maps a new window straight into a move: under the pointer, and on no workspace until the
++    /// returned grab is dropped. Returns `None` for windows that want a place of their own.
++    #[must_use]
++    pub fn map_dragged_window(
++        &mut self,
++        surface: &WlSurface,
++        start_data: GrabStartData,
++        offset: Point<i32, Logical>,
++        seat: &Seat<State>,
++        config: &Config,
++        toplevel_info: &mut ToplevelInfoState<State, CosmicSurface>,
++        workspace_state: &mut WorkspaceState<State>,
++        evlh: &LoopHandle<'static, State>,
++    ) -> Option<MoveGrab> {
++        let pos = self.pending_windows.iter().position(|pending| {
++            pending.surface.wl_surface().as_deref() == Some(surface)
++                && pending.fullscreen.is_none()
++                && !pending.maximized
++                && !pending.minimized
++        })?;
++        let location = start_data.location().as_global();
++        let output = self
++            .outputs()
++            .find(|output| output.geometry().to_f64().contains(location))
++            .cloned()
++            .unwrap_or_else(|| seat.active_output());
++        let tiling_enabled = self.active_space(&output)?.tiling_enabled;
++
++        let PendingWindow {
++            surface: window,
++            sticky,
++            ..
++        } = self.pending_windows.remove(pos);
++        self.pending_activations.remove(&(&window).into());
++        toplevel_info.new_toplevel(&window, workspace_state);
++
++        let layer = if sticky {
++            ManagedLayer::Sticky
++        } else if tiling_enabled
++            && !layout::is_dialog(&window)
++            && !layout::has_floating_exception(&self.tiling_exceptions, &window)
++        {
++            ManagedLayer::Tiling
++        } else {
++            ManagedLayer::Floating
++        };
++
++        let mapped = CosmicMapped::from(CosmicWindow::new(
++            window.clone(),
++            evlh.clone(),
++            self.theme.clone(),
++            self.appearance_conf,
++        ));
++        #[cfg(feature = "debug")]
++        {
++            mapped.set_debug(self.debug_active);
++        }
++        // The client counts from its own corner, a title bar of ours sits above that.
++        let geometry = mapped.geometry();
++        let header = geometry.size.h - window.geometry().size.h;
++        let corner = location.to_i32_round() - (offset + Point::from((0, header))).as_global();
++
++        mapped.set_bounds(layer_map_for_output(&output).non_exclusive_zone().size);
++        mapped.set_tiled(false);
++        mapped.set_geometry(Rectangle::new(corner, geometry.size.as_global()));
++        mapped.set_activate(true);
++        mapped.configure();
++
++        let active_hint = if config.cosmic_conf.active_hint {
++            self.theme.cosmic().active_hint as u8
++        } else {
++            0
++        };
++        Some(MoveGrab::new(
++            start_data,
++            mapped,
++            seat,
++            corner,
++            output,
++            active_hint,
++            config.cosmic_conf.edge_snap_threshold as f64,
++            layer,
++            ReleaseMode::NoMouseButtons,
++            evlh.clone(),
++        ))
++    }
++
+     pub fn map_override_redirect(&mut self, window: X11Surface) {
+         let geo = window.geometry();
+         for (output, overlap) in self.outputs().cloned().filter_map(|o| {
+diff --git a/src/state.rs b/src/state.rs
+index ae6654c0a..b00d5c08c 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -15,7 +15,10 @@ use crate::{
+     },
+     utils::prelude::OutputExt,
+     wayland::{
+-        handlers::{data_device::get_dnd_icon, image_copy_capture::SessionHolder},
++        handlers::{
++            data_device::get_dnd_icon, image_copy_capture::SessionHolder,
++            toplevel_drag::ActiveToplevelDrag,
++        },
+         protocols::{
+             a11y::A11yState,
+             color_management::ColorManagementState,
+@@ -28,6 +31,7 @@ use crate::{
+             output_power::OutputPowerState,
+             overlap_notify::OverlapNotifyState,
+             session_lock_layer::SessionLockLayerState,
++            toplevel_drag::ToplevelDragState,
+             toplevel_info::ToplevelInfoState,
+             toplevel_management::{ManagementCapabilities, ToplevelManagementState},
+             workspace::{WorkspaceState, WorkspaceUpdateGuard},
+@@ -330,6 +334,8 @@ pub struct Common {
+     pub background_effect_state: BackgroundEffectState,
+     pub fifo_manager_state: FifoManagerState,
+     pub commit_timing_manager_state: CommitTimingManagerState,
++    pub toplevel_drag_state: ToplevelDragState,
++    pub active_toplevel_drag: Option<ActiveToplevelDrag>,
+ 
+     // shell-related wayland state
+     pub xdg_shell_state: XdgShellState,
+@@ -825,6 +831,7 @@ impl State {
+         // Mesa only paces with them when it finds both.
+         let fifo_manager_state = FifoManagerState::new::<Self>(dh);
+         let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
++        let toplevel_drag_state = ToplevelDragState::new::<Self>(dh);
+         XdgSystemBellState::new::<Self>(dh);
+         XdgToplevelTagManager::new::<Self>(dh);
+         // Window stacks show icons of 16 points, on screens of up to 300 %.
+@@ -948,6 +955,8 @@ impl State {
+                 background_effect_state,
+                 fifo_manager_state,
+                 commit_timing_manager_state,
++                toplevel_drag_state,
++                active_toplevel_drag: None,
+                 a11y_state,
+                 xwayland_scale: None,
+                 xwayland_state: None,
+diff --git a/src/wayland/handlers/compositor.rs b/src/wayland/handlers/compositor.rs
+index b151b09fc..0bbac374a 100644
+--- a/src/wayland/handlers/compositor.rs
++++ b/src/wayland/handlers/compositor.rs
+@@ -287,6 +287,13 @@ impl CompositorHandler for State {
+             refresh_preferred(self, Some(surface));
+         }
+ 
++        // A window that leaves while it is dragged along must not end the drag.
++        if with_renderer_surface_state(surface, |state| state.buffer().is_none()).unwrap_or(false)
++            && self.toplevel_drag_lost(surface, true)
++        {
++            return;
++        }
++
+         let mut shell = self.common.shell.write();
+ 
+         // schedule a new render
+@@ -412,6 +419,11 @@ impl State {
+             {
+                 let window = pending.surface.clone();
+                 window.on_commit();
++                std::mem::drop(shell);
++                if self.toplevel_drag_map(surface) {
++                    return true;
++                }
++                shell = self.common.shell.write();
+                 let res = shell.map_window(
+                     &window,
+                     &mut self.common.toplevel_info_state,
+diff --git a/src/wayland/handlers/data_device.rs b/src/wayland/handlers/data_device.rs
+index 9c657212b..039fc46b0 100644
+--- a/src/wayland/handlers/data_device.rs
++++ b/src/wayland/handlers/data_device.rs
+@@ -7,14 +7,14 @@ use smithay::{
+         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType},
+         pointer::{CursorImageStatus, CursorImageSurfaceData, Focus},
+     },
+-    reexports::wayland_server::protocol::wl_surface::WlSurface,
++    reexports::wayland_server::protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
+     utils::{IsAlive, Logical, Point},
+     wayland::{
+         compositor::{self, SurfaceAttributes},
+         selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
+     },
+ };
+-use std::sync::Mutex;
++use std::{any::Any, sync::Mutex};
+ 
+ #[derive(Debug, Clone)]
+ pub struct DnDIcon {
+@@ -91,6 +91,16 @@ impl WaylandDndGrabHandler for State {
+             .lock()
+             .unwrap() = icon.map(|surface| DnDIcon { surface, offset });
+ 
++        // A drag that may move a window along
++        let toplevel_drag = (&source as &dyn Any)
++            .downcast_ref::<WlDataSource>()
++            .filter(|source| self.common.toplevel_drag_state.is_toplevel_drag(source))
++            .cloned();
++        if let Some(source) = toplevel_drag {
++            self.toplevel_drag_requested(source, seat, serial, type_);
++            return;
++        }
++
+         match type_ {
+             GrabType::Pointer => {
+                 let pointer = seat.get_pointer().unwrap();
+@@ -127,6 +137,11 @@ impl DndGrabHandler for State {
+             icon.lock().unwrap().take();
+         }
+ 
++        // A window that was carried here gets the focus itself
++        if self.toplevel_drag_ended(&seat) {
++            return;
++        }
++
+         // Focus target window on drop
+         let position = location.as_global();
+         let under = {
+@@ -142,6 +157,10 @@ impl DndGrabHandler for State {
+             Shell::set_focus(self, Some(&target), &seat, None, false);
+         }
+     }
++
++    fn cancelled(&mut self, seat: Seat<Self>, _location: Point<f64, Logical>) {
++        self.toplevel_drag_ended(&seat);
++    }
+ }
+ 
+ impl DataDeviceHandler for State {
+diff --git a/src/wayland/handlers/mod.rs b/src/wayland/handlers/mod.rs
+index ab58441f2..ca14e4f86 100644
+--- a/src/wayland/handlers/mod.rs
++++ b/src/wayland/handlers/mod.rs
+@@ -39,6 +39,7 @@ pub mod session_lock;
+ pub mod shm;
+ pub mod tablet_manager;
+ pub mod text_input;
++pub mod toplevel_drag;
+ pub mod toplevel_info;
+ pub mod toplevel_management;
+ pub mod virtual_keyboard;
+diff --git a/src/wayland/handlers/toplevel_drag.rs b/src/wayland/handlers/toplevel_drag.rs
+new file mode 100644
+index 000000000..84fc863ba
+--- /dev/null
++++ b/src/wayland/handlers/toplevel_drag.rs
+@@ -0,0 +1,402 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Tabs that become windows while they are dragged.
++//!
++//! The drag itself is an ordinary drag and drop. The window that follows it is held by the same
++//! [`MoveGrab`] that moves windows by their title bar, only that here it is not the seat's grab:
++//! the drag feeds it positions and lets go of it at the end. While it is held, the window isn't
++//! on any workspace, so what lies below it stays the target of the drag.
++
++use crate::{
++    shell::{
++        ModalBehavior, PendingWindow,
++        grabs::{GrabStartData, MoveGrab, ReleaseMode, SeatMoveGrabState, ToplevelDragGrab},
++    },
++    state::State,
++    wayland::protocols::toplevel_drag::{ToplevelDragHandler, ToplevelDragState},
++};
++use smithay::{
++    input::{
++        Seat,
++        dnd::{DnDGrab, DndAction, GrabType, Source, SourceMetadata},
++        pointer::Focus,
++    },
++    reexports::wayland_server::{
++        Resource,
++        protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
++    },
++    utils::{IsAlive, Logical, Point, Serial},
++};
++use std::{
++    os::fd::OwnedFd,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
++};
++
++/// The drag that is going on right now, if it may carry a window.
++pub struct ActiveToplevelDrag {
++    source: WlDataSource,
++    seat: Seat<State>,
++    start_data: GrabStartData,
++    serial: Serial,
++    location: Point<f64, Logical>,
++    window: Option<HeldWindow>,
++}
++
++impl std::fmt::Debug for ActiveToplevelDrag {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("ActiveToplevelDrag")
++            .field("source", &self.source)
++            .field("window", &self.window.as_ref().map(|held| &held.surface))
++            .finish_non_exhaustive()
++    }
++}
++
++struct HeldWindow {
++    surface: WlSurface,
++    grab: MoveGrab,
++}
++
++/// A data source whose drags always end in a drop.
++///
++/// Letting go over the empty desktop is how a tab becomes a window, but for ordinary drag and drop
++/// that is a failure, reported as `cancelled`. Browsers would take the tab back. So they hear
++/// `dnd_drop_performed` first, like from KWin.
++#[derive(Debug, Clone)]
++pub struct ToplevelDragSource {
++    source: WlDataSource,
++    released: Arc<AtomicBool>,
++}
++
++impl ToplevelDragSource {
++    pub fn new(source: WlDataSource) -> Self {
++        Self {
++            source,
++            released: Arc::default(),
++        }
++    }
++
++    pub fn set_released(&self, released: bool) {
++        self.released.store(released, Ordering::Relaxed);
++    }
++}
++
++impl IsAlive for ToplevelDragSource {
++    fn alive(&self) -> bool {
++        self.source.alive()
++    }
++}
++
++impl Source for ToplevelDragSource {
++    fn metadata(&self) -> Option<SourceMetadata> {
++        Source::metadata(&self.source)
++    }
++
++    fn accepted(&self, mime_type: Option<String>) {
++        Source::accepted(&self.source, mime_type);
++    }
++
++    fn choose_action(&self, action: DndAction) {
++        self.source.choose_action(action);
++    }
++
++    fn send(&self, mime_type: &str, fd: OwnedFd) {
++        Source::send(&self.source, mime_type, fd);
++    }
++
++    fn drop_performed(&self) {
++        self.source.drop_performed();
++    }
++
++    fn cancel(&self) {
++        if self.released.load(Ordering::Relaxed) {
++            self.source.drop_performed();
++        }
++        self.source.cancel();
++    }
++
++    fn finished(&self) {
++        self.source.finished();
++    }
++}
++
++impl ToplevelDragHandler for State {
++    fn toplevel_drag_state(&mut self) -> &mut ToplevelDragState {
++        &mut self.common.toplevel_drag_state
++    }
++
++    fn drag_ongoing(&self, source: &WlDataSource) -> bool {
++        self.common
++            .active_toplevel_drag
++            .as_ref()
++            .is_some_and(|drag| &drag.source == source)
++    }
++
++    fn toplevel_attached(&mut self, source: &WlDataSource) {
++        if self.drag_ongoing(source) {
++            self.toplevel_drag_pick_up();
++        }
++    }
++
++    fn toplevel_drag_destroyed(&mut self, source: &WlDataSource) {
++        if self.drag_ongoing(source) {
++            self.toplevel_drag_let_go();
++        }
++    }
++}
++
++impl State {
++    pub(super) fn toplevel_drag_requested(
++        &mut self,
++        source: WlDataSource,
++        seat: Seat<State>,
++        serial: Serial,
++        type_: GrabType,
++    ) {
++        let dh = self.common.display_handle.clone();
++        let drag_source = ToplevelDragSource::new(source.clone());
++        let start_data = match type_ {
++            GrabType::Pointer => {
++                let pointer = seat.get_pointer().unwrap();
++                let start_data = pointer.grab_start_data().unwrap();
++                let grab = ToplevelDragGrab {
++                    dnd: DnDGrab::new_pointer(
++                        &dh,
++                        start_data.clone(),
++                        drag_source.clone(),
++                        seat.clone(),
++                    ),
++                    source: drag_source,
++                };
++                pointer.set_grab(self, grab, serial, Focus::Keep);
++                GrabStartData::Pointer(start_data)
++            }
++            GrabType::Touch => {
++                let touch = seat.get_touch().unwrap();
++                let start_data = touch.grab_start_data().unwrap();
++                let grab = ToplevelDragGrab {
++                    dnd: DnDGrab::new_touch(
++                        &dh,
++                        start_data.clone(),
++                        drag_source.clone(),
++                        seat.clone(),
++                    ),
++                    source: drag_source,
++                };
++                touch.set_grab(self, grab, serial);
++                GrabStartData::Touch(start_data)
++            }
++        };
++
++        self.common.active_toplevel_drag = Some(ActiveToplevelDrag {
++            location: start_data.location(),
++            source,
++            seat,
++            start_data,
++            serial,
++            window: None,
++        });
++        self.toplevel_drag_pick_up();
++    }
++
++    pub fn toplevel_drag_motion(&mut self, location: Point<f64, Logical>) {
++        let Some(drag) = self.common.active_toplevel_drag.as_mut() else {
++            return;
++        };
++        drag.location = location;
++        // A client may give up its drag by destroying the source.
++        if !drag.source.is_alive() {
++            self.toplevel_drag_let_go();
++            return;
++        }
++        let Some(mut window) = drag.window.take() else {
++            return;
++        };
++        window.grab.follow(self, location);
++        if let Some(drag) = self.common.active_toplevel_drag.as_mut() {
++            drag.window = Some(window);
++        }
++        self.schedule_drag_render();
++    }
++
++    fn schedule_drag_render(&mut self) {
++        let outputs = self
++            .common
++            .shell
++            .read()
++            .outputs()
++            .cloned()
++            .collect::<Vec<_>>();
++        for output in outputs {
++            self.backend.schedule_render(&output);
++        }
++    }
++
++    /// Takes the attached window off its workspace and into the drag. A window that isn't on
++    /// screen yet is taken when it appears, see [`State::toplevel_drag_map`].
++    fn toplevel_drag_pick_up(&mut self) {
++        let Some(drag) = self.common.active_toplevel_drag.as_ref() else {
++            return;
++        };
++        if drag.window.is_some() {
++            return;
++        }
++        let Some(surface) = self
++            .common
++            .toplevel_drag_state
++            .attached(&drag.source)
++            .and_then(|attached| {
++                self.common
++                    .xdg_shell_state
++                    .get_toplevel(&attached.toplevel)
++                    .map(|toplevel| toplevel.wl_surface().clone())
++            })
++        else {
++            return;
++        };
++
++        let (seat, serial, location) = (drag.seat.clone(), drag.serial, drag.location);
++        let mut shell = self.common.shell.write();
++        let Some(mapped) = shell.element_for_surface(&surface) else {
++            return;
++        };
++        let in_stack = mapped.is_stack();
++        let grab = shell.move_request(
++            &surface,
++            &seat,
++            serial,
++            ReleaseMode::NoMouseButtons,
++            in_stack,
++            &self.common.config,
++            &self.common.event_loop_handle,
++            false,
++            ModalBehavior::Block,
++        );
++        // The windows below have to stay what they are, they are where the tab may be put.
++        shell.set_overview_mode(None, self.common.event_loop_handle.clone());
++        std::mem::drop(shell);
++
++        if let Some((grab, _)) = grab {
++            self.toplevel_drag_hold(surface, grab, location);
++        }
++    }
++
++    fn toplevel_drag_hold(
++        &mut self,
++        surface: WlSurface,
++        mut grab: MoveGrab,
++        location: Point<f64, Logical>,
++    ) {
++        grab.keep_size();
++        grab.follow(self, location);
++        if let Some(drag) = self.common.active_toplevel_drag.as_mut() {
++            drag.window = Some(HeldWindow { surface, grab });
++        }
++        self.schedule_drag_render();
++    }
++
++    /// Brings a new window on screen in the hand of the drag, if it was attached to it.
++    pub(super) fn toplevel_drag_map(&mut self, surface: &WlSurface) -> bool {
++        let Some(drag) = self.common.active_toplevel_drag.as_ref() else {
++            return false;
++        };
++        if drag.window.is_some() || !drag.source.is_alive() {
++            return false;
++        }
++        let Some(offset) = self
++            .common
++            .toplevel_drag_state
++            .attached(&drag.source)
++            .filter(|attached| {
++                self.common
++                    .xdg_shell_state
++                    .get_toplevel(&attached.toplevel)
++                    .is_some_and(|toplevel| toplevel.wl_surface() == surface)
++            })
++            .map(|attached| attached.offset)
++        else {
++            return false;
++        };
++
++        let mut start_data = drag.start_data.clone();
++        start_data.set_location(drag.location);
++        let (seat, location) = (drag.seat.clone(), drag.location);
++        let grab = self.common.shell.write().map_dragged_window(
++            surface,
++            start_data,
++            offset,
++            &seat,
++            &self.common.config,
++            &mut self.common.toplevel_info_state,
++            &mut self.common.workspace_state,
++            &self.common.event_loop_handle,
++        );
++        let Some(grab) = grab else {
++            return false;
++        };
++        self.toplevel_drag_hold(surface.clone(), grab, location);
++        true
++    }
++
++    /// The window went away while it was held, usually because its tab joined another window.
++    /// The drag goes on without it. Returns whether `surface` was that window.
++    pub(super) fn toplevel_drag_lost(&mut self, surface: &WlSurface, unmapped: bool) -> bool {
++        let Some(drag) = self.common.active_toplevel_drag.as_mut() else {
++            return false;
++        };
++        let Some(held) = drag.window.take_if(|held| &held.surface == surface) else {
++            return false;
++        };
++        let (seat, source) = (drag.seat.clone(), drag.source.clone());
++        self.common.toplevel_drag_state.detach(&source);
++
++        // Without this state the grab has nothing to put back on the workspace.
++        let state = seat
++            .user_data()
++            .get::<SeatMoveGrabState>()
++            .and_then(|state| state.lock().unwrap().take());
++        std::mem::drop(held);
++
++        if unmapped && let Some(state) = state {
++            let window = state.window();
++            self.common.toplevel_info_state.remove_toplevel(&window);
++            self.common
++                .shell
++                .write()
++                .pending_windows
++                .push(PendingWindow {
++                    surface: window,
++                    seat,
++                    fullscreen: None,
++                    minimized: false,
++                    maximized: false,
++                    sticky: false,
++                });
++        }
++        self.schedule_drag_render();
++        true
++    }
++
++    /// Leaves the window where it is, but the drag goes on.
++    fn toplevel_drag_let_go(&mut self) {
++        if let Some(drag) = self.common.active_toplevel_drag.as_mut() {
++            // Dropping the grab puts the window down.
++            drag.window.take();
++        }
++    }
++
++    /// The drag is over. Returns whether a window was put down.
++    pub(super) fn toplevel_drag_ended(&mut self, seat: &Seat<State>) -> bool {
++        let Some(drag) = self
++            .common
++            .active_toplevel_drag
++            .take_if(|drag| &drag.seat == seat)
++        else {
++            return false;
++        };
++        self.common.toplevel_drag_state.detach(&drag.source);
++        drag.window.is_some()
++    }
++}
+diff --git a/src/wayland/handlers/xdg_shell/mod.rs b/src/wayland/handlers/xdg_shell/mod.rs
+index 186306d91..f2c46e3a4 100644
+--- a/src/wayland/handlers/xdg_shell/mod.rs
++++ b/src/wayland/handlers/xdg_shell/mod.rs
+@@ -351,6 +351,8 @@ impl XdgShellHandler for State {
+     }
+ 
+     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
++        self.toplevel_drag_lost(surface.wl_surface(), false);
++
+         for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(surface.wl_surface()) {
+             if let smithay::desktop::PopupKind::Xdg(ref xdg_popup) = popup {
+                 xdg_popup.send_popup_done();
+diff --git a/src/wayland/protocols/mod.rs b/src/wayland/protocols/mod.rs
+index 54f93ab2a..466ea8279 100644
+--- a/src/wayland/protocols/mod.rs
++++ b/src/wayland/protocols/mod.rs
+@@ -11,6 +11,7 @@ pub mod output_configuration;
+ pub mod output_power;
+ pub mod overlap_notify;
+ pub mod session_lock_layer;
++pub mod toplevel_drag;
+ pub mod toplevel_info;
+ pub mod toplevel_management;
+ pub mod workspace;
+diff --git a/src/wayland/protocols/toplevel_drag.rs b/src/wayland/protocols/toplevel_drag.rs
+new file mode 100644
+index 000000000..9d8c1fc4e
+--- /dev/null
++++ b/src/wayland/protocols/toplevel_drag.rs
+@@ -0,0 +1,218 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! `xdg_toplevel_drag_v1`: a window that follows the pointer during a drag and drop, which is how
++//! browsers let a tab be torn off into its own window and put back into another one.
++//!
++//! This file is only the protocol. What happens to the window is up to [`ToplevelDragHandler`].
++
++use smithay::{
++    reexports::{
++        wayland_protocols::xdg::{
++            shell::server::xdg_toplevel::XdgToplevel,
++            toplevel_drag::v1::server::{
++                xdg_toplevel_drag_manager_v1::{self, XdgToplevelDragManagerV1},
++                xdg_toplevel_drag_v1::{self, XdgToplevelDragV1},
++            },
++        },
++        wayland_server::{
++            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
++            backend::{ClientId, GlobalId},
++            protocol::wl_data_source::WlDataSource,
++        },
++    },
++    utils::{IsAlive, Logical, Point},
++    wayland::{Dispatch2, GlobalDispatch2},
++};
++use std::sync::Mutex;
++
++/// The window a client asked us to move along with a drag.
++#[derive(Debug, Clone, PartialEq)]
++pub struct AttachedToplevel {
++    pub toplevel: XdgToplevel,
++    /// Where the pointer sits in the window, counted from the corner of its geometry.
++    pub offset: Point<i32, Logical>,
++}
++
++#[derive(Debug)]
++pub struct ToplevelDragManagerData;
++
++#[derive(Debug)]
++pub struct ToplevelDragData {
++    source: WlDataSource,
++    attached: Mutex<Option<AttachedToplevel>>,
++}
++
++pub trait ToplevelDragHandler: 'static {
++    fn toplevel_drag_state(&mut self) -> &mut ToplevelDragState;
++    /// Whether a drag of this source is still going on.
++    fn drag_ongoing(&self, source: &WlDataSource) -> bool;
++    /// A window was attached to the drag of `source`, which may not have started yet.
++    fn toplevel_attached(&mut self, source: &WlDataSource);
++    /// The client is done with the drag object.
++    fn toplevel_drag_destroyed(&mut self, source: &WlDataSource);
++}
++
++#[derive(Debug)]
++pub struct ToplevelDragState {
++    global: GlobalId,
++    drags: Vec<XdgToplevelDragV1>,
++}
++
++impl ToplevelDragState {
++    pub fn new<D>(dh: &DisplayHandle) -> Self
++    where
++        D: GlobalDispatch<XdgToplevelDragManagerV1, ToplevelDragManagerData> + 'static,
++    {
++        Self {
++            global: dh.create_global::<D, XdgToplevelDragManagerV1, _>(1, ToplevelDragManagerData),
++            drags: Vec::new(),
++        }
++    }
++
++    pub fn global_id(&self) -> GlobalId {
++        self.global.clone()
++    }
++
++    fn data_for(&self, source: &WlDataSource) -> Option<&ToplevelDragData> {
++        self.drags
++            .iter()
++            .filter_map(|drag| drag.data::<ToplevelDragData>())
++            .find(|data| &data.source == source)
++    }
++
++    /// Whether the client wants to move a window along with drags of this source.
++    pub fn is_toplevel_drag(&self, source: &WlDataSource) -> bool {
++        self.data_for(source).is_some()
++    }
++
++    pub fn attached(&self, source: &WlDataSource) -> Option<AttachedToplevel> {
++        self.data_for(source)?
++            .attached
++            .lock()
++            .unwrap()
++            .clone()
++            .filter(|attached| attached.toplevel.is_alive())
++    }
++
++    pub fn detach(&self, source: &WlDataSource) {
++        if let Some(data) = self.data_for(source) {
++            data.attached.lock().unwrap().take();
++        }
++    }
++}
++
++impl<D> GlobalDispatch2<XdgToplevelDragManagerV1, D> for ToplevelDragManagerData
++where
++    D: Dispatch<XdgToplevelDragManagerV1, ToplevelDragManagerData> + 'static,
++{
++    fn bind(
++        &self,
++        _state: &mut D,
++        _dh: &DisplayHandle,
++        _client: &Client,
++        resource: New<XdgToplevelDragManagerV1>,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        data_init.init(resource, ToplevelDragManagerData);
++    }
++}
++
++impl<D> Dispatch2<XdgToplevelDragManagerV1, D> for ToplevelDragManagerData
++where
++    D: Dispatch<XdgToplevelDragV1, ToplevelDragData> + ToplevelDragHandler,
++{
++    fn request(
++        &self,
++        state: &mut D,
++        _client: &Client,
++        manager: &XdgToplevelDragManagerV1,
++        request: xdg_toplevel_drag_manager_v1::Request,
++        _dh: &DisplayHandle,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        match request {
++            xdg_toplevel_drag_manager_v1::Request::GetXdgToplevelDrag { id, data_source } => {
++                let used = state.toplevel_drag_state().is_toplevel_drag(&data_source)
++                    || state.drag_ongoing(&data_source);
++                let drag = data_init.init(
++                    id,
++                    ToplevelDragData {
++                        source: data_source,
++                        attached: Mutex::new(None),
++                    },
++                );
++                if used {
++                    manager.post_error(
++                        xdg_toplevel_drag_manager_v1::Error::InvalidSource,
++                        "data_source already used for toplevel drag",
++                    );
++                    return;
++                }
++                state.toplevel_drag_state().drags.push(drag);
++            }
++            xdg_toplevel_drag_manager_v1::Request::Destroy => {}
++            _ => unreachable!(),
++        }
++    }
++}
++
++impl<D> Dispatch2<XdgToplevelDragV1, D> for ToplevelDragData
++where
++    D: ToplevelDragHandler,
++{
++    fn request(
++        &self,
++        state: &mut D,
++        _client: &Client,
++        drag: &XdgToplevelDragV1,
++        request: xdg_toplevel_drag_v1::Request,
++        _dh: &DisplayHandle,
++        _data_init: &mut DataInit<'_, D>,
++    ) {
++        match request {
++            xdg_toplevel_drag_v1::Request::Attach {
++                toplevel,
++                x_offset,
++                y_offset,
++            } => {
++                {
++                    let mut attached = self.attached.lock().unwrap();
++                    // The same window again only moves the offset, Chromium does that.
++                    if attached
++                        .as_ref()
++                        .is_some_and(|old| old.toplevel.is_alive() && old.toplevel != toplevel)
++                    {
++                        drag.post_error(
++                            xdg_toplevel_drag_v1::Error::ToplevelAttached,
++                            "valid toplevel already attached",
++                        );
++                        return;
++                    }
++                    *attached = Some(AttachedToplevel {
++                        toplevel,
++                        offset: (x_offset, y_offset).into(),
++                    });
++                }
++                state.toplevel_attached(&self.source);
++            }
++            xdg_toplevel_drag_v1::Request::Destroy => {
++                // A client ends a drag early by destroying its source, so only a living one counts.
++                if self.source.alive() && state.drag_ongoing(&self.source) {
++                    drag.post_error(
++                        xdg_toplevel_drag_v1::Error::OngoingDrag,
++                        "drag has not ended",
++                    );
++                }
++            }
++            _ => unreachable!(),
++        }
++    }
++
++    fn destroyed(&self, state: &mut D, _client: ClientId, resource: &XdgToplevelDragV1) {
++        state
++            .toplevel_drag_state()
++            .drags
++            .retain(|drag| drag != resource);
++        state.toplevel_drag_destroyed(&self.source);
++    }
++}
+-- 
+2.98.0
+

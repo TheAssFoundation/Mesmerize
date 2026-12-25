@@ -1,0 +1,19 @@
+#!/usr/bin/python3 -I
+"""Tell the people at the screen once about each new firmware update. Never installs anything."""
+import json, os, pathlib, subprocess, sys
+
+state = pathlib.Path(os.environ.get("STATE_DIRECTORY", "/var/lib/mesmerize-firmware")) / "told"
+out = subprocess.run([os.environ.get("FWUPDMGR", "/usr/bin/fwupdmgr"), "get-updates", "--json"],
+                     capture_output=True, text=True, timeout=300).stdout
+try:
+    devices = json.loads(out).get("Devices", [])
+except ValueError:
+    sys.exit("fwupdmgr gave no readable answer")
+found = {f"{d.get('Name', 'Device')} {d['Releases'][0].get('Version', '')}".strip() for d in devices if d.get("Releases")}
+told = set(state.read_text().splitlines()) if state.exists() else set()
+new = sorted(found - told)
+if new:
+    subprocess.run([str(pathlib.Path(__file__).resolve().parent / "notify-users"), "normal", "software-update-available",
+                    "Firmware updates", ", ".join(new) + "\nNothing was installed. To install them: fwupdmgr update"], check=True)
+state.write_text("".join(f + "\n" for f in sorted(found)))
+print(f"{len(found)} firmware updates, {len(new)} new")

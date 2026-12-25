@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for firmware updates once a day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

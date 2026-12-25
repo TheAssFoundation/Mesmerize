@@ -1,0 +1,7 @@
+// GameMode may switch the processor to full speed for the person at the screen while a game runs.
+// Its own rule asks for membership of the group "gamemode" instead, which nobody is in by default.
+polkit.addRule(function (action, subject) {
+    if (["com.feralinteractive.GameMode.governor-helper", "com.feralinteractive.GameMode.cpu-helper",
+         "com.feralinteractive.GameMode.procsys-helper"].indexOf(action.id) >= 0 && subject.local && subject.active)
+        return polkit.Result.YES;
+});

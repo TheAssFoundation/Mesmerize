@@ -1,0 +1,12 @@
+[Unit]
+Description=Tell about new firmware updates (installs nothing)
+After=fwupd-refresh.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=mesmerize-firmware
+ExecStart=/usr/lib/mesmerize/firmware-notice
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz21-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz23-1
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -7,7 +7,7 @@ are kept here as patch series, one folder per cosmic-hdr branch, so that upstrea
 
 | Folder | Applies on cosmic-hdr branch (commit) | What |
 |---|---|---|
-| `smithay/` | `smithay/hdr` (4180cb02) | an out-of-bounds SHM buffer is refused instead of asserting (the assert took the whole compositor down); a VRR toggle is tested with the kernel instead of assuming HDMI needs a modeset |
+| `smithay/` | `smithay/hdr` (4180cb02) | an out-of-bounds SHM buffer is refused instead of asserting (the assert took the whole compositor down); a VRR toggle is tested with the kernel instead of assuming HDMI needs a modeset; tearing page flips |
 | `cosmic-comp/` | `comp/hdr` (c2cba4ad) | cursor theme fix; KMS VRR state notification ordering; VRR pacing of the desktop and of static fullscreen windows; Automatic VRR refused only with a reason; Mesmerize glass: lens on blurred surfaces (values from the store `net.mesmerize.Glass`), glass behind desktop widgets (eww), the pointer is drawn into the frame by default, because the HDR cursor plane cut it off at the bottom (`cursor_plane = true` in the store puts it back on the plane), widgets tinted like COSMIC's own glass containers (so Glass opacity applies to them), a shadow under every glass surface (panels, docks, popups, widgets; store key `shadow`) that goes away with a hidden panel, the same setting for window shadows, tiled windows included, Reveal (`reveal`) fades blur, lens, tint and shadow together, a glass body for the Mineral Kite pointer (default arrow of the `MineralKiteMesh` theme only; `cursor_glass = false` turns it off), and the 44 still materials of Mineral Glass (store key `material`; `src/backend/render/shaders/materials`, imported unchanged but for what GLSL ES 1.00 lacks) |
 | `cosmic-settings/` | `settings/hdr` (7946b8b1) | one fractional scale control (50–300 %); Appearance: GTK, KDE and Qt apps beside COSMIC, compact section; Process protection page; scale as a dropdown (50–200 % in 10 % steps) |
 | `top/` | `main` (8a5313f8) | Arch packaging (`packaging/arch-mesmerize`), nested UI test tools, live VRR check |
@@ -33,6 +33,7 @@ mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` he
 - Auto HDR (cosmic-comp 0018, cosmic-settings 0006, since mz18): optional brighter highlights for SDR games and video on an HDR output, from the inverse of Report ITU-R BT.2446-1 Method A applied above middle grey; settings store `net.mesmerize.AutoHdr`. Audit, method, checks and limits: `docs/AUTO-HDR.md` in the patched source. Gamescope (BSD-2-Clause) and libplacebo (LGPL-2.1-or-later) were read and compared numerically; no code of theirs is included.
 - Labradorite's live sweep (cosmic-comp 0019, since mz19): the flash travels by itself, store key `sweep`, default on; the switch is in the Mesmer Glass applet. Behaviour as in Mineral Glass, code written anew (its clock is AGPL).
 - Jade, patina, marble and labradorite are drawn once into textures (cosmic-comp 0020 and 0021, since mz20) instead of being worked out for every frame, the other stones read their noise from a table, the glass pointer has the chosen material, and refraction ends at 0.2 (above it the bend reaches past the rim).
+- Frame pacing (cosmic-comp 0023, since mz23) follows pop-os/cosmic-comp#2797 (skygrango) and #1549 (Ian Douglas Scott); tearing (cosmic-comp 0026, smithay 0003) follows Smithay #1325, #1948 and #2276. Check them without touching the display: `tools/kms-guest-test.sh` in the patched source.
 - The material shaders come from Mineral Glass (GPL-3.0; with work adapted from MineralGL and OpalGL by LucipurrsDad).
 - The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in
   [FisiFla/cosmic-hdr#1](https://github.com/FisiFla/cosmic-hdr/issues/1).

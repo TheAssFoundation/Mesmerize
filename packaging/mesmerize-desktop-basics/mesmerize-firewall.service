@@ -1,0 +1,21 @@
+[Unit]
+Description=Mesmerize firewall
+Documentation=file:/usr/share/mesmerize/firewall.nft
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target ufw.service firewalld.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /usr/share/mesmerize/firewall.nft
+ExecReload=/usr/bin/nft -f /usr/share/mesmerize/firewall.nft
+ExecStop=/usr/bin/nft destroy table inet mesmerize
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=sysinit.target

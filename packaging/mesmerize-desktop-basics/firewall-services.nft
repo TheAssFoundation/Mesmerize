@@ -1,0 +1,13 @@
+# Services on this computer that others on the home network may reach (never the internet).
+# Remove the # in front of a line to allow it, then: sudo systemctl reload mesmerize-firewall
+
+# Steam Remote Play, and game transfers between your own computers
+udp dport 27031-27036 accept
+tcp dport { 27036, 27037, 27040 } accept
+
+# KDE Connect
+#tcp dport 1714-1764 accept
+#udp dport 1714-1764 accept
+
+# SSH
+#tcp dport 22 accept

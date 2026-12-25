@@ -1,0 +1,18 @@
+_units='mesmerize-firewall.service mesmerize-firmware-notice.timer fwupd-refresh.timer smartd.service'
+post_install() {
+  systemctl daemon-reload || true
+  # shellcheck disable=SC2086
+  systemctl preset $_units || true
+  # shellcheck disable=SC2086
+  systemctl restart $_units || true
+}
+post_upgrade() {
+  # what was switched off by hand stays off
+  systemctl daemon-reload || true
+  # shellcheck disable=SC2086
+  systemctl try-reload-or-restart $_units || true
+}
+pre_remove() {
+  # shellcheck disable=SC2086
+  systemctl disable --now $_units || true
+}

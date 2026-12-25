@@ -1,0 +1,563 @@
+From 8476ad290849111269b5fd53a5d12b7d23ae17e9 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:10:50 -0500
+Subject: [PATCH 23/26] wayland: fifo and commit timing
+
+Offers wp_fifo_manager_v1 and wp_commit_timing_manager_v1; Mesa paces frames with them when it finds both,
+instead of waiting for frame callbacks that a hidden window never gets. A barrier is lifted once the frame
+that shows the commit is on its way to the display. Hidden windows go on at 30 frames a second, and no
+barrier holds for more than 250 ms.
+
+After pop-os/cosmic-comp#2797 (skygrango) and #1549 (Ian Douglas Scott).
+Written with AI assistance (Claude).
+---
+ src/backend/kms/device.rs            |   3 +
+ src/backend/kms/surface/mod.rs       |  25 ++-
+ src/backend/kms/surface/timings.rs   |   2 +-
+ src/backend/winit.rs                 |   2 +
+ src/backend/x11.rs                   |   2 +
+ src/state.rs                         |   9 +
+ src/wayland/handlers/compositor.rs   |   3 +
+ src/wayland/handlers/frame_pacing.rs | 267 +++++++++++++++++++++++++++
+ src/wayland/handlers/mod.rs          |   1 +
+ 9 files changed, 312 insertions(+), 2 deletions(-)
+ create mode 100644 src/wayland/handlers/frame_pacing.rs
+
+diff --git a/src/backend/kms/device.rs b/src/backend/kms/device.rs
+index 60d916346..cc25850ea 100644
+--- a/src/backend/kms/device.rs
++++ b/src/backend/kms/device.rs
+@@ -369,6 +369,7 @@ impl State {
+ 
+         for output in outputs_removed {
+             self.common.remove_output(&output);
++            self.common.release_waiting(&output);
+         }
+ 
+         self.backend.kms().publish_hdr_state();
+@@ -580,6 +581,7 @@ impl State {
+ 
+             for output in old_state.outputs.values() {
+                 self.common.remove_output(output);
++                self.common.release_waiting(output);
+             }
+ 
+             backend.drm_devices.insert(drm_node, new_device);
+@@ -632,6 +634,7 @@ impl State {
+         if backend.session.is_active() {
+             for output in outputs_removed {
+                 self.common.remove_output(&output);
++                self.common.release_waiting(&output);
+             }
+         } else {
+             self.common.output_configuration_state.update();
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index eadc369f1..cc1dde121 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -81,7 +81,7 @@ use smithay::{
+         },
+         wayland_server::protocol::wl_surface::WlSurface,
+     },
+-    utils::{Clock, Monotonic, Physical, Point, Rectangle, Transform},
++    utils::{Clock, Monotonic, Physical, Point, Rectangle, Time, Transform},
+     wayland::{
+         dmabuf::{DmabufFeedbackBuilder, get_dmabuf},
+         image_copy_capture::{
+@@ -193,6 +193,8 @@ pub struct SurfaceThreadState {
+     /// Why the output is or is not paced, as last logged.
+     pace_reason: &'static str,
+     frame_callback_seq: usize,
++    /// Start of a drawn frame that had nothing new to show; it counts as shown at the next (estimated) vblank.
++    empty_frame: Option<Time<Monotonic>>,
+     thread_sender: Sender<SurfaceCommand>,
+ 
+     output: Output,
+@@ -357,6 +359,8 @@ const HDR_MAX_FAILURES: u8 = 3;
+ 
+ #[derive(Debug)]
+ pub enum SurfaceCommand {
++    /// A frame started at this time is on its way to the display.
++    FrameShown(Time<Monotonic>),
+     SendFrames(usize),
+     RenderStates(RenderElementStates),
+     /// What clients and the `hdr_state` key may know about the output's HDR
+@@ -414,6 +418,9 @@ impl Surface {
+         let output_clone = output.clone();
+         let thread_token = evlh
+             .insert_source(rx2, move |command, _, state| match command {
++                Event::Msg(SurfaceCommand::FrameShown(latched)) => {
++                    state.frame_shown(&output_clone, latched);
++                }
+                 Event::Msg(SurfaceCommand::SendFrames(sequence)) => {
+                     if output_clone.mirroring().is_some() {
+                         return;
+@@ -737,6 +744,7 @@ fn surface_thread(
+         sweep: None,
+         pace_reason: "",
+         frame_callback_seq: 0,
++        empty_frame: None,
+         thread_sender,
+ 
+         output,
+@@ -1383,6 +1391,10 @@ impl SurfaceThreadState {
+             feedback.presented(clock, refresh, sequence as u64, flags);
+ 
+             self.timings.presented(clock);
++            crate::wayland::handlers::frame_pacing::set_frame_time(
++                &self.output,
++                self.timings.avg_frametime(timings::SAMPLE_TIME_WINDOW),
++            );
+ 
+             while let Ok(pending_image_copy_data) = frames.recv() {
+                 pending_image_copy_data.send_success_when_ready(
+@@ -1415,6 +1427,9 @@ impl SurfaceThreadState {
+ 
+     #[profiling::function]
+     fn on_estimated_vblank(&mut self, force: bool) {
++        if let Some(latched) = self.empty_frame.take() {
++            self.send_frame_shown(latched);
++        }
+         match mem::replace(&mut self.state, QueueState::Idle) {
+             QueueState::Idle => unreachable!(),
+             QueueState::Queued(_) => unreachable!(),
+@@ -1525,6 +1540,7 @@ impl SurfaceThreadState {
+         let Some(compositor) = self.compositor.as_mut() else {
+             return Ok(());
+         };
++        let latched = self.clock.now();
+ 
+         let render_node = render_node_for_output(
+             self.mirroring.as_ref().unwrap_or(&self.output),
+@@ -2041,11 +2057,14 @@ impl SurfaceThreadState {
+                         }
+ 
+                         if x.is_ok() {
++                            self.empty_frame = None;
++                            self.send_frame_shown(latched);
+                             if self.mirroring.is_none() {
+                                 self.frame_callback_seq = self.frame_callback_seq.wrapping_add(1);
+                                 self.send_frame_callbacks();
+                             }
+                         } else {
++                            self.empty_frame = Some(latched);
+                             // we don't expect a vblank
+                             let _ = self.vblank_frame.take();
+ 
+@@ -2125,6 +2144,10 @@ impl SurfaceThreadState {
+         self.postprocess_textures.clear();
+     }
+ 
++    fn send_frame_shown(&self, latched: Time<Monotonic>) {
++        let _ = self.thread_sender.send(SurfaceCommand::FrameShown(latched));
++    }
++
+     fn send_frame_callbacks(&mut self) {
+         if self.mirroring.is_none() {
+             let _ = self
+diff --git a/src/backend/kms/surface/timings.rs b/src/backend/kms/surface/timings.rs
+index f5ca9dba7..23afb812f 100644
+--- a/src/backend/kms/surface/timings.rs
++++ b/src/backend/kms/surface/timings.rs
+@@ -9,7 +9,7 @@ use tracing::{debug, error, info};
+ use super::vrr_glide::{self, Config as GlideConfig, Pacer};
+ 
+ const BASE_SAFETY_MARGIN: Duration = Duration::from_millis(3);
+-const SAMPLE_TIME_WINDOW: usize = 5;
++pub const SAMPLE_TIME_WINDOW: usize = 5;
+ 
+ pub struct Timings {
+     refresh_interval_ns: Option<NonZeroU64>,
+diff --git a/src/backend/winit.rs b/src/backend/winit.rs
+index 8f3d14c52..59a65a196 100644
+--- a/src/backend/winit.rs
++++ b/src/backend/winit.rs
+@@ -49,6 +49,7 @@ pub struct WinitState {
+ impl WinitState {
+     #[profiling::function]
+     pub fn render_output(&mut self, state: &mut Common) -> Result<()> {
++        let latched = state.clock.now();
+         let age = self.backend.buffer_age().unwrap_or(0);
+         let (renderer, mut fb) = self
+             .backend
+@@ -73,6 +74,7 @@ impl WinitState {
+                     .submit(damage.map(|x| x.as_slice()))
+                     .with_context(|| "Failed to submit buffer for display")?;
+                 state.send_frames(&self.output, None);
++                state.frame_shown_soon(&self.output, latched);
+                 state.update_primary_output(&self.output, &states);
+                 state.send_dmabuf_feedback(&self.output, &states, |_| None);
+                 if damage.is_some() {
+diff --git a/src/backend/x11.rs b/src/backend/x11.rs
+index e7831c4f8..3e2690334 100644
+--- a/src/backend/x11.rs
++++ b/src/backend/x11.rs
+@@ -221,6 +221,7 @@ pub struct Surface {
+ 
+ impl Surface {
+     pub fn render_output(&mut self, renderer: &mut GlowRenderer, state: &mut Common) -> Result<()> {
++        let latched = state.clock.now();
+         let (mut buffer, age) = self
+             .surface
+             .buffer()
+@@ -252,6 +253,7 @@ impl Surface {
+                     .submit()
+                     .with_context(|| "Failed to submit buffer for display")?;
+                 state.send_frames(&self.output, None);
++                state.frame_shown_soon(&self.output, latched);
+                 state.update_primary_output(&self.output, &states);
+                 state.send_dmabuf_feedback(&self.output, &states, |_| None);
+                 if damage.is_some() {
+diff --git a/src/state.rs b/src/state.rs
+index 6c48426c4..30a7bef6b 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -83,9 +83,11 @@ use smithay::{
+     wayland::{
+         alpha_modifier::AlphaModifierState,
+         background_effect::BackgroundEffectState,
++        commit_timing::CommitTimingManagerState,
+         compositor::{CompositorClientState, CompositorState, SurfaceData},
+         cursor_shape::CursorShapeManagerState,
+         dmabuf::{DmabufFeedback, DmabufGlobal, DmabufState},
++        fifo::FifoManagerState,
+         fixes::FixesState,
+         fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
+         idle_inhibit::IdleInhibitManagerState,
+@@ -323,6 +325,8 @@ pub struct Common {
+     pub dbus_state: DBusState,
+     pub keyboard_layout_state: KeyboardLayoutState,
+     pub background_effect_state: BackgroundEffectState,
++    pub fifo_manager_state: FifoManagerState,
++    pub commit_timing_manager_state: CommitTimingManagerState,
+ 
+     // shell-related wayland state
+     pub xdg_shell_state: XdgShellState,
+@@ -815,6 +819,9 @@ impl State {
+         let keyboard_layout_state = KeyboardLayoutState::new::<State, _>(dh, client_not_sandboxed);
+ 
+         let background_effect_state = BackgroundEffectState::new::<Self>(dh);
++        // Mesa only paces with them when it finds both.
++        let fifo_manager_state = FifoManagerState::new::<Self>(dh);
++        let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
+ 
+         let idle_notifier_state = IdleNotifierState::<Self>::new(dh, handle.clone());
+         let idle_inhibit_manager_state = IdleInhibitManagerState::new::<State>(dh);
+@@ -932,6 +939,8 @@ impl State {
+                 xdg_foreign_state,
+                 workspace_state,
+                 background_effect_state,
++                fifo_manager_state,
++                commit_timing_manager_state,
+                 a11y_state,
+                 xwayland_scale: None,
+                 xwayland_state: None,
+diff --git a/src/wayland/handlers/compositor.rs b/src/wayland/handlers/compositor.rs
+index 818590ac3..b151b09fc 100644
+--- a/src/wayland/handlers/compositor.rs
++++ b/src/wayland/handlers/compositor.rs
+@@ -183,6 +183,8 @@ impl CompositorHandler for State {
+ 
+     fn new_surface(&mut self, surface: &WlSurface) {
+         add_pre_commit_hook::<Self, _>(surface, move |state, _dh, surface| {
++            state.hold_for_commit_timer(surface);
++
+             let mut acquire_point = None;
+             let maybe_dmabuf = with_states(surface, |surface_data| {
+                 acquire_point = surface_data
+@@ -265,6 +267,7 @@ impl CompositorHandler for State {
+                 }
+                 data.last_commit = Some(now);
+             });
++            state.keep_fifo_barrier(surface);
+         });
+     }
+ 
+diff --git a/src/wayland/handlers/frame_pacing.rs b/src/wayland/handlers/frame_pacing.rs
+new file mode 100644
+index 000000000..73d48f877
+--- /dev/null
++++ b/src/wayland/handlers/frame_pacing.rs
+@@ -0,0 +1,267 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! `wp_fifo_v1` and `wp_commit_timing_v1`: a client says "show this after the previous one was shown" and "not
++//! before this time" instead of waiting for frame callbacks. Mesa's Vulkan layer and SDL 3 use both.
++//!
++//! After pop-os/cosmic-comp#2797 by skygrango and #1549 by Ian Douglas Scott (GPL-3.0-only): barriers wait with the
++//! output instead of being looked up through every kind of surface. Different here: a barrier is only released by a
++//! frame that was started after the commit, so an update that lands while a frame is being drawn is not skipped;
++//! a hidden window goes on at [`HIDDEN`] instead of as fast as it can; an output that shows nothing for a while
++//! (switched off, suspended) cannot hold a client for ever; and nested sessions work.
++
++use std::{collections::HashMap, sync::Mutex, time::Duration};
++
++use calloop::timer::{TimeoutAction, Timer};
++use smithay::{
++    output::Output,
++    reexports::wayland_server::{Client, Resource, protocol::wl_surface::WlSurface},
++    utils::{Monotonic, Time},
++    wayland::{
++        commit_timing::CommitTimerStateUserData,
++        compositor::{Barrier, CompositorHandler, add_blocker, with_states},
++        fifo::FifoBarrierCachedState,
++    },
++};
++
++use crate::state::{Common, State};
++
++/// Pace of a window nobody can see.
++const HIDDEN: Duration = Duration::from_millis(33);
++/// An output that has not shown a frame for this long no longer holds anyone up.
++const STALLED: Duration = Duration::from_millis(250);
++
++struct Waiting {
++    barrier: Barrier,
++    client: Client,
++    since: Time<Monotonic>,
++}
++
++#[derive(Default)]
++struct OutputPacing {
++    waiting: Vec<Waiting>,
++    watched: bool,
++    /// How long drawing a frame takes on this output.
++    frame_time: Option<Duration>,
++}
++
++fn with_pacing<T>(output: &Output, f: impl FnOnce(&mut OutputPacing) -> T) -> T {
++    f(&mut output
++        .user_data()
++        .get_or_insert_threadsafe(Mutex::<OutputPacing>::default)
++        .lock()
++        .unwrap())
++}
++
++/// Takes the entries a frame started at `latched` has shown.
++fn take_shown(waiting: &mut Vec<Waiting>, latched: Time<Monotonic>) -> Vec<Waiting> {
++    let (shown, later) = std::mem::take(waiting)
++        .into_iter()
++        .partition(|w| shows(w.since, latched));
++    *waiting = later;
++    shown
++}
++
++fn shows(since: Time<Monotonic>, latched: Time<Monotonic>) -> bool {
++    Duration::from(since) <= Duration::from(latched)
++}
++
++/// How long to hold back a commit that asked for `target`, if at all: long enough that the frame with it is not
++/// finished before that time.
++fn hold(now: Duration, target: Duration, frame_time: Duration) -> Option<Duration> {
++    let wait = target.saturating_sub(now).saturating_sub(frame_time);
++    (!wait.is_zero()).then_some(wait)
++}
++
++pub fn set_frame_time(output: &Output, frame_time: Option<Duration>) {
++    with_pacing(output, |p| p.frame_time = frame_time);
++}
++
++impl State {
++    fn release(&mut self, shown: Vec<Waiting>) {
++        let mut clients = HashMap::new();
++        for w in shown {
++            w.barrier.signal();
++            clients.insert(w.client.id(), w.client);
++        }
++        let dh = self.common.display_handle.clone();
++        for client in clients.into_values() {
++            self.client_compositor_state(&client)
++                .blocker_cleared(self, &dh);
++        }
++    }
++
++    /// A frame of `output` that was started at `latched` is on its way to the display.
++    pub fn frame_shown(&mut self, output: &Output, latched: Time<Monotonic>) {
++        let shown = with_pacing(output, |p| take_shown(&mut p.waiting, latched));
++        if !shown.is_empty() {
++            self.release(shown);
++        }
++    }
++
++    /// After a commit took effect: keep its barrier until it was shown.
++    pub fn keep_fifo_barrier(&mut self, surface: &WlSurface) {
++        let Some(barrier) = with_states(surface, |states| {
++            states
++                .cached_state
++                .get::<FifoBarrierCachedState>()
++                .current()
++                .barrier
++                .take()
++        }) else {
++            return;
++        };
++        let Some(client) = surface.client() else {
++            barrier.signal();
++            return;
++        };
++
++        let output = self
++            .common
++            .shell
++            .read()
++            .visible_output_for_surface(surface)
++            .cloned();
++        let waiting = Waiting {
++            barrier,
++            client,
++            since: self.common.clock.now(),
++        };
++        match output {
++            Some(output) => {
++                let watch = with_pacing(&output, |p| {
++                    p.waiting.push(waiting);
++                    !std::mem::replace(&mut p.watched, true)
++                });
++                if watch {
++                    self.watch_stalled(output);
++                }
++            }
++            None => {
++                let mut waiting = Some(waiting);
++                self.after(HIDDEN, move |state| {
++                    state.release(waiting.take().into_iter().collect())
++                });
++            }
++        }
++    }
++
++    /// One timer per output, only while somebody waits for it.
++    fn watch_stalled(&self, output: Output) {
++        let output = output.downgrade();
++        let res = self.common.event_loop_handle.insert_source(
++            Timer::from_duration(STALLED),
++            move |_, _, state| {
++                let Some(output) = output.upgrade() else {
++                    return TimeoutAction::Drop;
++                };
++                let old = Duration::from(state.common.clock.now()).saturating_sub(STALLED);
++                state.frame_shown(&output, old.into());
++                // blocker_cleared above may have added new ones
++                if with_pacing(&output, |p| {
++                    p.watched = !p.waiting.is_empty();
++                    p.watched
++                }) {
++                    TimeoutAction::ToDuration(STALLED)
++                } else {
++                    TimeoutAction::Drop
++                }
++            },
++        );
++        if let Err(err) = res {
++            tracing::warn!(?err, "Failed to watch an output for stalled clients");
++        }
++    }
++
++    fn after(&self, wait: Duration, mut f: impl FnMut(&mut State) + 'static) {
++        let res = self.common.event_loop_handle.insert_source(
++            Timer::from_duration(wait),
++            move |_, _, state| {
++                f(state);
++                TimeoutAction::Drop
++            },
++        );
++        if let Err(err) = res {
++            tracing::warn!(?err, "Failed to start a timer for a client's frame");
++        }
++    }
++
++    /// Before a commit: hold it back until the time the client asked for.
++    pub fn hold_for_commit_timer(&mut self, surface: &WlSurface) {
++        let Some(target) = with_states(surface, |states| {
++            states
++                .data_map
++                .get::<CommitTimerStateUserData>()
++                .and_then(|state| state.borrow_mut().timestamp.take())
++        }) else {
++            return;
++        };
++        let Some(client) = surface.client() else {
++            return;
++        };
++
++        let frame_time = self
++            .common
++            .shell
++            .read()
++            .visible_output_for_surface(surface)
++            .and_then(|output| with_pacing(output, |p| p.frame_time))
++            .unwrap_or_default();
++        let now = self.common.clock.now();
++        let Some(wait) = hold(
++            now.into(),
++            Time::<Monotonic>::from(target).into(),
++            frame_time,
++        ) else {
++            return;
++        };
++
++        let barrier = Barrier::new(false);
++        add_blocker(surface, barrier.clone());
++        self.after(wait, move |state| {
++            state.release(vec![Waiting {
++                barrier: barrier.clone(),
++                client: client.clone(),
++                since: now,
++            }])
++        });
++    }
++}
++
++impl Common {
++    /// For the nested backends, which draw on the main thread with only `Common` at hand.
++    pub fn frame_shown_soon(&self, output: &Output, latched: Time<Monotonic>) {
++        let output = output.clone();
++        self.event_loop_handle
++            .insert_idle(move |state| state.frame_shown(&output, latched));
++    }
++
++    /// `output` is going away and will not show anything any more.
++    pub fn release_waiting(&self, output: &Output) {
++        self.frame_shown_soon(output, self.clock.now());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const MS: Duration = Duration::from_millis(1);
++
++    #[test]
++    fn a_frame_only_shows_what_was_committed_before_it_started() {
++        let at = |ms: u32| Time::<Monotonic>::from(MS * ms);
++        assert!(shows(at(10), at(12)));
++        assert!(shows(at(12), at(12)));
++        // committed while the frame was already being drawn: shown by the next one
++        assert!(!shows(at(13), at(12)));
++    }
++
++    #[test]
++    fn a_timed_commit_waits_for_its_time_less_the_drawing() {
++        assert_eq!(hold(100 * MS, 116 * MS, 2 * MS), Some(14 * MS));
++        assert_eq!(hold(100 * MS, 116 * MS, Duration::ZERO), Some(16 * MS));
++        // late, or only the drawing left: at once
++        assert_eq!(hold(100 * MS, 90 * MS, 2 * MS), None);
++        assert_eq!(hold(100 * MS, 101 * MS, 2 * MS), None);
++    }
++}
+diff --git a/src/wayland/handlers/mod.rs b/src/wayland/handlers/mod.rs
+index 345d835fa..0e612ec8e 100644
+--- a/src/wayland/handlers/mod.rs
++++ b/src/wayland/handlers/mod.rs
+@@ -16,6 +16,7 @@ pub mod drm_lease;
+ pub mod drm_syncobj;
+ pub mod foreign_toplevel_list;
+ pub mod fractional_scale;
++pub mod frame_pacing;
+ pub mod idle_inhibit;
+ pub mod idle_notify;
+ pub mod image_capture_source;
+-- 
+2.98.0
+

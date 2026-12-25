@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run by smartd (as root) with SMARTD_* set.
+exec "$(dirname "$0")/notify-users" critical drive-harddisk "Disk problem: ${SMARTD_DEVICE:-a disk}" \
+  "${SMARTD_MESSAGE:-The disk reports a problem.} Back up your files, then look at: sudo smartctl -a ${SMARTD_DEVICE:-/dev/...}"

@@ -1,0 +1,28 @@
+# Canon's own printer driver for the small LBP lasers (UFR II LT), fetched from Canon and installed unchanged except for
+# one permission. Canon's newer "UFR II" driver (cnrdrvcups-lb) does not know these printers.
+# Nothing of Canon's is kept in this repository; the driver stays under Canon's licence (installed with it).
+# After the AUR package cndrvcups-lt by zhou13.
+pkgname=mesmerize-canon-lbp
+pkgver=5.10
+pkgrel=2
+pkgdesc='Canon UFR II LT driver: LBP6030/6040/6018, LBP6230, LBP112, LBP113, LBP151, LBP7110C, LBP8100'
+arch=('x86_64')
+url='https://www.canon-europe.com/support/'
+license=('LicenseRef-Canon')
+depends=('cups' 'ghostscript' 'gtk3' 'glibc' 'libgcc' 'libstdc++' 'libxml2' 'jbigkit' 'libjpeg-turbo' 'libgcrypt')
+provides=('cndrvcups-lt')
+conflicts=('cndrvcups-lt' 'cnrdrvcups-sfp')
+options=('!strip' '!debug')
+source=('https://gdlp01.c-wss.com/gds/0/0100005950/11/linux-UFRIILT-drv-v510-m17n.tar.gz')
+sha256sums=('199ff0dd12c75d5f521c27c25d729e260d25f8fcaa98c1aa7ae11a9d989d6976')
+
+package() {
+  cd linux-UFRIILT-drv-v510-m17n
+  bsdtar -xOf x64/Debian/cnrdrvcups-ufr2lt-uk_5.10-1.00_amd64.deb 'data.tar.*' | bsdtar -xf - -C "$pkgdir" --no-same-owner
+  # only fills a cache for Canon's status window; not worth a closed program that runs as root for everyone
+  chmod u-s "$pkgdir/usr/lib/Canon/CUPS_SFPR/Utilities/pksmncapr"
+  # the driver's notes about each printer: writable by the print system, not by everyone
+  chgrp -R lp "$pkgdir/var/cache/Canon"; chmod -R u=rwX,g=rwX,o=rX "$pkgdir/var/cache/Canon"
+  install -d "$pkgdir/usr/lib/udev"; mv "$pkgdir/etc/udev/rules.d" "$pkgdir/usr/lib/udev/"; rm -r "$pkgdir/etc"
+  install -Dm644 Documents/uk_eng/LICENSE-EN.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE-EN.txt"
+}

@@ -1,0 +1,42 @@
+From 3cce6e0aad3e1538d7eb72f1b7ed29bf20245464 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:16:00 -0500
+Subject: [PATCH 31/31] packaging: mz23 (frame pacing, tearing control, dragged
+ tabs, window icons, bell)
+
+---
+ packaging/arch-mesmerize/PKGBUILD | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index ce6a2decd..454310ec9 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz22
++pkgver=1.12.0+hdr1.mz23
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -54,12 +54,12 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-235f4fd0474548233de6593dc9a532e2740417a4}
++_comp=${COSMIC_HDR_COMP:-57083af21a0d3a16dbb7bd7786ee71c76ec3a051}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+-_smithay=${COSMIC_HDR_SMITHAY:-604c0a05d0db424134dc5acf482a7068d76bed44}
++_smithay=${COSMIC_HDR_SMITHAY:-4178bc905fb1cd248ed1f2665c83d561b76a5342}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+ # + one fractional scale control a7efac907 + compact Application appearance section + Mesmerize's name (81afbf6dc)
+-_settings=${COSMIC_HDR_SETTINGS:-81afbf6dc58a7081adcae21ea6b8b12dff42941d}
++_settings=${COSMIC_HDR_SETTINGS:-f6c6eb5563c2eb0c82abe5ae0d12eb2a3664ac66}
+ _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
+ # libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
+ _ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329
+-- 
+2.98.0
+

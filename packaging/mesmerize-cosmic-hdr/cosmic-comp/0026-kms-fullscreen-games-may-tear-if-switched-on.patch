@@ -1,0 +1,513 @@
+From 57083af21a0d3a16dbb7bd7786ee71c76ec3a051 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:10:51 -0500
+Subject: [PATCH 26/26] kms: fullscreen games may tear, if switched on
+
+wp_tearing_control_v1. Off by default (net.mesmerize.Display, key tearing; Settings > Displays). Only for a
+fullscreen window that asks for it, never with VRR, while the desktop animates or on a mirrored output.
+Presentation feedback of such a frame has no vsync flag, and it does not feed the vblank estimate.
+
+Protocol state after Smithay#1325. Written with AI assistance (Claude).
+---
+ src/backend/kms/mod.rs                   |   1 +
+ src/backend/kms/surface/mod.rs           |  43 +++++-
+ src/backend/kms/tearing.rs               | 113 ++++++++++++++
+ src/state.rs                             |   4 +
+ src/wayland/protocols/mod.rs             |   1 +
+ src/wayland/protocols/tearing_control.rs | 182 +++++++++++++++++++++++
+ 6 files changed, 338 insertions(+), 6 deletions(-)
+ create mode 100644 src/backend/kms/tearing.rs
+ create mode 100644 src/wayland/protocols/tearing_control.rs
+
+diff --git a/src/backend/kms/mod.rs b/src/backend/kms/mod.rs
+index 8d1b4d6f3..881d6b5a4 100644
+--- a/src/backend/kms/mod.rs
++++ b/src/backend/kms/mod.rs
+@@ -67,6 +67,7 @@ pub mod hdr;
+ pub mod icc;
+ pub mod render;
+ mod surface;
++mod tearing;
+ mod vrr_policy;
+ use device::*;
+ pub(crate) use surface::Surface;
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index cc1dde121..4d78e8053 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -193,6 +193,8 @@ pub struct SurfaceThreadState {
+     /// Why the output is or is not paced, as last logged.
+     pace_reason: &'static str,
+     frame_callback_seq: usize,
++    /// Frames are shown at once, without waiting for vblank (see `tearing`).
++    tearing: bool,
+     /// Start of a drawn frame that had nothing new to show; it counts as shown at the next (estimated) vblank.
+     empty_frame: Option<Time<Monotonic>>,
+     thread_sender: Sender<SurfaceCommand>,
+@@ -744,6 +746,7 @@ fn surface_thread(
+         sweep: None,
+         pace_reason: "",
+         frame_callback_seq: 0,
++        tearing: false,
+         empty_frame: None,
+         thread_sender,
+ 
+@@ -1312,6 +1315,7 @@ impl SurfaceThreadState {
+         let _ = self.vblank_frame.take();
+ 
+         // mark last frame completed
++        let tore = compositor.with_compositor(|c| c.frame_tore());
+         if let Ok(Some(Some((mut feedback, frames, estimated_presentation_time)))) =
+             compositor.frame_submitted()
+             && self.mirroring.is_none()
+@@ -1348,7 +1352,7 @@ impl SurfaceThreadState {
+                 .unwrap()
+                 .message(&message, 0);
+ 
+-            let (clock, flags) = if let Some(tp) = presentation_time {
++            let (clock, mut flags) = if let Some(tp) = presentation_time {
+                 (
+                     tp.into(),
+                     wp_presentation_feedback::Kind::Vsync
+@@ -1363,6 +1367,10 @@ impl SurfaceThreadState {
+                 )
+             };
+ 
++            if tore {
++                flags.remove(wp_presentation_feedback::Kind::Vsync);
++            }
++
+             let rate = self
+                 .output
+                 .current_mode()
+@@ -1390,7 +1398,12 @@ impl SurfaceThreadState {
+ 
+             feedback.presented(clock, refresh, sequence as u64, flags);
+ 
+-            self.timings.presented(clock);
++            if tore {
++                // Says nothing about when the next vblank is.
++                self.timings.discard_current_frame();
++            } else {
++                self.timings.presented(clock);
++            }
+             crate::wayland::handlers::frame_pacing::set_frame_time(
+                 &self.output,
+                 self.timings.avg_frametime(timings::SAMPLE_TIME_WINDOW),
+@@ -1476,7 +1489,12 @@ impl SurfaceThreadState {
+         }
+ 
+         let estimated_presentation = self.timings.next_presentation_time(&self.clock);
+-        let render_start = self.timings.next_render_time(&self.clock);
++        let render_start = if self.tearing {
++            // There is no vblank to aim for, the newest frame is wanted now.
++            Duration::ZERO
++        } else {
++            self.timings.next_render_time(&self.clock)
++        };
+ 
+         let timer = if render_start.is_zero() {
+             trace!("Running late for frame.");
+@@ -1570,7 +1588,7 @@ impl SurfaceThreadState {
+         let mut additional_frame_flags = FrameFlags::empty();
+         let mut remove_frame_flags = FrameFlags::empty();
+ 
+-        let (has_active_fullscreen, fullscreen_drives_refresh_rate, animations_going) = {
++        let (has_active_fullscreen, fullscreen_drives_refresh_rate, fullscreen_asks, animations_going) = {
+             let shell = self.shell.read();
+             let animations_going = shell.animations_going();
+             let output = self.mirroring.as_ref().unwrap_or(&self.output);
+@@ -1587,13 +1605,14 @@ impl SurfaceThreadState {
+                                 recursive_frame_time_estimation(&self.clock, &surface)
+                                     .is_some_and(|dur| dur <= _30_FPS)
+                             }),
++                        super::tearing::asks(&fullscreen_surface.surface),
+                         animations_going,
+                     )
+                 } else {
+-                    (false, false, animations_going)
++                    (false, false, false, animations_going)
+                 }
+             } else {
+-                (false, false, animations_going)
++                (false, false, false, animations_going)
+             }
+         };
+ 
+@@ -1608,6 +1627,18 @@ impl SurfaceThreadState {
+             vrr = has_active_fullscreen;
+         }
+ 
++        let tearing = super::tearing::Frame {
++            fullscreen_asks,
++            vrr,
++            desktop: animations_going || self.mirroring.is_some(),
++        }
++        .may_tear();
++        let tearing = compositor.with_compositor(|c| c.set_tearing(tearing));
++        if tearing != self.tearing {
++            info!(output = self.output.name(), tearing, "Tearing changed");
++            self.tearing = tearing;
++        }
++
+         color::watch_hdr_content(
+             self.hdr.params.map_or(1.0, |p| p.headroom() as f64),
+             self.hdr.params.map(|p| (p.sdr_nits as f64, p.peak_nits as f64)),
+diff --git a/src/backend/kms/tearing.rs b/src/backend/kms/tearing.rs
+new file mode 100644
+index 000000000..e71c2fadc
+--- /dev/null
++++ b/src/backend/kms/tearing.rs
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Showing a game's frames at once instead of at the next vblank, for the lowest latency.
++//!
++//! The switch is `tearing` in the store `net.mesmerize.Display` (cosmic-config layout), written by
++//! Settings > Displays, off by default. With it on, a frame may tear only if a fullscreen window
++//! asked for it, and never while VRR sets the pace: then frames are shown when they are ready anyway.
++
++use crate::{shell::CosmicSurface, wayland::protocols::tearing_control::may_tear};
++use smithay::wayland::{
++    compositor::{TraversalAction, with_surface_tree_downward},
++    seat::WaylandFocus,
++};
++use std::{
++    cell::Cell,
++    path::PathBuf,
++    sync::Mutex,
++    time::{Duration, Instant},
++};
++
++/// The store is looked at again this long after the last look, at most.
++const REFRESH: Duration = Duration::from_millis(500);
++
++fn switch() -> Option<PathBuf> {
++    let config = std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
++    Some(config.join("cosmic/net.mesmerize.Display/v1/tearing"))
++}
++
++fn parse(value: &str) -> bool {
++    value.trim() == "true"
++}
++
++/// Only asked for when a fullscreen window wants to tear, so an idle desktop never reads the file.
++fn switched_on() -> bool {
++    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
++    let mut last = LAST.lock().unwrap();
++    if let Some((at, on)) = *last
++        && at.elapsed() < REFRESH
++    {
++        return on;
++    }
++    let on = switch()
++        .and_then(|path| std::fs::read_to_string(path).ok())
++        .is_some_and(|value| parse(&value));
++    *last = Some((Instant::now(), on));
++    on
++}
++
++/// What a frame is made of, as far as tearing goes.
++#[derive(Debug, Clone, Copy)]
++pub struct Frame {
++    /// The fullscreen window of the output asked to be shown at once.
++    pub fullscreen_asks: bool,
++    pub vrr: bool,
++    /// The desktop itself is moving, or the output shows a copy of another one.
++    pub desktop: bool,
++}
++
++impl Frame {
++    fn allows(self) -> bool {
++        self.fullscreen_asks && !self.vrr && !self.desktop
++    }
++
++    pub fn may_tear(self) -> bool {
++        self.allows() && switched_on()
++    }
++}
++
++/// Whether the window, or the part of it a game draws into, asked to be shown at once.
++pub fn asks(window: &CosmicSurface) -> bool {
++    // Xwayland passes the wish of its windows on with their Wayland surface
++    let Some(surface) = window.wl_surface() else {
++        return false;
++    };
++    let asks = Cell::new(false);
++    with_surface_tree_downward(
++        &surface,
++        (),
++        |_, _, _| TraversalAction::DoChildren(()),
++        |_, states, _| asks.set(asks.get() || may_tear(states)),
++        |_, _, _| !asks.get(),
++    );
++    asks.get()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_a_fullscreen_wish_without_vrr_tears() {
++        for bits in 0..8u8 {
++            let frame = Frame {
++                fullscreen_asks: bits & 1 != 0,
++                vrr: bits & 2 != 0,
++                desktop: bits & 4 != 0,
++            };
++            assert_eq!(frame.allows(), bits == 1, "{frame:?}");
++        }
++    }
++
++    #[test]
++    fn off_unless_switched_on() {
++        assert!(parse("true"));
++        assert!(parse("true\n"));
++        for value in ["", "false", "1", "yes", "True", "true false"] {
++            assert!(!parse(value), "{value:?}");
++        }
++    }
++}
+diff --git a/src/state.rs b/src/state.rs
+index b00d5c08c..aa792f5e3 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -31,6 +31,7 @@ use crate::{
+             output_power::OutputPowerState,
+             overlap_notify::OverlapNotifyState,
+             session_lock_layer::SessionLockLayerState,
++            tearing_control::TearingControlState,
+             toplevel_drag::ToplevelDragState,
+             toplevel_info::ToplevelInfoState,
+             toplevel_management::{ManagementCapabilities, ToplevelManagementState},
+@@ -334,6 +335,7 @@ pub struct Common {
+     pub background_effect_state: BackgroundEffectState,
+     pub fifo_manager_state: FifoManagerState,
+     pub commit_timing_manager_state: CommitTimingManagerState,
++    pub tearing_control_state: TearingControlState,
+     pub toplevel_drag_state: ToplevelDragState,
+     pub active_toplevel_drag: Option<ActiveToplevelDrag>,
+ 
+@@ -831,6 +833,7 @@ impl State {
+         // Mesa only paces with them when it finds both.
+         let fifo_manager_state = FifoManagerState::new::<Self>(dh);
+         let commit_timing_manager_state = CommitTimingManagerState::unmanaged::<Self>(dh);
++        let tearing_control_state = TearingControlState::new::<Self>(dh);
+         let toplevel_drag_state = ToplevelDragState::new::<Self>(dh);
+         XdgSystemBellState::new::<Self>(dh);
+         XdgToplevelTagManager::new::<Self>(dh);
+@@ -955,6 +958,7 @@ impl State {
+                 background_effect_state,
+                 fifo_manager_state,
+                 commit_timing_manager_state,
++                tearing_control_state,
+                 toplevel_drag_state,
+                 active_toplevel_drag: None,
+                 a11y_state,
+diff --git a/src/wayland/protocols/mod.rs b/src/wayland/protocols/mod.rs
+index 466ea8279..552f31644 100644
+--- a/src/wayland/protocols/mod.rs
++++ b/src/wayland/protocols/mod.rs
+@@ -11,6 +11,7 @@ pub mod output_configuration;
+ pub mod output_power;
+ pub mod overlap_notify;
+ pub mod session_lock_layer;
++pub mod tearing_control;
+ pub mod toplevel_drag;
+ pub mod toplevel_info;
+ pub mod toplevel_management;
+diff --git a/src/wayland/protocols/tearing_control.rs b/src/wayland/protocols/tearing_control.rs
+new file mode 100644
+index 000000000..753705ce8
+--- /dev/null
++++ b/src/wayland/protocols/tearing_control.rs
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! `wp_tearing_control_v1`: a surface saying that it would rather be shown at once than whole.
++//! Mesa sets it for games that turned vertical sync off, Xwayland for those that run through it.
++//!
++//! This is only what the client says. Whether it gets that is decided in `backend/kms/tearing.rs`.
++
++use smithay::{
++    reexports::{
++        wayland_protocols::wp::tearing_control::v1::server::{
++            wp_tearing_control_manager_v1::{self, WpTearingControlManagerV1},
++            wp_tearing_control_v1::{self, PresentationHint, WpTearingControlV1},
++        },
++        wayland_server::{
++            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
++            backend::{ClientId, GlobalId},
++            protocol::wl_surface::WlSurface,
++        },
++    },
++    wayland::{
++        Dispatch2, GlobalDispatch2,
++        compositor::{Cacheable, SurfaceData, with_states},
++    },
++};
++use std::sync::atomic::{AtomicBool, Ordering};
++
++#[derive(Debug)]
++pub struct TearingControlState {
++    global: GlobalId,
++}
++
++impl TearingControlState {
++    pub fn new<D>(dh: &DisplayHandle) -> Self
++    where
++        D: GlobalDispatch<WpTearingControlManagerV1, TearingControlManagerData> + 'static,
++    {
++        Self {
++            global: dh
++                .create_global::<D, WpTearingControlManagerV1, _>(1, TearingControlManagerData),
++        }
++    }
++
++    pub fn global_id(&self) -> GlobalId {
++        self.global.clone()
++    }
++}
++
++#[derive(Debug)]
++pub struct TearingControlManagerData;
++
++#[derive(Debug)]
++pub struct TearingControlData {
++    surface: Weak<WlSurface>,
++}
++
++/// Set while a surface has a tearing control object, it may only have one.
++#[derive(Default)]
++struct HasTearingControl(AtomicBool);
++
++#[derive(Debug, Default, Clone, Copy)]
++struct TearingCachedState {
++    may_tear: bool,
++}
++
++impl Cacheable for TearingCachedState {
++    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
++        *self
++    }
++
++    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
++        *into = self;
++    }
++}
++
++/// Whether the client is fine with the current content of this surface being shown torn.
++pub fn may_tear(states: &SurfaceData) -> bool {
++    states.cached_state.has::<TearingCachedState>()
++        && states
++            .cached_state
++            .get::<TearingCachedState>()
++            .current()
++            .may_tear
++}
++
++fn set_hint(surface: &WlSurface, may_tear: bool) {
++    with_states(surface, |states| {
++        states
++            .cached_state
++            .get::<TearingCachedState>()
++            .pending()
++            .may_tear = may_tear;
++    });
++}
++
++impl<D> GlobalDispatch2<WpTearingControlManagerV1, D> for TearingControlManagerData
++where
++    D: Dispatch<WpTearingControlManagerV1, TearingControlManagerData> + 'static,
++{
++    fn bind(
++        &self,
++        _state: &mut D,
++        _dh: &DisplayHandle,
++        _client: &Client,
++        resource: New<WpTearingControlManagerV1>,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        data_init.init(resource, TearingControlManagerData);
++    }
++}
++
++impl<D> Dispatch2<WpTearingControlManagerV1, D> for TearingControlManagerData
++where
++    D: Dispatch<WpTearingControlV1, TearingControlData> + 'static,
++{
++    fn request(
++        &self,
++        _state: &mut D,
++        _client: &Client,
++        manager: &WpTearingControlManagerV1,
++        request: wp_tearing_control_manager_v1::Request,
++        _dh: &DisplayHandle,
++        data_init: &mut DataInit<'_, D>,
++    ) {
++        match request {
++            wp_tearing_control_manager_v1::Request::GetTearingControl { id, surface } => {
++                let taken = with_states(&surface, |states| {
++                    states
++                        .data_map
++                        .get_or_insert_threadsafe(HasTearingControl::default)
++                        .0
++                        .swap(true, Ordering::AcqRel)
++                });
++                data_init.init(
++                    id,
++                    TearingControlData {
++                        surface: surface.downgrade(),
++                    },
++                );
++                if taken {
++                    manager.post_error(
++                        wp_tearing_control_manager_v1::Error::TearingControlExists,
++                        "the surface already has a tearing object associated",
++                    );
++                }
++            }
++            wp_tearing_control_manager_v1::Request::Destroy => {}
++            _ => unreachable!(),
++        }
++    }
++}
++
++impl<D: 'static> Dispatch2<WpTearingControlV1, D> for TearingControlData {
++    fn request(
++        &self,
++        _state: &mut D,
++        _client: &Client,
++        _resource: &WpTearingControlV1,
++        request: wp_tearing_control_v1::Request,
++        _dh: &DisplayHandle,
++        _data_init: &mut DataInit<'_, D>,
++    ) {
++        let Ok(surface) = self.surface.upgrade() else {
++            return;
++        };
++        match request {
++            wp_tearing_control_v1::Request::SetPresentationHint { hint } => {
++                set_hint(&surface, hint == WEnum::Value(PresentationHint::Async));
++            }
++            wp_tearing_control_v1::Request::Destroy => {
++                set_hint(&surface, false);
++                with_states(&surface, |states| {
++                    if let Some(has) = states.data_map.get::<HasTearingControl>() {
++                        has.0.store(false, Ordering::Release);
++                    }
++                });
++            }
++            _ => unreachable!(),
++        }
++    }
++
++    fn destroyed(&self, _state: &mut D, _client: ClientId, _resource: &WpTearingControlV1) {}
++}
+-- 
+2.98.0
+

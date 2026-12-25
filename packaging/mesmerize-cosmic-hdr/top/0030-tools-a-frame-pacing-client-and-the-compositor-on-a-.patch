@@ -1,0 +1,322 @@
+From 83b34e5e041e9e44170efa0e5378fb2c59874442 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:15:59 -0500
+Subject: [PATCH 30/31] tools: a frame pacing client, and the compositor on a
+ virtual display driver in a guest
+
+Written with AI assistance (Claude).
+---
+ tools/build-frame-pacing-client.sh |  15 +++
+ tools/frame-pacing-client.c        | 199 +++++++++++++++++++++++++++++
+ tools/kms-guest-test.sh            |  71 ++++++++++
+ 3 files changed, 285 insertions(+)
+ create mode 100755 tools/build-frame-pacing-client.sh
+ create mode 100644 tools/frame-pacing-client.c
+ create mode 100755 tools/kms-guest-test.sh
+
+diff --git a/tools/build-frame-pacing-client.sh b/tools/build-frame-pacing-client.sh
+new file mode 100755
+index 000000000..f910e099e
+--- /dev/null
++++ b/tools/build-frame-pacing-client.sh
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# SPDX-License-Identifier: GPL-3.0-only
++# build-frame-pacing-client.sh OUT: needs wayland-scanner, a C compiler and wayland-protocols (or WAYLAND_PROTOCOLS=DIR,
++# e.g. the "protocols" folder of the wayland-protocols crate).
++set -eu
++here=$(cd "$(dirname "$0")" && pwd); out=$(readlink -m "$1"); w=$(mktemp -d); trap 'rm -rf -- "$w"' EXIT
++p=${WAYLAND_PROTOCOLS:-$(pkg-config --variable=pkgdatadir wayland-protocols)}; src=
++for x in stable/xdg-shell/xdg-shell:xdg-shell staging/fifo/fifo-v1:fifo staging/commit-timing/commit-timing-v1:commit-timing \
++    stable/presentation-time/presentation-time:presentation-time staging/xdg-system-bell/xdg-system-bell-v1:xdg-system-bell \
++    staging/xdg-toplevel-icon/xdg-toplevel-icon-v1:xdg-toplevel-icon staging/xdg-toplevel-tag/xdg-toplevel-tag-v1:xdg-toplevel-tag \
++    staging/tearing-control/tearing-control-v1:tearing-control; do
++    n=${x#*:}; wayland-scanner client-header "$p/${x%:*}.xml" "$w/$n.h"; wayland-scanner private-code "$p/${x%:*}.xml" "$w/$n.c"; src="$src $w/$n.c"
++done
++# shellcheck disable=SC2086
++${CC:-cc} -O1 -w -I"$w" -o "$out" "$here/frame-pacing-client.c" $src $(pkg-config --cflags --libs wayland-client)
+diff --git a/tools/frame-pacing-client.c b/tools/frame-pacing-client.c
+new file mode 100644
+index 000000000..e0afc7873
+--- /dev/null
++++ b/tools/frame-pacing-client.c
+@@ -0,0 +1,199 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * Does the compositor pace frames? A real Wayland client using wp_fifo_v1, wp_commit_timing_v1 and
++ * wp_presentation. Prints one line per check and exits 1 if one fails. Also binds the small xdg protocols
++ * (system bell, toplevel icon, toplevel tag) and wp_tearing_control when asked to.
++ *   frame-pacing-client [fifo] [plain] [timing] [hidden] [small] [icon]
++ * icon: shows a magenta icon given as pixels, and stays for 15 s.
++ * Build: tools/build-frame-pacing-client.sh OUT */
++#define _GNU_SOURCE
++#include <errno.h>
++#include <poll.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <time.h>
++#include <unistd.h>
++#include <wayland-client.h>
++#include "xdg-shell.h"
++#include "fifo.h"
++#include "commit-timing.h"
++#include "presentation-time.h"
++#include "xdg-system-bell.h"
++#include "xdg-toplevel-icon.h"
++#include "xdg-toplevel-tag.h"
++#include "tearing-control.h"
++
++#define W 320
++#define H 200
++#define N 60
++#define BUFS 8
++static struct wl_display *dpy;
++static struct wl_compositor *comp;
++static struct wl_shm *shm;
++static struct xdg_wm_base *wm;
++static struct wp_fifo_manager_v1 *fifom;
++static struct wp_commit_timing_manager_v1 *ctm;
++static struct wp_presentation *pres;
++static struct xdg_system_bell_v1 *bell;
++static struct xdg_toplevel_icon_manager_v1 *iconm;
++static struct xdg_toplevel_tag_manager_v1 *tagm;
++static struct wp_tearing_control_manager_v1 *tearm;
++static struct wl_surface *surf;
++static struct xdg_toplevel *top;
++static struct wl_buffer *buf[BUFS];
++static uint32_t *px[BUFS];
++static int configured, done, shown, dropped, fails;
++static uint32_t refresh_ns;
++struct frame { uint64_t want, at; int ok; } fr[1000];
++
++static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000000ull + t.tv_nsec; }
++static void nop() {}
++static void ping(void *d, struct xdg_wm_base *b, uint32_t s) { xdg_wm_base_pong(b, s); }
++static const struct xdg_wm_base_listener wml = {ping};
++static void xconf(void *d, struct xdg_surface *x, uint32_t s) { xdg_surface_ack_configure(x, s); configured = 1; }
++static const struct xdg_surface_listener xl = {xconf};
++static const struct xdg_toplevel_listener tl = {(void *)nop, (void *)nop, (void *)nop, (void *)nop};
++static void fb_presented(void *d, struct wp_presentation_feedback *f, uint32_t sh, uint32_t sl, uint32_t ns, uint32_t r, uint32_t a, uint32_t b, uint32_t fl)
++{ struct frame *q = d; q->at = (((uint64_t)sh << 32) | sl) * 1000000000ull + ns; q->ok = 1; if (r) refresh_ns = r; shown++; done++; wp_presentation_feedback_destroy(f); }
++static void fb_discarded(void *d, struct wp_presentation_feedback *f) { dropped++; done++; wp_presentation_feedback_destroy(f); }
++static const struct wp_presentation_feedback_listener fbl = {(void *)nop, fb_presented, fb_discarded};
++static void global(void *d, struct wl_registry *r, uint32_t n, const char *i, uint32_t v)
++{
++#define B(var, iface, ver) if (!strcmp(i, iface.name)) var = wl_registry_bind(r, n, &iface, ver)
++	B(comp, wl_compositor_interface, 4); B(shm, wl_shm_interface, 1); B(wm, xdg_wm_base_interface, 1);
++	B(fifom, wp_fifo_manager_v1_interface, 1); B(ctm, wp_commit_timing_manager_v1_interface, 1);
++	B(pres, wp_presentation_interface, 1); B(bell, xdg_system_bell_v1_interface, 1);
++	B(iconm, xdg_toplevel_icon_manager_v1_interface, 1); B(tagm, xdg_toplevel_tag_manager_v1_interface, 1);
++	B(tearm, wp_tearing_control_manager_v1_interface, 1);
++}
++static const struct wl_registry_listener rl = {global, (void *)nop};
++
++static void check(int ok, const char *what) { printf("  %s: %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; }
++static void draw(int i)
++{
++	int b = i % BUFS;
++	for (int k = 0; k < W * H; k++) px[b][k] = 0xff000000 | ((i * 4 & 255) << 16) | ((k % W < i * 5 % W) ? 0xb0 : 0x20) << 8 | 0x40;
++	wl_surface_attach(surf, buf[b], 0, 0); wl_surface_damage_buffer(surf, 0, 0, W, H);
++}
++/* until `n` answers or `ms` have passed */
++static void wait_done(int n, int ms)
++{
++	uint64_t end = now() + ms * 1000000ull;
++	while (done < n && now() < end) {
++		while (wl_display_prepare_read(dpy)) wl_display_dispatch_pending(dpy);
++		wl_display_flush(dpy);
++		struct pollfd p = {wl_display_get_fd(dpy), POLLIN, 0};
++		if (poll(&p, 1, 20) > 0) wl_display_read_events(dpy); else wl_display_cancel_read(dpy);
++		if (wl_display_dispatch_pending(dpy) < 0) { fprintf(stderr, "connection lost: %s\n", strerror(errno)); exit(1); }
++	}
++}
++static void reset(void) { done = shown = dropped = 0; memset(fr, 0, sizeof fr); }
++static void commit_frame(int i, struct wp_fifo_v1 *f, struct wp_commit_timer_v1 *t, uint64_t at)
++{
++	draw(i); fr[i].want = at;
++	wp_presentation_feedback_add_listener(wp_presentation_feedback(pres, surf), &fbl, &fr[i]);
++	if (f) { wp_fifo_v1_set_barrier(f); wp_fifo_v1_wait_barrier(f); }
++	if (t) wp_commit_timer_v1_set_timestamp(t, (at / 1000000000ull) >> 32, at / 1000000000ull, at % 1000000000ull);
++	wl_surface_commit(surf);
++}
++static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return (x > y) - (x < y); }
++
++int main(int argc, char **argv)
++{
++	setvbuf(stdout, NULL, _IOLBF, 0);
++	if (!(dpy = wl_display_connect(NULL))) { fputs("no display\n", stderr); return 1; }
++	struct wl_registry *reg = wl_display_get_registry(dpy);
++	wl_registry_add_listener(reg, &rl, NULL); wl_display_roundtrip(dpy);
++	if (!comp || !shm || !wm || !pres) { fputs("basic globals missing\n", stderr); return 1; }
++	int fd = memfd_create("fp", 0), sz = W * H * 4; if (ftruncate(fd, sz * BUFS)) return 1;
++	struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, sz * BUFS);
++	uint32_t *mem = mmap(NULL, sz * BUFS, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++	if (mem == MAP_FAILED) return 1;
++	for (int i = 0; i < BUFS; i++) {
++		px[i] = mem + i * W * H;
++		buf[i] = wl_shm_pool_create_buffer(pool, i * sz, W, H, W * 4, WL_SHM_FORMAT_XRGB8888);
++	}
++	xdg_wm_base_add_listener(wm, &wml, NULL);
++	surf = wl_compositor_create_surface(comp);
++	struct xdg_surface *xs = xdg_wm_base_get_xdg_surface(wm, surf); xdg_surface_add_listener(xs, &xl, NULL);
++	top = xdg_surface_get_toplevel(xs); xdg_toplevel_add_listener(top, &tl, NULL);
++	xdg_toplevel_set_title(top, "frame pacing"); xdg_toplevel_set_app_id(top, "frame-pacing-client");
++	wl_surface_commit(surf); while (!configured) wl_display_dispatch(dpy);
++	draw(0); wl_surface_commit(surf); reset(); wait_done(1, 1500); /* map, and let the opening animation end */
++
++	for (int a = 1; a < argc; a++) {
++		reset();
++		if (!strcmp(argv[a], "plain")) {
++			for (int i = 0; i < N; i++) commit_frame(i, NULL, NULL, 0);
++			wait_done(N, 4000);
++			printf("plain: %d frames at once without fifo: %d shown, %d skipped\n", N, shown, dropped);
++			check(dropped > N / 2, "most are skipped (so the fifo check below means something)");
++		} else if (!strcmp(argv[a], "fifo")) {
++			if (!fifom) { check(0, "wp_fifo_manager_v1 is offered"); continue; }
++			struct wp_fifo_v1 *f = wp_fifo_manager_v1_get_fifo(fifom, surf);
++			uint64_t t0 = now(); for (int i = 0; i < N; i++) commit_frame(i, f, NULL, 0);
++			wait_done(N, 8000);
++			double gap[N]; int n = 0, order = 1;
++			for (int i = 1; i < N; i++) if (fr[i].ok && fr[i - 1].ok) { if (fr[i].at <= fr[i - 1].at) order = 0; gap[n++] = (double)(fr[i].at - fr[i - 1].at) / 1e6; }
++			qsort(gap, n, sizeof *gap, cmp);
++			printf("fifo: %d frames at once: %d shown, %d skipped in %.0f ms; gap median %.2f ms, longest %.2f (refresh %.2f)\n", N, shown, dropped,
++			       (now() - t0) / 1e6, n ? gap[n / 2] : 0, n ? gap[n - 1] : 0, refresh_ns / 1e6);
++			check(shown == N, "every frame is shown"); check(order, "in order, never two in one refresh");
++			wp_fifo_v1_destroy(f); wl_surface_commit(surf);
++		} else if (!strcmp(argv[a], "timing")) {
++			if (!ctm) { check(0, "wp_commit_timing_manager_v1 is offered"); continue; }
++			struct wp_commit_timer_v1 *t = wp_commit_timing_manager_v1_get_timer(ctm, surf);
++			uint64_t t0 = now() + 100000000ull; int m = 40, early = 0, n = 0; double err[40];
++			for (int i = 0; i < m; i++) commit_frame(i, NULL, t, t0 + i * 50000000ull);
++			wait_done(m, 8000);
++			for (int i = 0; i < m; i++) if (fr[i].ok) { double e = ((double)fr[i].at - (double)fr[i].want) / 1e6; err[n++] = e; if (e < -1.0) early++; }
++			qsort(err, n, sizeof *err, cmp);
++			printf("timing: %d frames, one every 50 ms: %d shown; shown after the wanted time by %.2f ms (median), %.2f to %.2f\n", m, shown, n ? err[n / 2] : 0, n ? err[0] : 0, n ? err[n - 1] : 0);
++			check(shown == m, "every frame is shown"); check(!early, "none more than 1 ms early");
++			check(n && err[n * 9 / 10] < 2.2 * refresh_ns / 1e6, "nine in ten within two refreshes");
++			wp_commit_timer_v1_destroy(t); wl_surface_commit(surf);
++		} else if (!strcmp(argv[a], "hidden")) {
++			if (!fifom) { check(0, "wp_fifo_manager_v1 is offered"); continue; }
++			struct wp_fifo_v1 *f = wp_fifo_manager_v1_get_fifo(fifom, surf);
++			xdg_toplevel_set_minimized(top); wl_display_roundtrip(dpy); usleep(600000);
++			uint64_t t0 = now(); for (int i = 0; i < N; i++) commit_frame(i, f, NULL, 0);
++			wait_done(N - 1, 9000); double s = (now() - t0) / 1e9;
++			printf("hidden: %d frames of a minimised window went through in %.2f s (%.0f a second)\n", done, s, done / s);
++			check(done >= N - 1, "a hidden window is not stuck"); check(done / s < 70, "and does not run at full speed");
++			wp_fifo_v1_destroy(f); wl_surface_commit(surf);
++		} else if (!strcmp(argv[a], "small")) {
++			check(!!bell, "xdg_system_bell_v1 is offered"); check(!!iconm, "xdg_toplevel_icon_manager_v1 is offered");
++			check(!!tagm, "xdg_toplevel_tag_manager_v1 is offered");
++			check(!!tearm, "wp_tearing_control_manager_v1 is offered");
++			for (int i = 0; bell && i < 50; i++) xdg_system_bell_v1_ring(bell, i & 1 ? surf : NULL); /* one sound */
++			for (int i = 0; tearm && i < 2; i++) { /* a second object is fine once the first is gone */
++				struct wp_tearing_control_v1 *tc = wp_tearing_control_manager_v1_get_tearing_control(tearm, surf);
++				wp_tearing_control_v1_set_presentation_hint(tc, WP_TEARING_CONTROL_V1_PRESENTATION_HINT_ASYNC);
++				draw(i); wl_surface_commit(surf); wl_display_roundtrip(dpy);
++				wp_tearing_control_v1_destroy(tc); wl_surface_commit(surf);
++			}
++			if (tagm) { xdg_toplevel_tag_manager_v1_set_toplevel_tag(tagm, top, "main window"); xdg_toplevel_tag_manager_v1_set_toplevel_description(tagm, top, "Test window"); }
++			if (iconm) {
++				struct xdg_toplevel_icon_v1 *ic = xdg_toplevel_icon_manager_v1_create_icon(iconm);
++				xdg_toplevel_icon_v1_set_name(ic, "utilities-terminal"); xdg_toplevel_icon_manager_v1_set_icon(iconm, top, ic);
++				wl_surface_commit(surf); xdg_toplevel_icon_v1_destroy(ic);
++			}
++			check(wl_display_roundtrip(dpy) >= 0, "and used without a protocol error"); usleep(1500000);
++		} else if (!strcmp(argv[a], "icon")) {
++			if (!iconm) { check(0, "xdg_toplevel_icon_manager_v1 is offered"); continue; }
++			int e = 48; int f2 = memfd_create("icon", 0); if (ftruncate(f2, e * e * 4)) return 1;
++			uint32_t *ip = mmap(NULL, e * e * 4, PROT_READ | PROT_WRITE, MAP_SHARED, f2, 0);
++			for (int k = 0; k < e * e; k++) ip[k] = 0xffff00ff;
++			struct wl_shm_pool *ipool = wl_shm_create_pool(shm, f2, e * e * 4);
++			struct wl_buffer *ib = wl_shm_pool_create_buffer(ipool, 0, e, e, e * 4, WL_SHM_FORMAT_ARGB8888);
++			struct xdg_toplevel_icon_v1 *ic = xdg_toplevel_icon_manager_v1_create_icon(iconm);
++			xdg_toplevel_icon_v1_add_buffer(ic, ib, 1); xdg_toplevel_icon_manager_v1_set_icon(iconm, top, ic);
++			wl_surface_commit(surf); wait_done(1, 15000);
++		}
++		if (wl_display_roundtrip(dpy) < 0) { fprintf(stderr, "protocol error\n"); return 1; }
++	}
++	printf("%s\n", fails ? "FAILED" : "all passed");
++	return !!fails;
++}
+diff --git a/tools/kms-guest-test.sh b/tools/kms-guest-test.sh
+new file mode 100755
+index 000000000..a8dc46d93
+--- /dev/null
++++ b/tools/kms-guest-test.sh
+@@ -0,0 +1,71 @@
++#!/bin/bash
++# SPDX-License-Identifier: GPL-3.0-only
++# The compositor on a real display driver without touching the display: a diskless guest with this machine's
++# kernel, the kernel's virtual display (vkms, atomic, 60 Hz) and software rendering. Nothing needs root.
++#
++#   kms-guest-test.sh COMPOSITOR FRAME-PACING-CLIENT OUTDIR
++#
++# Needs KVM, qemu-system-x86_64, virtiofsd, a static busybox, seatd and wayland-info. The first three may be
++# unpacked packages instead of installed ones: QEMU_ROOT=folder. LAVAPIPE=libvulkan_lvp.so adds vkcube, which
++# paces its frames through Mesa with fifo, commit timing and tearing control.
++# vkms has no variable refresh rate and no tearing flips; those need a real display.
++set -euo pipefail
++comp=$(readlink -f "$1") client=$(readlink -f "$2") out=$(readlink -m "$3") r=${QEMU_ROOT:-}
++[ ! -e "$out" ] || { echo "$out exists" >&2; exit 2; }
++w=$(mktemp -d /dev/shm/kms-guest.XXXXXX); pids=()
++trap '[ ${#pids[@]} = 0 ] || kill "${pids[@]}" 2>/dev/null || true; rm -rf -- "$w"' EXIT
++mkdir -p "$out" "$w"/ini/{bin,dev,proc,sys,usr,etc,run,tmp,root,work,var}
++cp "$r/usr/bin/busybox" "$w/ini/bin/"; ln -s busybox "$w/ini/bin/sh"
++cp /etc/ld.so.cache /etc/passwd /etc/group /etc/nsswitch.conf "$w/ini/etc/"; cp -rL /etc/fonts "$w/ini/etc/"
++cp "$comp" "$out/cosmic-comp"; cp "$client" "$out/client"
++if [ -n "${LAVAPIPE:-}" ]; then
++    cp "$LAVAPIPE" "$out/libvulkan_lvp.so"
++    echo '{"ICD":{"api_version":"1.4.0","library_path":"/work/libvulkan_lvp.so"},"file_format_version":"1.0.1"}' > "$out/icd.json"
++fi
++cat > "$w/ini/init" <<'I'
++#!/bin/sh
++B=/bin/busybox
++$B mount -t proc p /proc; $B mount -t sysfs s /sys; $B mount -t devtmpfs d /dev
++$B mkdir -p /dev/shm /dev/pts; $B mount -t tmpfs t /dev/shm; $B mount -t devpts x /dev/pts
++$B mount -t tmpfs t /run; $B mount -t tmpfs t /tmp
++$B mount -t virtiofs -o ro usr /usr; $B mount -t virtiofs work /work
++$B ln -s usr/lib /lib; $B ln -s usr/lib /lib64
++export PATH=/usr/bin:/bin HOME=/root
++$B sh /work/guest.sh > /work/guest.log 2>&1
++$B sync; $B poweroff -f
++I
++chmod +x "$w/ini/init"
++cat > "$out/guest.sh" <<'G'
++/usr/lib/systemd/systemd-udevd --daemon
++/usr/bin/modprobe vkms; udevadm trigger; udevadm settle -t 10; ls /dev/dri
++export XDG_RUNTIME_DIR=/run/u LIBSEAT_BACKEND=seatd RUST_LOG=info LANG=en_US.UTF-8; mkdir -m700 /run/u
++mkdir -p /root/.config/cosmic/net.mesmerize.Display/v1; echo true > /root/.config/cosmic/net.mesmerize.Display/v1/tearing
++seatd -l error & sleep 1
++dbus-run-session /work/cosmic-comp > /work/comp.log 2>&1 &
++i=0; while [ $i -lt 40 ] && ! ls /run/u/wayland-*.lock >/dev/null 2>&1; do sleep 0.5; i=$((i+1)); done; sleep 3
++export WAYLAND_DISPLAY=$(ls /run/u | grep -m1 -E '^wayland-[0-9]+$'); bad=0
++wayland-info > /work/wayland-info.txt
++for m in plain fifo timing hidden small; do echo "== $m"; timeout 60 /work/client $m || bad=1; done
++if [ -f /work/icd.json ]; then
++    export VK_DRIVER_FILES=/work/icd.json
++    for m in 0 2; do echo "== vkcube, present mode $m"; WAYLAND_DEBUG=1 timeout 60 vkcube --wsi wayland --width 1024 --height 768 --present_mode $m --c 600 > /work/vkcube$m.log 2>&1 || bad=1
++    grep -oE 'wp_(fifo|commit_timer|tearing_control|presentation_feedback)_?v?1?[@#][0-9]+\.[a-z_]+' /work/vkcube$m.log | sed 's/[@#][0-9]*//' | sort | uniq -c; done
++fi
++[ -n "$(pidof cosmic-comp)" ] || { echo "the compositor is gone"; bad=1; }
++grep -q panicked /work/comp.log && bad=1
++[ $bad = 0 ] && echo "KMS GUEST PASSED"
++G
++export LD_LIBRARY_PATH=${r:+$r/usr/lib}
++i=0
++for s in usr:/usr work:"$out"; do
++    i=$((i+1)); "$r/usr/lib/virtiofsd" --socket-path="$w/${s%%:*}.sock" --shared-dir="${s#*:}" --sandbox=none > "$out/virtiofsd-$i.log" 2>&1 & pids+=($!)
++done
++(cd "$w/ini" && find . | cpio -o -H newc 2>/dev/null | gzip -1 > ../initrd)
++sleep 1
++timeout "${KMS_TIMEOUT:-300}" "$r/usr/bin/qemu-system-x86_64" ${r:+-L "$r/usr/share/qemu"} -enable-kvm -cpu host -smp 8 -m 4G \
++    -object memory-backend-memfd,id=m,size=4G,share=on -numa node,memdev=m -nodefaults -nographic -no-reboot -monitor none -serial "file:$out/serial.log" \
++    -chardev socket,id=a,path="$w/usr.sock" -device vhost-user-fs-pci,chardev=a,tag=usr \
++    -chardev socket,id=b,path="$w/work.sock" -device vhost-user-fs-pci,chardev=b,tag=work \
++    -kernel "/usr/lib/modules/$(uname -r)/vmlinuz" -initrd "$w/initrd" -append "console=ttyS0 loglevel=4 panic=-1"
++rm -f "$out"/{cosmic-comp,client,libvulkan_lvp.so,icd.json}
++cat "$out/guest.log"; grep -q '^KMS GUEST PASSED$' "$out/guest.log"
+-- 
+2.98.0
+
