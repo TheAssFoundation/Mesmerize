@@ -146,6 +146,11 @@ where
     /// Draw `picture`, which shows what the surface shows, larger. Not for clipped elements.
     pub fn with_picture(mut self, picture: Option<Picture>) -> Self {
         self.picture = picture.filter(|_| !self.clip);
+        if let Some(color) = &mut self.color
+            && let Some(decode) = self.picture.as_ref().and_then(|picture| picture.decode)
+        {
+            color.decode = Some(decode);
+        }
         self
     }
 
