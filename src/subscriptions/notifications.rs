@@ -405,6 +405,18 @@ impl Notifications {
                 )
                 .await
                 {
+                    Ok(Err(zbus::Error::InputOutput(err)))
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::NotConnected
+                                | std::io::ErrorKind::UnexpectedEof
+                        ) =>
+                    {
+                        tracing::debug!("Removing disconnected notification applet: {err}");
+                        continue;
+                    }
                     Ok(Err(err)) => error!("Failed to notify applet of notification {}", err),
                     Err(err) => error!("Failed to notify applet of notification {}", err),
                     Ok(_) => {}
@@ -461,4 +473,53 @@ impl Notifications {
         id: u32,
         reason: u32,
     ) -> zbus::Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use std::time::Duration;
+
+    async fn pair(tx: Sender<Input>) -> (Connection, Connection, std::os::unix::net::UnixStream) {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        b.set_nonblocking(true).unwrap();
+        let control = b.try_clone().unwrap();
+        let server = ConnectionBuilder::unix_stream(a)
+            .p2p()
+            .server(zbus::Guid::generate())
+            .serve_at(
+                "/com/system76/NotificationsApplet",
+                NotificationsApplet { tx },
+            )
+            .unwrap();
+        let client = ConnectionBuilder::unix_stream(b).p2p();
+        let (a, b) = tokio::try_join!(server.build(), client.build()).unwrap();
+        (a, b, control)
+    }
+
+    #[tokio::test]
+    async fn prune_closed_peers_and_keep_delivering() {
+        let (tx, _rx) = channel(32);
+        let (live, client, _control) = pair(tx.clone()).await;
+        let mut messages = zbus::MessageStream::from(&client);
+        let mut daemon = Notifications(tx.clone(), NonZeroU32::MIN, vec![live]);
+        for i in 1..=10 {
+            let (dead, _peer, socket) = pair(tx.clone()).await;
+            socket.shutdown(std::net::Shutdown::Both).unwrap();
+            daemon.2.insert(0, dead);
+            let id = daemon
+                .notify("test", 0, "", "test", "", vec![], HashMap::new(), 500)
+                .await;
+            assert_eq!(id, i);
+            assert_eq!(daemon.2.len(), 1);
+            let signal = tokio::time::timeout(Duration::from_secs(2), messages.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(signal.header().member().unwrap().as_str(), "Notify");
+        }
+    }
 }

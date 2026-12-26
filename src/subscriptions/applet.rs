@@ -116,7 +116,7 @@ impl NotificationsSocket {
 }
 
 pub struct NotificationsApplet {
-    tx: Sender<Input>,
+    pub(super) tx: Sender<Input>,
 }
 
 #[interface(name = "com.system76.NotificationsApplet")]
