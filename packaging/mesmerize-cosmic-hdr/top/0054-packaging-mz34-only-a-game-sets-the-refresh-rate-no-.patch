@@ -1,0 +1,120 @@
+From e19aa530effefb6118875c032944ffb671559dba Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:04:00 -0500
+Subject: [PATCH] packaging: mz34 (only a game sets the refresh rate; no crash
+ on a scale change; Settings with editable shortcuts)
+
+Assisted-by: Claude
+---
+ packaging/arch-mesmerize/PKGBUILD        |  6 ++--
+ packaging/arch-mesmerize/text-outline.py | 46 +++++++++++++++++++++---
+ 2 files changed, 45 insertions(+), 7 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index ba75cde55..610509f6e 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz33
++pkgver=1.12.0+hdr1.mz34
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -55,12 +55,12 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-a932c24dd6a4826ed50509a6f8d77615571114e5}
++_comp=${COSMIC_HDR_COMP:-99dba036e266ad2c0cb0122da0675357d6dac8a7}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ _smithay=${COSMIC_HDR_SMITHAY:-9773b5c7666b28c39195cc29b50acb775d114ce0}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+ # + one fractional scale control a7efac907 + compact Application appearance section + Mesmerize's name (81afbf6dc)
+-_settings=${COSMIC_HDR_SETTINGS:-cebe6c6f15ce2325d3eeb6cd2ef1e33c29dc92a4}
++_settings=${COSMIC_HDR_SETTINGS:-2b90d6015a9925a05a101bb5a5d4f72dc2b8cf43}
+ _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
+ # libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
+ _ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329
+diff --git a/packaging/arch-mesmerize/text-outline.py b/packaging/arch-mesmerize/text-outline.py
+index 5abc680cb..ed51b58ae 100644
+--- a/packaging/arch-mesmerize/text-outline.py
++++ b/packaging/arch-mesmerize/text-outline.py
+@@ -5,6 +5,8 @@ Usage: text-outline.py FOLDER...   patches every copy of cryoglyph (graphics car
+ renderer below the folders, normally the private CARGO_HOME of a package build after `cargo fetch`. Fails when one of
+ the two is missing or looks different, so a build never silently loses the outline.
+ 
++It also keeps programs with the software renderer from crashing when a display changes its scale (RESIZE below).
++
+ The font's table MzOl holds the outline colour (4 bytes) and for every glyph the number of its outline glyph (2 bytes,
+ 0 = none). All outlines of a text are drawn first, then all letters, so no outline ever covers a letter. Fonts without
+ the table are drawn as before. Letters about as dark (or as light) as the outline get none: black text on an accent
+@@ -133,16 +135,51 @@ TINY_SKIA = [
+ ]
+ 
+ 
+-def patch(path, edits):
++# A second, unrelated repair of the same file set, here because every recipe already runs this script: iced's software
++# renderer ended the whole program ("Create pixel map") when the scale or size of a display changed between two frames.
++RESIZE = [
++    ('''    let physical_size = viewport.physical_size();
++
++    let mut buffer = surface
++''', '''    let physical_size = viewport.physical_size();
++
++    // Mesmerize: nothing can be drawn into an empty surface; skip the frame.
++    if physical_size.width == 0 || physical_size.height == 0 {
++        return Ok(());
++    }
++
++    let mut buffer = surface
++'''),
++    ('''        let mut pixels = tiny_skia::PixmapMut::from_bytes(
++            bytemuck::cast_slice_mut(&mut buffer),
++            physical_size.width,
++            physical_size.height,
++        )
++        .expect("Create pixel map");
++''', '''        // Mesmerize: while the scale or size of an output changes, the buffer can still have the
++        // old size for a frame. That is not a reason to panic: report the surface as outdated, the
++        // caller configures it for the new size and draws again.
++        let Some(mut pixels) = tiny_skia::PixmapMut::from_bytes(
++            bytemuck::cast_slice_mut(&mut buffer),
++            physical_size.width,
++            physical_size.height,
++        ) else {
++            return Err(compositor::SurfaceError::Outdated);
++        };
++'''),
++]
++
++
++def patch(path, edits, helper=HELPER, done="outline_of", what="text outline"):
+     text = path.read_text()
+-    if "outline_of" in text:
++    if done in text:
+         return print("already patched:", path)
+     for old, new in edits:
+         if text.count(old) != 1:
+             sys.exit(f"{path}: looks different from what this patch knows")
+         text = text.replace(old, new)
+-    path.write_text(text + HELPER)
+-    print("text outline:", path)
++    path.write_text(text + helper)
++    print(f"{what}:", path)
+ 
+ 
+ found = {"cryoglyph": 0, "tiny_skia": 0}
+@@ -155,6 +192,7 @@ for folder in map(Path, sys.argv[1:]):
+             found["cryoglyph"] += 1
+     for path in folder.rglob("tiny_skia/src/text.rs"):
+         patch(path, TINY_SKIA)
++        patch(path.parent / "window/compositor.rs", RESIZE, "", "Mesmerize: while the scale", "no crash on resize")
+         found["tiny_skia"] += 1
+ if not all(found.values()):
+     sys.exit(f"not every renderer was found: {found}")
+-- 
+2.98.0
+

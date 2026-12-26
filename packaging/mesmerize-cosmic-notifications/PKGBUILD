@@ -1,6 +1,6 @@
 # System76 COSMIC Notifications, with Mesmerize's applet disconnect fix.
 pkgname=mesmerize-cosmic-notifications
-pkgver=1.12.0.mz2
+pkgver=1.12.0.mz3
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC notification daemon with disconnected applet cleanup'

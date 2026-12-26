@@ -2,11 +2,12 @@
 # glass popup that fits them; the sides stay in the panel. Off by default ("center_popout"), switched in Settings.
 # An applet the panel stopped itself (display off, applet list changed) is no longer logged as an error.
 # Popups, subsurfaces and drag icons never make the panel wait for a frame that does not come.
+# The popup of applets is painted once per frame; it kept a processor core busy while open.
 # Everything else is stock.
 #
 # cosmic-panel is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-panel
-pkgver=1.12.0.mz3
+pkgver=1.12.0.mz4
 pkgrel=1
 epoch=1
 pkgdesc='Desktop panel (Mesmerize; from COSMIC Panel by System76: the middle applets can live in a popout)'
@@ -24,11 +25,13 @@ options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-panel.git#tag=${_tag}"
         0001-middle-section-as-a-popout.patch
         0002-applet-stopped-by-the-panel-is-not-an-error.patch
-        0003-never-block-on-a-hidden-surface.patch)
+        0003-never-block-on-a-hidden-surface.patch
+        0004-paint-the-applet-popup-once-per-frame.patch)
 b2sums=('SKIP'
         'e20c61b319f0cefb57e8818423e7f2d77ac60c09f154d5e576e7b951938b11cbcd9fde774ca171a759d0dda15d8c927e64c1f65cfe1431b8da379f893a46e664'
         'c36269508ec581e565a06a16fd4730b7a12065fa5d56a7b1cdd543af4a73266303f96ab39daad1ab0015fc5d950f4baab87a9c8bf6ef73e03c1de42b807e8557'
-        'f5ee06c281a0fc62ba4d0c7917dd1bb6f9f1949acf673ea4c1d32dd3b78e11a6c1114a9012155d22e07803d814ceb380925f3812101c68fe12f92c0bd8f9ed74')
+        'f5ee06c281a0fc62ba4d0c7917dd1bb6f9f1949acf673ea4c1d32dd3b78e11a6c1114a9012155d22e07803d814ceb380925f3812101c68fe12f92c0bd8f9ed74'
+        'aca38d9e0c5056f211c0e6c75d7447d4fe6ac69ae8b9ce4552982af05cb080c175ef82f53882084e9bceabbb6b346ce6d258ae9da69df9be7bb4581b1c4712b3')
 
 prepare() {
   cd cosmic-panel
@@ -39,6 +42,8 @@ prepare() {
   git apply ../0002-applet-stopped-by-the-panel-is-not-an-error.patch
   git apply --check ../0003-never-block-on-a-hidden-surface.patch
   git apply ../0003-never-block-on-a-hidden-surface.patch
+  git apply --check ../0004-paint-the-applet-popup-once-per-frame.patch
+  git apply ../0004-paint-the-applet-popup-once-per-frame.patch
   cargo fetch --locked
 }
 

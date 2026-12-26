@@ -1,0 +1,338 @@
+From 99dba036e266ad2c0cb0122da0675357d6dac8a7 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:02:50 -0500
+Subject: [PATCH] kms: only a game sets the refresh rate
+
+Automatic VRR was switched on for every fullscreen window, and any window that drew 30 times a second or more set the
+pace: a browser, a film, a menu over it. Their uneven redraws changed the refresh rate, which many displays show as
+flicker, and every switch of VRR itself can make them blink. Now only games do (content type, a request to tear, known
+names, the folders of game stores, Unreal games built here, or the user's list vrr_apps). Everything else is shown at
+the top rate: without VRR in Automatic, paced in Always.
+
+Assisted-by: Claude
+---
+ src/backend/kms/surface/mod.rs |  27 +++--
+ src/backend/kms/vrr_policy.rs  | 179 ++++++++++++++++++++++++++++++++-
+ src/shell/element/surface.rs   |   2 +-
+ 3 files changed, 197 insertions(+), 11 deletions(-)
+
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index 4d78e8053..29a614499 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -188,6 +188,8 @@ pub struct SurfaceThreadState {
+     sustained_damage: vrr_glide::SustainedDamage,
+     /// A fullscreen client has driven the refresh rate since it went fullscreen.
+     fullscreen_drove: bool,
++    /// Whether the fullscreen window is a game: only a game sets the refresh rate.
++    follow: super::vrr_policy::Follow,
+     /// The frame that is due for the glass sweep.
+     sweep: Option<RegistrationToken>,
+     /// Why the output is or is not paced, as last logged.
+@@ -743,6 +745,7 @@ fn surface_thread(
+         timings: Timings::new(None, None, false, target_node),
+         sustained_damage: vrr_glide::SustainedDamage::new(6, Duration::from_millis(400)),
+         fullscreen_drove: false,
++        follow: Default::default(),
+         sweep: None,
+         pace_reason: "",
+         frame_callback_seq: 0,
+@@ -1588,7 +1591,7 @@ impl SurfaceThreadState {
+         let mut additional_frame_flags = FrameFlags::empty();
+         let mut remove_frame_flags = FrameFlags::empty();
+ 
+-        let (has_active_fullscreen, fullscreen_drives_refresh_rate, fullscreen_asks, animations_going) = {
++        let (has_active_fullscreen, fullscreen_game, fullscreen_drives_refresh_rate, fullscreen_asks, animations_going) = {
+             let shell = self.shell.read();
+             let animations_going = shell.animations_going();
+             let output = self.mirroring.as_ref().unwrap_or(&self.output);
+@@ -1596,23 +1599,28 @@ impl SurfaceThreadState {
+                 let seat = shell.seats.last_active();
+                 if let Some(fullscreen_surface) = workspace.get_fullscreen(seat) {
+                     const _30_FPS: Duration = Duration::from_nanos(1_000_000_000 / 30);
++                    let asks = super::tearing::asks(&fullscreen_surface.surface);
++                    let game = self.follow.game(Some(&fullscreen_surface.surface), asks);
+                     (
+                         true,
+-                        fullscreen_surface
++                        game,
++                        game && fullscreen_surface
+                             .surface
+                             .wl_surface()
+                             .is_some_and(|surface| {
+                                 recursive_frame_time_estimation(&self.clock, &surface)
+                                     .is_some_and(|dur| dur <= _30_FPS)
+                             }),
+-                        super::tearing::asks(&fullscreen_surface.surface),
++                        asks,
+                         animations_going,
+                     )
+                 } else {
+-                    (false, false, false, animations_going)
++                    self.follow.game(None, false);
++                    (false, false, false, false, animations_going)
+                 }
+             } else {
+-                (false, false, false, animations_going)
++                self.follow.game(None, false);
++                (false, false, false, false, animations_going)
+             }
+         };
+ 
+@@ -1624,7 +1632,9 @@ impl SurfaceThreadState {
+         let mut vrr = matches!(self.vrr_mode, AdaptiveSync::Force);
+ 
+         if self.vrr_mode == AdaptiveSync::Enabled {
+-            vrr = has_active_fullscreen;
++            // Not for every fullscreen window: switching VRR for a browser or a film makes many displays blink, and
++            // their uneven redraws make it flicker. Without VRR the output stays at its top rate.
++            vrr = fullscreen_game;
+         }
+ 
+         let tearing = super::tearing::Frame {
+@@ -1676,13 +1686,13 @@ impl SurfaceThreadState {
+         self.timings.set_vrr(vrr);
+         // With VRR on, the compositor sets a steady pace and every surface
+         // shows its newest frame at the next tick. Only a fullscreen client
+-        // that renders frames itself (a game) sets the pace instead; once it
++        // that is a game and renders frames itself sets the pace instead; once it
+         // has, it keeps it until it leaves fullscreen, so a game dipping below
+         // 30 fps does not switch pacing back and forth. A static or slow
+         // fullscreen window (an image, a paused or 24 fps video) is paced.
+         // Mirroring gets no presentation feedback here, so it is not paced.
+         self.fullscreen_drove =
+-            has_active_fullscreen && (self.fullscreen_drove || fullscreen_drives_refresh_rate);
++            fullscreen_game && (self.fullscreen_drove || fullscreen_drives_refresh_rate);
+         // Glass that moves by itself needs its next step drawn. A game that sets the pace is not given
+         // extra frames for it: the glass moves along with the game's own.
+         if let Some(wait) = crate::backend::render::glass::take_sweep()
+@@ -1718,6 +1728,7 @@ impl SurfaceThreadState {
+                 pacing = self.timings.pacing(),
+                 reason = pace_reason,
+                 fullscreen = has_active_fullscreen,
++                game = fullscreen_game,
+                 "VRR pacing changed"
+             );
+             self.pace_reason = pace_reason;
+diff --git a/src/backend/kms/vrr_policy.rs b/src/backend/kms/vrr_policy.rs
+index 2d296e47f..05db67cdf 100644
+--- a/src/backend/kms/vrr_policy.rs
++++ b/src/backend/kms/vrr_policy.rs
+@@ -10,12 +10,26 @@
+ //! comma separated), and they are then treated as needing a modeset.
+ //!
+ //! Automatic (`AdaptiveSync::Enabled`) toggles VRR whenever a fullscreen
+-//! window comes or goes, never with a modeset, so it needs `Supported`. It is
++//! game comes or goes, never with a modeset, so it needs `Supported`. It is
+ //! never turned into On or Off behind the caller's back: a request that can
+ //! not be met is refused with its reason.
+ 
++//!
++//! Only a game sets the refresh rate (see [`Follow`]). A browser, a film or a menu in fullscreen redraws at uneven
++//! times, and many displays (TVs above all) change their brightness with the refresh rate: that is the flicker people
++//! see. Everything that is not a game is shown at the top rate, steadily.
++
++use crate::shell::CosmicSurface;
+ use cosmic_comp_config::output::comp::AdaptiveSync;
+-use smithay::{backend::drm::VrrSupport, output::Output};
++use smithay::{
++    backend::drm::VrrSupport,
++    output::Output,
++    reexports::wayland_protocols::wp::content_type::v1::server::wp_content_type_v1::Type as ContentType,
++    wayland::{
++        compositor::with_states, content_type::ContentTypeSurfaceCachedState, seat::WaylandFocus,
++    },
++};
++use std::{collections::BTreeMap, path::PathBuf};
+ 
+ pub const OVERRIDE_ENV: &str = "MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET";
+ 
+@@ -89,6 +103,129 @@ pub fn support_reason(kernel: Option<VrrSupport>, effective: Option<VrrSupport>)
+     }
+ }
+ 
++/// Windows of games that need not come from a store's folder. Lower case; `*` at the end matches any ending, one at the
++/// start any beginning.
++const GAMES: &[&str] = &[
++    "steam_app_*",
++    "gamescope",
++    "*.exe",
++    "org.libretro.retroarch",
++    "retroarch",
++    "minecraft*",
++    "net.minecraft*",
++    "dolphin-emu",
++    "org.dolphinemu.dolphin-emu",
++    "pcsx2*",
++    "net.pcsx2.pcsx2",
++    "rpcs3",
++    "net.rpcs3.rpcs3",
++    "org.duckstation.duckstation",
++    "cemu*",
++    "info.cemu.cemu",
++];
++
++/// Folders whose programs are games: Steam, Heroic, GOG, Lutris, itch.
++const GAME_FOLDERS: &[&str] = &["/steamapps/", "/heroic/", "/gog games/", "/lutris/", "/itch/"];
++
++fn matches(pattern: &str, name: &str) -> bool {
++    if let Some(start) = pattern.strip_suffix('*') {
++        name.starts_with(start)
++    } else if let Some(end) = pattern.strip_prefix('*') {
++        name.ends_with(end)
++    } else {
++        name == pattern
++    }
++}
++
++/// Whether a fullscreen window is a game. `chosen`: the user's own word for this program, which wins.
++/// `program` is where its executable is, asked only when nothing else tells.
++fn is_game(
++    chosen: Option<bool>,
++    content: ContentType,
++    wants_tearing: bool,
++    app_id: &str,
++    program: impl FnOnce() -> Option<String>,
++) -> bool {
++    if let Some(chosen) = chosen {
++        return chosen;
++    }
++    match content {
++        ContentType::Game => return true,
++        ContentType::Video | ContentType::Photo => return false,
++        _ => {}
++    }
++    let app_id = app_id.to_lowercase();
++    if wants_tearing || GAMES.iter().any(|pattern| matches(pattern, &app_id)) {
++        return true;
++    }
++    program().is_some_and(|path| {
++        let path = path.to_lowercase();
++        GAME_FOLDERS.iter().any(|folder| path.contains(folder))
++            // an Unreal game that was packaged here; the editor is a desktop program
++            || (path.contains("/binaries/linux/") && !path.contains("unrealeditor"))
++    })
++}
++
++/// The user's list of programs, `vrr_apps` in the store `net.mesmerize.Display`: `{"app id": true}` lets that program
++/// set the refresh rate, `false` never does. There is no page for it in Settings.
++fn chosen_apps() -> BTreeMap<String, bool> {
++    std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
++        .and_then(|dir| std::fs::read_to_string(dir.join("cosmic/net.mesmerize.Display/v1/vrr_apps")).ok())
++        .and_then(|text| ron::from_str::<BTreeMap<String, bool>>(&text).ok())
++        .map(|apps| apps.into_iter().map(|(app, on)| (app.to_lowercase(), on)).collect())
++        .unwrap_or_default()
++}
++
++/// Remembers whether the fullscreen window of an output is a game, so that this is not worked out for every frame.
++#[derive(Debug, Default)]
++pub struct Follow {
++    window: Option<(CosmicSurface, String)>,
++    /// What the window says about itself can come after its first frame.
++    said: (ContentTypeKey, bool),
++    game: bool,
++}
++
++/// [`ContentType`] as a number: it has no default of its own.
++type ContentTypeKey = u32;
++
++impl Follow {
++    /// Whether `window`, the fullscreen window of the output, is a game.
++    pub fn game(&mut self, window: Option<&CosmicSurface>, wants_tearing: bool) -> bool {
++        let Some(window) = window else {
++            *self = Follow::default();
++            return false;
++        };
++        let content = window.wl_surface().map_or(ContentType::None, |surface| {
++            with_states(&surface, |states| {
++                *states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type()
++            })
++        });
++        let app_id = window.app_id();
++        let said = (content as ContentTypeKey, wants_tearing);
++        let same = self.window.as_ref().is_some_and(|(last, name)| last == window && *name == app_id);
++        if !same || self.said != said {
++            self.game = is_game(
++                chosen_apps().get(&app_id.to_lowercase()).copied(),
++                content,
++                // a game that once asked for its frames at once stays one
++                wants_tearing || (same && self.said.1),
++                &app_id,
++                || {
++                    let path = std::fs::read_link(format!("/proc/{}/exe", window.pid()?)).ok()?;
++                    Some(path.to_string_lossy().into_owned())
++                },
++            );
++            tracing::info!(target: "cosmic_comp::vrr", app = app_id, game = self.game, "Fullscreen window");
++            self.window = Some((window.clone(), app_id));
++            self.said = said;
++        }
++        self.game
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -165,4 +302,42 @@ mod tests {
+         assert_eq!(mode_name(Enabled), "automatic");
+         assert_eq!(mode_name(Disabled), "false");
+     }
++
++    #[test]
++    fn only_games_set_the_refresh_rate() {
++        let game = |content, tearing, app: &str, path: &str| {
++            is_game(None, content, tearing, app, || (!path.is_empty()).then(|| path.to_string()))
++        };
++        // the desktop: browsers, players, terminals, the Steam client, the editor
++        for (app, path) in [
++            ("brave-browser", "/opt/brave-bin/brave"),
++            ("firefox", "/usr/lib/firefox/firefox"),
++            ("mpv", "/usr/bin/mpv"),
++            ("com.system76.CosmicTerm", "/usr/bin/cosmic-term"),
++            ("steam", "/home/me/.local/share/Steam/ubuntu12_32/steam"),
++            ("UnrealEditor", "/home/me/UE/Engine/Binaries/Linux/UnrealEditor"),
++            ("", ""),
++        ] {
++            assert!(!game(ContentType::None, false, app, path), "{app}");
++        }
++        for (app, path) in [
++            ("steam_app_1794680", ""),
++            ("Game.EXE", ""),
++            ("gamescope", "/usr/bin/gamescope"),
++            ("hl2_linux", "/home/me/.local/share/Steam/steamapps/common/Half-Life 2/hl2_linux"),
++            ("Mine", "/home/me/Mine/Binaries/Linux/Mine-Linux-Shipping"),
++        ] {
++            assert!(game(ContentType::None, false, app, path), "{app}");
++        }
++    }
++
++    #[test]
++    fn what_a_window_says_and_the_user_chooses_wins() {
++        let none = || None;
++        assert!(is_game(None, ContentType::Game, false, "firefox", none), "a game in a browser that says so");
++        assert!(!is_game(None, ContentType::Video, false, "steam_app_1", none), "a film in a game's window");
++        assert!(is_game(None, ContentType::None, true, "unknown", none), "asks for its frames at once");
++        assert!(!is_game(Some(false), ContentType::Game, true, "steam_app_1", none));
++        assert!(is_game(Some(true), ContentType::None, false, "mpv", none));
++    }
+ }
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 15531dbc5..74d0a1b56 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -894,7 +894,7 @@ impl CosmicSurface {
+     }
+ 
+     /// The process the window belongs to.
+-    fn pid(&self) -> Option<u32> {
++    pub fn pid(&self) -> Option<u32> {
+         match self.0.underlying_surface() {
+             WindowSurface::Wayland(toplevel) => {
+                 let surface = toplevel.wl_surface();
+-- 
+2.98.0
+

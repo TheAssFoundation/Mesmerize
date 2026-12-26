@@ -7,7 +7,7 @@
 # cosmic-session is by System76 (GPL-3.0-only). The install steps mirror the upstream Justfile.
 # Back to stock: pacman -U the distribution's cosmic-session package (it replaces this one).
 pkgname=mesmerize-cosmic-session
-pkgver=1.12.0.mz7
+pkgver=1.12.0.mz8
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC session manager (Mesmerize: process recovery policy, recovery ledger)'
@@ -33,7 +33,7 @@ source=("git+https://github.com/pop-os/cosmic-session.git#tag=${_tag}"
         0001-process-recovery.patch
         start-mesmerize)
 b2sums=('SKIP'
-        'd47d0f852dc309c40af6b6b0cdf8e78d2a8572d3b4daa43fe2fe87453330b5e7af44d6d8bae6d339dff2d72601a7d91d2d6819327f90c524fc28cee48326973c'
+        'c6b535d78c73628bc4eafbc84084a85bc4e14e5ff3153cc5613159954f5595961e38ed21644f5708427795a2afc3c491f896e34742130be37b02afd4d0b64f7e'
         '3f8a9168cd98ac9ad5286fc49a16f3d22c7cd00c3832cad3018a40773171be90e3edadc30d0886387c3b4ee805c6da11a55cef0b78f17996d975dc418ec721e2')
 
 prepare() {

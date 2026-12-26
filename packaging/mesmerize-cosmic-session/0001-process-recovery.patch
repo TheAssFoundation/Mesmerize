@@ -673,10 +673,10 @@ index 3ac80f6..0000000
 -}
 diff --git a/src/recovery/engine.rs b/src/recovery/engine.rs
 new file mode 100644
-index 0000000..58bf0a5
+index 0000000..1fe9a0b
 --- /dev/null
 +++ b/src/recovery/engine.rs
-@@ -0,0 +1,1066 @@
+@@ -0,0 +1,1130 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The recovery decisions, as a state machine with no I/O and no clock of its
 +//! own: every call is given the current time, and answers with the actions the
@@ -734,6 +734,15 @@ index 0000000..58bf0a5
 +	pub probe_interval_ms: Millis,
 +	/// One probe may take this long.
 +	pub probe_timeout_ms: Millis,
++	/// Time between looks at the memory of a service that declares a limit.
++	pub memory_interval_ms: Millis,
++	/// Looks in a row above the limit before the service is stopped: one
++	/// short peak is no reason.
++	pub memory_strikes: u32,
++	/// A service stopped for its memory gets its restart budget back only
++	/// after running this long. It looks healthy while it grows, so the
++	/// ordinary healthy time would let it grow and restart for ever.
++	pub overgrown_reset_ms: Millis,
 +	/// Consecutive failed probes before the service counts as degraded.
 +	pub probe_failures: u32,
 +	/// A recovery that takes longer than this is reported to the user.
@@ -758,6 +767,9 @@ index 0000000..58bf0a5
 +			stop_timeout_ms: 3_000,
 +			probe_interval_ms: 15_000,
 +			probe_timeout_ms: 2_000,
++			memory_interval_ms: 5_000,
++			memory_strikes: 3,
++			overgrown_reset_ms: 3_600_000,
 +			probe_failures: 3,
 +			prolonged_recovery_ms: 20_000,
 +			binary_poll_ms: 30_000,
@@ -831,6 +843,9 @@ index 0000000..58bf0a5
 +	DependencyUnavailable,
 +	/// The kernel's OOM killer is recorded against the service's own cgroup.
 +	MemoryPressure,
++	/// It used more memory than it declares to need, several looks in a
++	/// row, and the supervisor stopped it.
++	Overgrown,
 +	/// The service exited with a status it declares as "bad configuration".
 +	ConfigurationFailure,
 +	/// The program could not be executed at all (missing, not executable,
@@ -900,6 +915,8 @@ index 0000000..58bf0a5
 +	Respawn,
 +	/// Start again through failure accounting, as a hang.
 +	Hang,
++	/// The same, for a service that used too much memory.
++	Overgrown,
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -911,6 +928,8 @@ index 0000000..58bf0a5
 +	Prolonged,
 +	/// The service runs but its probe fails.
 +	Degraded,
++	/// It uses far too much memory and the user's switch is off.
++	Overgrown,
 +	/// Back in service after one of the above was reported.
 +	Recovered,
 +	/// Failed while the user's switch was off: not restarted.
@@ -973,6 +992,9 @@ index 0000000..58bf0a5
 +	pub starts_first: bool,
 +	/// Restart when the probe keeps failing. Off: mark degraded and report.
 +	pub restart_on_hang: bool,
++	/// Most memory (resident and swapped, MiB) it can have a use for. Above
++	/// that it is stopped and started again. `None`: not looked at.
++	pub memory_limit_mib: Option<u64>,
 +	/// Exit statuses the service documents as "bad configuration".
 +	pub config_exit_codes: Vec<i32>,
 +	/// Started with the session, or only on request.
@@ -1147,6 +1169,9 @@ index 0000000..58bf0a5
 +	}
 +
 +	fn reset_due(&self, s: &Service) -> Option<Millis> {
++		if s.last_class == Some(FailureClass::Overgrown) {
++			return s.started_at.map(|t| t + self.policy.overgrown_reset_ms);
++		}
 +		match (&s.spec.probe, s.healthy_since, s.ready_at) {
 +			(HealthProbe::None, _, Some(ready)) => Some(ready + self.policy.unverified_reset_ms),
 +			(_, Some(healthy), _) => Some(healthy + self.policy.healthy_reset_ms),
@@ -1523,6 +1548,37 @@ index 0000000..58bf0a5
 +		out
 +	}
 +
++	/// The service uses more memory than it declares to need. Stopped and
++	/// started again within the restart budget; with the user's switch off it
++	/// is only reported.
++	pub fn overgrown(&mut self, id: &str, now: Millis) -> Vec<Action> {
++		let mut out = Vec::new();
++		let (ending, protection) = (self.session_ending, self.protection);
++		let stop_timeout = self.policy.stop_timeout_ms;
++		let Some(s) = self.services.get_mut(id) else {
++			return out;
++		};
++		if ending || s.phase != Phase::Ready {
++			return out;
++		}
++		s.health = Health::Degraded;
++		s.healthy_since = None;
++		if protection {
++			s.after_stop = AfterStop::Overgrown;
++			s.kill_sent = false;
++			s.set(Phase::Stopping, now, Some(now + stop_timeout));
++			out.push(Action::Terminate { id: id.to_string() });
++		} else if s.notified.is_none() {
++			s.last_class = Some(FailureClass::Overgrown);
++			s.notified = Some(Notice::Overgrown);
++			out.push(Action::Notify {
++				id: id.to_string(),
++				notice: Notice::Overgrown,
++			});
++		}
++		out
++	}
++
 +	/// The process ended, or could not be spawned.
 +	pub fn exited(&mut self, id: &str, exit: ExitInfo, now: Millis) -> Vec<Action> {
 +		let protection = self.protection;
@@ -1572,6 +1628,11 @@ index 0000000..58bf0a5
 +			HealthProbe::None => s.ready_at.map(|t| t + self.policy.unverified_reset_ms),
 +			_ => s.healthy_since.map(|t| t + self.policy.healthy_reset_ms),
 +		};
++		let reset_after = if after_stop == AfterStop::Overgrown {
++			Some(now.saturating_sub(uptime_ms) + self.policy.overgrown_reset_ms)
++		} else {
++			reset_after
++		};
 +		if reset_after.is_some_and(|t| now >= t) {
 +			s.failures = 0;
 +			s.quarantine_retries = 0;
@@ -1579,6 +1640,9 @@ index 0000000..58bf0a5
 +
 +		let class = if was_stopping && after_stop == AfterStop::Hang {
 +			FailureClass::Hang
++		} else if was_stopping && after_stop == AfterStop::Overgrown && missing.is_empty() {
++			// Without the compositor it is not started again but waits.
++			FailureClass::Overgrown
 +		} else {
 +			classify(&s.spec, &exit, &missing)
 +		};
@@ -2003,10 +2067,10 @@ index 0000000..786694c
 +mod tests;
 diff --git a/src/recovery/runtime.rs b/src/recovery/runtime.rs
 new file mode 100644
-index 0000000..dc72cff
+index 0000000..a9616e0
 --- /dev/null
 +++ b/src/recovery/runtime.rs
-@@ -0,0 +1,1233 @@
+@@ -0,0 +1,1335 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Carries out what the engine decides: spawns and stops processes, checks
 +//! readiness and health, keeps the ledger and tells the user.
@@ -2069,6 +2133,13 @@ index 0000000..dc72cff
 +		id: String,
 +		generation: u64,
 +		ok: bool,
++	},
++	/// The service uses more memory than it declares to need.
++	Overgrown {
++		id: String,
++		generation: u64,
++		mib: u64,
++		limit: u64,
 +	},
 +	/// The service said that the socket to its peer is dead.
 +	LinkLost {
@@ -2152,6 +2223,8 @@ index 0000000..dc72cff
 +	stderr: Arc<Mutex<VecDeque<String>>>,
 +	/// A restart for a dead peer socket has been asked for (once per process).
 +	relinking: bool,
++	/// Why it is being stopped for its memory.
++	overgrown: Option<String>,
 +	binary: Option<Binary>,
 +}
 +
@@ -2364,6 +2437,9 @@ index 0000000..dc72cff
 +				if let Some(info) = self.info.get_mut(&id) {
 +					info.ended = Some((Some(proc.pid), tail, proc.binary));
 +				}
++				if let Some(evidence) = proc.overgrown {
++					exit.evidence.push(evidence);
++				}
 +				if !self.compositor_up {
 +					exit.external_down.push(COMPOSITOR.to_string());
 +					exit.evidence
@@ -2392,6 +2468,24 @@ index 0000000..dc72cff
 +				} else {
 +					Vec::new()
 +				}
++			}
++			Msg::Overgrown {
++				id,
++				generation,
++				mib,
++				limit,
++			} => {
++				let Some(proc) = self
++					.procs
++					.get_mut(&id)
++					.filter(|p| p.generation == generation)
++				else {
++					return Vec::new();
++				};
++				let evidence = format!("it used {mib} MiB of memory; it should never need {limit}");
++				warn!("{id}: {evidence}");
++				proc.overgrown = Some(evidence);
++				self.engine.overgrown(&id, now)
 +			}
 +			Msg::LinkLost { id, generation } => {
 +				// Once per process: the restart gives both sides a new socket,
@@ -2680,6 +2774,7 @@ index 0000000..dc72cff
 +				stderr: stderr_tail,
 +				binary,
 +				relinking: false,
++				overgrown: None,
 +			},
 +		);
 +		actions.extend(self.engine.spawned(id, now));
@@ -2694,6 +2789,7 @@ index 0000000..dc72cff
 +			self.conn.clone(),
 +			def.spec.readiness.clone(),
 +			def.spec.probe.clone(),
++			def.spec.memory_limit_mib,
 +			proc.pid,
 +			self.engine.policy.clone(),
 +			self.tx.clone(),
@@ -2804,6 +2900,12 @@ index 0000000..dc72cff
 +			Notice::Degraded => (
 +				format!("{id} is not responding"),
 +				"It is running but does not answer its health check.".to_string(),
++			),
++			Notice::Overgrown => (
++				format!("{id} uses far too much memory"),
++				"It was not restarted, because Process protection is switched off. Switch it on in \
++				 Settings, System & Accounts, to have it stopped and started again."
++					.to_string(),
 +			),
 +			Notice::Unprotected => (
 +				format!("{id} stopped working"),
@@ -3046,6 +3148,7 @@ index 0000000..dc72cff
 +	conn: Option<zbus::Connection>,
 +	readiness: Readiness,
 +	probe: HealthProbe,
++	memory_limit_mib: Option<u64>,
 +	pid: u32,
 +	policy: Policy,
 +	tx: mpsc::UnboundedSender<Msg>,
@@ -3075,6 +3178,69 @@ index 0000000..dc72cff
 +	{
 +		return;
 +	}
++	let watch_memory = {
++		let (tx, id, policy) = (tx.clone(), id.clone(), policy.clone());
++		async move {
++			if let Some(limit) = memory_limit_mib {
++				watch_memory(limit, pid, &policy, &tx, &id, generation).await;
++			}
++		}
++	};
++	tokio::join!(
++		watch_memory,
++		watch_health(conn, probe, pid, &policy, &tx, &id, generation)
++	);
++}
++
++/// Resident and swapped memory of a process, MiB.
++fn memory_mib(pid: u32) -> Option<u64> {
++	let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
++	let kib: u64 = status
++		.lines()
++		.filter(|l| l.starts_with("VmRSS:") || l.starts_with("VmSwap:"))
++		.filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
++		.sum();
++	Some(kib / 1024)
++}
++
++/// Reports once, then leaves: the supervisor stops the process, or the user
++/// has switched that off and is told once.
++async fn watch_memory(
++	limit: u64,
++	pid: u32,
++	policy: &Policy,
++	tx: &mpsc::UnboundedSender<Msg>,
++	id: &str,
++	generation: u64,
++) {
++	let mut strikes = 0;
++	loop {
++		tokio::time::sleep(Duration::from_millis(policy.memory_interval_ms)).await;
++		let Some(mib) = memory_mib(pid) else {
++			return;
++		};
++		strikes = if mib > limit { strikes + 1 } else { 0 };
++		if strikes >= policy.memory_strikes.max(1) {
++			_ = tx.send(Msg::Overgrown {
++				id: id.to_string(),
++				generation,
++				mib,
++				limit,
++			});
++			return;
++		}
++	}
++}
++
++async fn watch_health(
++	conn: Option<zbus::Connection>,
++	probe: HealthProbe,
++	pid: u32,
++	policy: &Policy,
++	tx: &mpsc::UnboundedSender<Msg>,
++	id: &str,
++	generation: u64,
++) {
 +	let HealthProbe::DbusPing(name) = probe else {
 +		return;
 +	};
@@ -3090,7 +3256,7 @@ index 0000000..dc72cff
 +		.unwrap_or(false);
 +		if tx
 +			.send(Msg::Probe {
-+				id: id.clone(),
++				id: id.to_string(),
 +				generation,
 +				ok,
 +			})
@@ -3242,10 +3408,10 @@ index 0000000..dc72cff
 +}
 diff --git a/src/recovery/services.rs b/src/recovery/services.rs
 new file mode 100644
-index 0000000..fe9c12d
+index 0000000..1d771d0
 --- /dev/null
 +++ b/src/recovery/services.rs
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,169 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The services cosmic-session supervises, with the readiness and health
 +//! criteria each one declares.
@@ -3298,6 +3464,7 @@ index 0000000..fe9c12d
 +			// Not restarted on a failing probe until that has been
 +			// qualified on a real session: reported as degraded instead.
 +			restart_on_hang: false,
++			memory_limit_mib: None,
 +			config_exit_codes: vec![78],
 +			autostart: true,
 +			clean_exit_finishes: false,
@@ -3363,6 +3530,17 @@ index 0000000..fe9c12d
 +	def
 +}
 +
++/// The on-screen keyboard. It keeps nothing worth saving, so starting it again
++/// costs nothing, while a broken one is costly: left without its display it
++/// was seen to loop until it held 18.5 GB. It uses 20 to 64 MiB in a real
++/// session. One that stops answering is started again too.
++fn osk() -> ServiceDef {
++	let mut def = named("cosmic-osk", "com.system76.CosmicOSK");
++	def.spec.restart_on_hang = true;
++	def.spec.memory_limit_mib = Some(768);
++	def
++}
++
 +/// Every other component asks this daemon for its settings watchers as soon as
 +/// it starts. Started in the same millisecond, they asked before the daemon had
 +/// its bus name: at every login each logged "Failed to create watcher" for each
@@ -3395,7 +3573,7 @@ index 0000000..fe9c12d
 +		named("cosmic-launcher", "com.system76.CosmicLauncher"),
 +		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
 +		osd(),
-+		named("cosmic-osk", "com.system76.CosmicOSK"),
++		osk(),
 +		unnamed("cosmic-bg"),
 +		locker(),
 +		unnamed("cosmic-files-applet"),
@@ -3405,10 +3583,10 @@ index 0000000..fe9c12d
 +}
 diff --git a/src/recovery/tests.rs b/src/recovery/tests.rs
 new file mode 100644
-index 0000000..e9942e6
+index 0000000..2101c3e
 --- /dev/null
 +++ b/src/recovery/tests.rs
-@@ -0,0 +1,1004 @@
+@@ -0,0 +1,1080 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Deterministic fault injection against the recovery engine. Time is a
 +//! number the test moves; the "processes" are a set the test kills from.
@@ -3424,6 +3602,7 @@ index 0000000..e9942e6
 +		requires: Vec::new(),
 +		starts_first: false,
 +		restart_on_hang: false,
++		memory_limit_mib: None,
 +		config_exit_codes: vec![78],
 +		autostart: true,
 +		clean_exit_finishes: false,
@@ -3904,6 +4083,81 @@ index 0000000..e9942e6
 +	assert_eq!(sim.last_class(), FailureClass::Hang);
 +	sim.advance(250);
 +	assert_eq!(sim.phase("a"), Phase::Ready);
++}
++
++#[test]
++fn overgrown_service_is_restarted_within_its_budget() {
++	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
++	sim.start();
++	// It grows for ten minutes, looking healthy, each time it is started.
++	for attempt in 1..=6 {
++		let actions = sim.engine.probe("a", true, sim.now);
++		sim.apply(actions);
++		sim.advance(600_000);
++		let actions = sim.engine.overgrown("a", sim.now);
++		sim.apply(actions);
++		assert_eq!(sim.phase("a"), Phase::Stopping, "attempt {attempt}");
++		// A second report about the same process changes nothing.
++		assert!(sim.engine.overgrown("a", sim.now).is_empty());
++		sim.die("a", signal(SIGTERM));
++		assert_eq!(sim.last_class(), FailureClass::Overgrown);
++		if attempt < 6 {
++			sim.advance(30_000);
++			assert_eq!(sim.phase("a"), Phase::Ready, "attempt {attempt}");
++		}
++	}
++	assert_eq!(sim.phase("a"), Phase::Quarantined);
++	assert_eq!(sim.spawn_count("b"), 1);
++
++	// Once in several hours is an accident, not a loop.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	for _ in 0..12 {
++		sim.advance(4_000_000);
++		let actions = sim.engine.overgrown("a", sim.now);
++		sim.apply(actions);
++		sim.die("a", signal(SIGTERM));
++		sim.advance(1_000);
++		assert_eq!(sim.phase("a"), Phase::Ready);
++	}
++}
++
++#[test]
++fn overgrown_service_is_not_restarted_without_reason() {
++	// The compositor is gone: stopped, and it waits for it.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	let actions = sim.engine.overgrown("a", sim.now);
++	sim.apply(actions);
++	let mut exit = signal(SIGTERM);
++	exit.external_down.push("compositor".to_string());
++	sim.die("a", exit);
++	sim.advance(100_000);
++	assert_eq!(sim.phase("a"), Phase::WaitingDependency);
++	assert_eq!(sim.spawn_count("a"), 1);
++
++	// The user's switch is off: told once, left alone.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	let actions = sim.engine.set_protection(false, sim.now);
++	sim.apply(actions);
++	for _ in 0..3 {
++		let actions = sim.engine.overgrown("a", sim.now);
++		sim.apply(actions);
++	}
++	assert!(sim.terminated.is_empty());
++	assert_eq!(sim.notices, vec![("a".to_string(), Notice::Overgrown)]);
++
++	// The session ends: nothing is started again.
++	let mut sim = Sim::new(vec![spec("a")]);
++	sim.start();
++	let actions = sim.engine.overgrown("a", sim.now);
++	sim.apply(actions);
++	let actions = sim.engine.end_session(sim.now);
++	sim.apply(actions);
++	sim.die("a", signal(SIGTERM));
++	sim.advance(100_000);
++	assert_eq!(sim.spawn_count("a"), 1);
 +}
 +
 +#[test]
@@ -4499,10 +4753,10 @@ index 43fc741..88e1bc1 100644
 +}
 diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
 new file mode 100644
-index 0000000..7e59b83
+index 0000000..c5bf8b4
 --- /dev/null
 +++ b/tests/recovery_session.rs
-@@ -0,0 +1,1014 @@
+@@ -0,0 +1,1048 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Fault injection against the real cosmic-session binary, in isolation: a
 +//! private session bus without service activation, a stand-in compositor and
@@ -4975,22 +5229,56 @@ index 0000000..7e59b83
 +#[test]
 +fn hang_is_seen_reported_and_cleared() {
 +	let s = Session::start("hang");
-+	let pid = s.pid("cosmic-osk");
++	let pid = s.pid("cosmic-launcher");
 +	signal(pid, "STOP");
-+	let took = s.wait("osk degraded", 6_000, |s| {
-+		s.service("cosmic-osk")["health"] == "degraded"
++	let took = s.wait("launcher degraded", 6_000, |s| {
++		s.service("cosmic-launcher")["health"] == "degraded"
 +	});
 +	println!("MEASURED hang: seen after {} ms", took.as_millis());
 +	// Declared "report only": it is not killed, and nothing is booked as failed.
-+	assert_eq!(s.pid("cosmic-osk"), pid);
++	assert_eq!(s.pid("cosmic-launcher"), pid);
 +	assert!(s.history().is_empty());
-+	assert!(s.session_log().contains("cosmic-osk is not responding"));
++	assert!(s.session_log().contains("cosmic-launcher is not responding"));
 +	signal(pid, "CONT");
-+	s.wait("osk healthy again", 6_000, |s| {
++	s.wait("launcher healthy again", 6_000, |s| {
++		s.service("cosmic-launcher")["health"] == "healthy"
++	});
++	assert!(s.session_log().contains("cosmic-launcher is working again"));
++	assert_eq!(s.pid("cosmic-launcher"), pid);
++}
++
++#[test]
++fn hanging_keyboard_is_started_again() {
++	let s = Session::start("osk-hang");
++	let pid = s.pid("cosmic-osk");
++	signal(pid, "STOP");
++	s.wait("a new keyboard", 15_000, |s| {
++		let new = s.service("cosmic-osk");
++		new["pid"].as_i64().is_some_and(|p| p != i64::from(pid)) && new["health"] == "healthy"
++	});
++	assert_eq!(last_failure(&s, "cosmic-osk")["class"], "hang");
++	assert!(!alive(pid));
++}
++
++#[test]
++fn overgrown_keyboard_is_stopped_and_started_again_and_nothing_else_is() {
++	let s = Session::start("osk-memory");
++	let others = s.pid("cosmic-launcher");
++	let first = s.pid("cosmic-osk");
++	// The next one takes 900 MiB; the limit is 768.
++	s.behave("cosmic-osk", "grow 900");
++	signal(first, "KILL");
++	let took = s.wait("the overgrown one noticed", 20_000, |s| {
++		s.history().iter().any(|f| f["class"] == "overgrown")
++	});
++	println!("MEASURED overgrown: stopped after {} ms", took.as_millis());
++	s.behave("cosmic-osk", "");
++	let failure = last_failure(&s, "cosmic-osk");
++	assert!(failure["evidence"][0].as_str().unwrap().contains("MiB of memory"), "{failure}");
++	s.wait("a keyboard of normal size", 30_000, |s| {
 +		s.service("cosmic-osk")["health"] == "healthy"
 +	});
-+	assert!(s.session_log().contains("cosmic-osk is working again"));
-+	assert_eq!(s.pid("cosmic-osk"), pid);
++	assert_eq!(s.pid("cosmic-launcher"), others);
 +}
 +
 +#[test]
@@ -5670,16 +5958,17 @@ index 0000000..1041d08
 +    main()
 diff --git a/tests/support/fake.rs b/tests/support/fake.rs
 new file mode 100644
-index 0000000..6bbdea4
+index 0000000..61bd1a5
 --- /dev/null
 +++ b/tests/support/fake.rs
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,163 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Stand-in for the compositor and for every session component, for the
 +//! recovery fault-injection tests. What it does is decided by the name it is
 +//! run under and by a line in `$FAULT_DIR/behave/<name>`, read at each start:
 +//!
 +//!   exit N [after MS]     leave with status N
++//!   grow MIB             take that much memory and keep it
 +//!   noname                run, but never take the bus name
 +//!   ignore-term           do not react to SIGTERM
 +//!   stderr TEXT           print TEXT on stderr first (may be combined: one
@@ -5753,6 +6042,10 @@ index 0000000..6bbdea4
 +				exit = Some((code.parse().unwrap(), ms.parse().unwrap()))
 +			}
 +			["noname"] => take_name = false,
++			["grow", mib] => {
++				let grown = vec![1u8; mib.parse::<usize>().unwrap() << 20];
++				std::mem::forget(std::hint::black_box(grown));
++			}
 +			["ignore-term"] => {
 +				// tokio keeps its handler installed, so SIGTERM no longer ends us.
 +				_ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
