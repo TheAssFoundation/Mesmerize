@@ -26,7 +26,15 @@ pub enum ShortcutMessage {
     CancelReplace,
     DeleteBinding(usize),
     DeleteShortcut(usize),
+    /// The name or command field of a custom shortcut took the focus
+    DetailsFocused,
     EditBinding(usize, bool),
+    /// Text typed into the command field of a custom shortcut
+    EditCommand(String),
+    /// Text typed into the name field of a custom shortcut
+    EditName(String),
+    /// Write the edited name and command of a custom shortcut
+    SaveDetails,
     InputBinding(usize, String),
     ResetBindings,
     ShowShortcut(usize, String),
@@ -122,6 +130,10 @@ pub struct Model {
     pub shortcut_models: Slab<ShortcutModel>,
     pub shortcut_context: Option<usize>,
     pub shortcut_title: String,
+    /// Name of the custom shortcut open in the drawer, as typed
+    pub edit_name: String,
+    /// Command of the custom shortcut open in the drawer, as typed
+    pub edit_command: String,
     pub config: cosmic_config::Config,
     pub custom: bool,
     pub actions: fn(&Shortcuts, &Shortcuts) -> Slab<ShortcutModel>,
@@ -138,6 +150,8 @@ impl Default for Model {
             shortcut_models: Slab::new(),
             shortcut_context: None,
             shortcut_title: String::new(),
+            edit_name: String::new(),
+            edit_command: String::new(),
             config: shortcuts::context().unwrap(),
             custom: false,
             actions: |_, _| Slab::new(),
@@ -196,6 +210,8 @@ impl Model {
                 self.add_keybindings_button_id.clone(),
                 *id,
                 self.custom,
+                &self.edit_name,
+                &self.edit_command,
             )
             .map(apply),
             crate::pages::Message::CloseContextDrawer,
@@ -426,6 +442,54 @@ impl Model {
                     self.config_remove(&shortcut.binding);
                 }
             }
+            ShortcutMessage::DetailsFocused => {
+                // Typing a name or command must not be taken as a key combination.
+                if let Some(id) = self.editing.take() {
+                    if let Some(short_id) = self.shortcut_context
+                        && let Some(model) = self.shortcut_models.get_mut(short_id)
+                        && let Some(shortcut) = model.bindings.get_mut(id)
+                    {
+                        shortcut.reset();
+                    }
+                    return keyboard_shortcuts_inhibit::inhibit_shortcuts(false).discard();
+                }
+            }
+            ShortcutMessage::EditCommand(text) => {
+                self.edit_command = text;
+            }
+            ShortcutMessage::EditName(text) => {
+                self.edit_name = text;
+            }
+            ShortcutMessage::SaveDetails => {
+                let name = self.edit_name.trim().to_owned();
+                let command = self.edit_command.trim().to_owned();
+                if !self.custom || name.is_empty() || command.is_empty() {
+                    return Task::none();
+                }
+
+                if let Some(short_id) = self.shortcut_context
+                    && let Some(model) = self.shortcut_models.get(short_id)
+                {
+                    let mut shortcuts = self.shortcuts_config();
+                    for (_, shortcut) in &model.bindings {
+                        if !shortcut.is_saved {
+                            continue;
+                        }
+                        // A binding compares equal whatever its description is, and inserting
+                        // an equal key keeps the old one: remove it first, or the name stays.
+                        let mut binding = shortcut.binding.clone();
+                        shortcuts.0.retain(|b, _| b != &binding);
+                        binding.description = Some(name.clone());
+                        shortcuts.0.insert(binding, Action::Spawn(command.clone()));
+                    }
+                    self.shortcuts_config_set(shortcuts);
+                    _ = self.on_enter();
+
+                    return cosmic::task::message(crate::app::Message::PageMessage(
+                        crate::pages::Message::CloseContextDrawer,
+                    ));
+                }
+            }
             ShortcutMessage::EditBinding(id, enable) => {
                 if !enable && self.editing == Some(id) {
                     self.editing = None;
@@ -484,14 +548,26 @@ impl Model {
             }
             ShortcutMessage::ShowShortcut(id, description) => {
                 self.shortcut_context = Some(id);
-                self.shortcut_title = description;
                 self.replace_dialog = None;
+                self.editing = None;
+
+                if self.custom {
+                    self.edit_name = description.clone();
+                    self.edit_command = match self.shortcut_models.get(id).map(|m| &m.action) {
+                        Some(Action::Spawn(task)) => task.clone(),
+                        _ => String::new(),
+                    };
+                }
+                self.shortcut_title = description;
 
                 let mut tasks = vec![cosmic::task::message(
                     crate::app::Message::OpenContextDrawer(self.entity),
                 )];
 
-                if let Some(model) = self.shortcut_models.get_mut(id)
+                // A custom shortcut opens with its name and command ready to edit; its keys
+                // are recorded only after a click on them, so opening it grabs no key presses.
+                if !self.custom
+                    && let Some(model) = self.shortcut_models.get_mut(id)
                     && let Some(shortcut) = model.bindings.get_mut(0)
                 {
                     shortcut.pending = shortcut.binding.clone();
@@ -784,6 +860,8 @@ fn context_drawer<'a>(
     add_keybindings_id: widget::Id,
     id: usize,
     show_action: bool,
+    edit_name: &'a str,
+    edit_command: &'a str,
 ) -> Element<'a, ShortcutMessage> {
     let cosmic::cosmic_theme::Spacing {
         space_xs, space_l, ..
@@ -791,14 +869,42 @@ fn context_drawer<'a>(
 
     let model = &shortcuts[id];
 
-    let action = show_action.then(|| {
-        let description = if let Action::Spawn(task) = &model.action {
-            Cow::Borrowed(task.as_str())
-        } else {
-            Cow::Owned(super::localize_action(&model.action))
+    // A custom shortcut shows its name and command as fields with a Save button.
+    let action: Option<Element<'a, ShortcutMessage>> = show_action.then(|| {
+        let name = edit_name.trim();
+        let command = edit_command.trim();
+        let changed = match &model.action {
+            Action::Spawn(task) => command != task.as_str() || name != model.description.as_str(),
+            _ => false,
         };
+        let can_save = changed && !name.is_empty() && !command.is_empty();
 
-        text::body(description)
+        let name_input = widget::text_input("", edit_name)
+            .padding([6, 12])
+            .on_focus(ShortcutMessage::DetailsFocused)
+            .on_input(ShortcutMessage::EditName)
+            .on_submit(|_| ShortcutMessage::SaveDetails);
+
+        let command_input = widget::text_input("", edit_command)
+            .padding([6, 12])
+            .on_focus(ShortcutMessage::DetailsFocused)
+            .on_input(ShortcutMessage::EditCommand)
+            .on_submit(|_| ShortcutMessage::SaveDetails);
+
+        let save_button = widget::button::suggested(fl!("save"))
+            .on_press_maybe(can_save.then_some(ShortcutMessage::SaveDetails))
+            .apply(widget::container)
+            .width(Length::Fill)
+            .align_x(Alignment::End);
+
+        widget::column::with_capacity(5)
+            .spacing(space_xs)
+            .push(text::body(fl!("shortcut-name")))
+            .push(name_input)
+            .push(text::body(fl!("command")))
+            .push(command_input)
+            .push(save_button)
+            .into()
     });
 
     let bindings = model.bindings.iter().enumerate().fold(

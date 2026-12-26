@@ -60,6 +60,10 @@ pub enum Message {
     NameInput(String),
     /// Enter key pressed in the name text input
     NameSubmit,
+    /// The name or command text input took the focus
+    FieldFocused,
+    /// Save button: write the new shortcut with the keys recorded so far
+    Save,
     /// Apply a requested shortcut replace operation
     ReplaceApply,
     /// Cancel a requested shortcut replace operation
@@ -187,6 +191,55 @@ impl Page {
                 }
             }
 
+            Message::FieldFocused => {
+                // Typing a name or command must not be taken as a key combination.
+                if self.add_shortcut.editing.take().is_some() {
+                    return keyboard_shortcuts_inhibit::inhibit_shortcuts(false).discard();
+                }
+            }
+
+            Message::Save => {
+                if self.add_shortcut.name.trim().is_empty()
+                    || self.add_shortcut.task.trim().is_empty()
+                {
+                    return Task::none();
+                }
+
+                let bindings: Vec<Binding> = self
+                    .add_shortcut
+                    .keys
+                    .iter()
+                    .filter_map(|(_, (keys, _))| Binding::from_str(keys).ok())
+                    .filter(|binding| binding.is_set())
+                    .collect();
+
+                if bindings.is_empty() {
+                    return Task::none();
+                }
+
+                self.add_shortcut.editing = None;
+                self.add_shortcut.name = self.add_shortcut.name.trim().to_owned();
+                self.add_shortcut.task = self.add_shortcut.task.trim().to_owned();
+
+                for binding in bindings {
+                    self.add_shortcut(binding, false);
+                }
+
+                let mut tasks =
+                    vec![keyboard_shortcuts_inhibit::inhibit_shortcuts(false).discard()];
+
+                // With a key combination already in use, the replace dialog finishes the job.
+                if self.replace_dialog.is_empty() {
+                    self.add_shortcut = Default::default();
+                    _ = self.model.on_enter();
+                    tasks.push(cosmic::task::message(crate::app::Message::PageMessage(
+                        crate::pages::Message::CloseContextDrawer,
+                    )));
+                }
+
+                return Task::batch(tasks);
+            }
+
             Message::ReplaceApply => {
                 if let Some((binding, ..)) = self.replace_dialog.pop() {
                     self.add_shortcut(binding, true);
@@ -257,7 +310,7 @@ impl Page {
                             let Some(k) = self
                                 .add_shortcut
                                 .keys
-                                .get_mut(self.add_shortcut.editing.unwrap())
+                                .get_mut(self.add_shortcut.editing.unwrap_or(usize::MAX))
                             else {
                                 return keyboard_shortcuts_inhibit::inhibit_shortcuts(false)
                                     .discard();
@@ -291,7 +344,7 @@ impl Page {
                     if let Some(k) = self
                         .add_shortcut
                         .keys
-                        .get_mut(self.add_shortcut.editing.unwrap())
+                        .get_mut(self.add_shortcut.editing.unwrap_or(usize::MAX))
                     {
                         k.0 = self.add_shortcut.binding.to_string();
                     }
@@ -306,7 +359,7 @@ impl Page {
                     if let Some(k) = self
                         .add_shortcut
                         .keys
-                        .get_mut(self.add_shortcut.editing.unwrap())
+                        .get_mut(self.add_shortcut.editing.unwrap_or(usize::MAX))
                     {
                         k.0 = self.add_shortcut.binding.to_string();
                     }
@@ -343,7 +396,7 @@ impl Page {
                     let Some(k) = self
                         .add_shortcut
                         .keys
-                        .get_mut(self.add_shortcut.editing.unwrap())
+                        .get_mut(self.add_shortcut.editing.unwrap_or(usize::MAX))
                     else {
                         return keyboard_shortcuts_inhibit::inhibit_shortcuts(false).discard();
                     };
@@ -381,7 +434,7 @@ impl Page {
                     if let Some(k) = self
                         .add_shortcut
                         .keys
-                        .get_mut(self.add_shortcut.editing.unwrap())
+                        .get_mut(self.add_shortcut.editing.unwrap_or(usize::MAX))
                     {
                         k.0 = self.add_shortcut.binding.to_string();
                     }
@@ -424,12 +477,14 @@ impl Page {
     fn add_keybinding_context(&self) -> Element<'_, Message> {
         let name_input = widget::text_input("", &self.add_shortcut.name)
             .padding([6, 12])
+            .on_focus(Message::FieldFocused)
             .on_input(Message::NameInput)
             .on_submit(|_| Message::NameSubmit)
             .id(self.name_id.clone());
 
         let task_input = widget::text_input("", &self.add_shortcut.task)
             .padding([6, 12])
+            .on_focus(Message::FieldFocused)
             .on_input(Message::TaskInput)
             .on_submit(|_| Message::EditCombination)
             .id(self.task_id.clone());
@@ -475,8 +530,23 @@ impl Page {
 
         let controls = widget::list_column().add(input_fields).add(keys);
 
-        let add_keybinding_button = widget::button::standard(fl!("add-another-keybinding"))
-            .on_press(Message::AddShortcut)
+        let add_keybinding_button =
+            widget::button::standard(fl!("add-another-keybinding")).on_press(Message::AddShortcut);
+
+        // A visible way to finish: enabled once there is a name, a command and a key combination.
+        let can_save = !self.add_shortcut.name.trim().is_empty()
+            && !self.add_shortcut.task.trim().is_empty()
+            && self.add_shortcut.keys.iter().any(|(_, (keys, _))| {
+                Binding::from_str(keys).is_ok_and(|binding| binding.is_set())
+            });
+
+        let save_button = widget::button::suggested(fl!("save"))
+            .on_press_maybe(can_save.then_some(Message::Save));
+
+        let buttons = widget::row::with_capacity(2)
+            .spacing(8)
+            .push(add_keybinding_button)
+            .push(save_button)
             .apply(widget::container)
             .width(Length::Fill)
             .align_x(Alignment::End);
@@ -484,7 +554,7 @@ impl Page {
         widget::column::with_capacity(2)
             .spacing(32)
             .push(controls)
-            .push(add_keybinding_button)
+            .push(buttons)
             .into()
     }
 
