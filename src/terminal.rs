@@ -208,12 +208,16 @@ impl TerminalPaneGrid {
 }
 
 /// Mesmerize tester for readable text on glass: `MESMERIZE_TEXT_HALO=<radius in pixels>` (try 1.5) turns on a dark
-/// outline around every glyph; `MESMERIZE_TEXT_HALO_ALPHA=<0.05..1>` sets its strength (default 0.9). Unset: nothing
+/// outline around every glyph (a white one around black text); `MESMERIZE_TEXT_HALO_ALPHA=<0.05..1>` sets its strength (default 0.9). Unset: nothing
 /// changes. Read once at start. Returns (radius, alpha).
 pub fn text_halo() -> Option<(f32, f32)> {
     static HALO: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
     *HALO.get_or_init(|| {
-        let radius: f32 = std::env::var("MESMERIZE_TEXT_HALO").ok()?.trim().parse().ok()?;
+        let radius: f32 = std::env::var("MESMERIZE_TEXT_HALO")
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
         if !(radius > 0.0 && radius <= 8.0) {
             return None;
         }
@@ -224,6 +228,37 @@ pub fn text_halo() -> Option<(f32, f32)> {
             .clamp(0.05, 1.0);
         Some((radius, alpha))
     })
+}
+
+/// Text whose strongest colour channel is below this (of 255) counts as black and gets a white outline instead of
+/// a dark one. The strongest channel, not the brightness: a pure dark blue or red is a colour, not black.
+const HALO_BLACK_TEXT: u8 = 52;
+
+fn halo_is_black(color: cosmic_text::Color) -> bool {
+    color.r().max(color.g()).max(color.b()) < HALO_BLACK_TEXT
+}
+
+#[cfg(test)]
+mod halo_tests {
+    use super::*;
+
+    #[test]
+    fn only_black_text_gets_the_white_outline() {
+        let rgb = cosmic_text::Color::rgb;
+        for black in [rgb(0, 0, 0), rgb(0x1b, 0x1b, 0x1b), rgb(0x20, 0x10, 0x30)] {
+            assert!(halo_is_black(black), "{black:?}");
+        }
+        // dim grey, the dark ANSI colours and everything brighter keep the dark outline
+        for other in [
+            rgb(0x55, 0x55, 0x55),
+            rgb(0, 0, 0xee),
+            rgb(0xcd, 0, 0),
+            rgb(0, 0x80, 0),
+            rgb(255, 255, 255),
+        ] {
+            assert!(!halo_is_black(other), "{other:?}");
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
@@ -1043,13 +1078,25 @@ impl Terminal {
         // under the real text, which gives each letter its own outline and leaves the glass open everywhere else.
         self.halo_buffer = text_halo().map(|(_, alpha)| {
             let dark = cosmic_text::Color::rgba(0, 0, 0, (alpha * 255.0) as u8);
+            let light = cosmic_text::Color::rgba(255, 255, 255, (alpha * 255.0) as u8);
+            // Black text with a black outline is a blob: text that is itself black (or nearly) gets a white one.
+            let outline = |text: Option<cosmic_text::Color>| match text {
+                Some(color) if halo_is_black(color) => light,
+                _ => dark,
+            };
             let mut halo = (*self.buffer).clone();
             for line in halo.lines.iter_mut() {
                 let dark_list = {
                     let list = line.attrs_list();
-                    let mut dark_list = AttrsList::new(&list.defaults().color(dark));
+                    let defaults = list.defaults();
+                    let mut dark_list =
+                        AttrsList::new(&defaults.clone().color(outline(defaults.color_opt)));
                     for (range, attrs) in list.spans_iter() {
-                        dark_list.add_span(range.clone(), &attrs.as_attrs().color(dark));
+                        let attrs = attrs.as_attrs();
+                        dark_list.add_span(
+                            range.clone(),
+                            &attrs.clone().color(outline(attrs.color_opt)),
+                        );
                     }
                     dark_list
                 };
