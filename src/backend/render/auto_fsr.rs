@@ -340,6 +340,10 @@ where
     }
     let gles: &mut GlesRenderer = std::borrow::BorrowMut::borrow_mut(renderer.glow_renderer_mut());
 
+    if slot.stream.as_ref().is_some_and(Stream::ended) {
+        slot.stream = None;
+        slot.submitted = None;
+    }
     if let Some(stream) = &slot.stream
         && let Some(reason) = stream.failure()
     {
@@ -448,7 +452,7 @@ mod status {
         Colour,
         Failed(String),
         Active { gpu_ms: f32, memory_mib: u32 },
-        Idle,
+        Idle { gpu_ms: f32, memory_mib: u32 },
     }
 
     #[derive(serde::Serialize)]
@@ -462,7 +466,14 @@ mod status {
         memory_mib: u32,
     }
 
-    static LAST: Mutex<Option<(Instant, String, Now)>> = Mutex::new(None);
+    struct Last {
+        at: Instant,
+        app: String,
+        now: Now,
+        source: (u32, u32),
+        target: (u32, u32),
+    }
+    static LAST: Mutex<Option<Last>> = Mutex::new(None);
 
     pub fn text(app: &str, now: &Now, source: (u32, u32), target: (u32, u32)) -> String {
         let (state, detail, gpu_ms, memory_mib) = match now {
@@ -470,14 +481,14 @@ mod status {
             Now::Colour => ("colour", "", 0.0, 0),
             Now::Failed(reason) => ("failed", reason.as_str(), 0.0, 0),
             Now::Active { gpu_ms, memory_mib } => ("active", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
-            Now::Idle => ("idle", "", 0.0, 0),
+            Now::Idle { gpu_ms, memory_mib } => ("idle", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
         };
         ron::to_string(&Text { state, detail, app, source, target, gpu_ms, memory_mib }).unwrap_or_default()
     }
 
     pub fn set(app: &str, now: Now, source: (u32, u32), target: (u32, u32)) {
         let mut last = LAST.lock().unwrap();
-        if let Some((at, last_app, last_now)) = last.as_ref() {
+        if let Some(Last { at, app: last_app, now: last_now, .. }) = last.as_ref() {
             let same = std::mem::discriminant(last_now) == std::mem::discriminant(&now) && last_app == app;
             if same && (*last_now == now || at.elapsed() < Duration::from_secs(2)) {
                 return;
@@ -496,7 +507,7 @@ mod status {
                 .and_then(|()| std::fs::write(&temporary, text(app, &now, source, target)))
                 .and_then(|()| std::fs::rename(&temporary, dir.join("status")));
         }
-        *last = Some((Instant::now(), app.to_string(), now));
+        *last = Some(Last { at: Instant::now(), app: app.to_string(), now, source, target });
     }
 
     pub fn active(app: &str, stream: &Stream, source: (u32, u32)) {
@@ -504,10 +515,21 @@ mod status {
         set(app, Now::Active { gpu_ms, memory_mib }, source, stream.config.target);
     }
 
+    /// The upscaler ended. What it last did stays told.
     pub fn idle() {
-        let active = matches!(LAST.lock().unwrap().as_ref(), Some((_, _, Now::Active { .. })));
-        if active {
-            set("", Now::Idle, (0, 0), (0, 0));
+        let mut last = LAST.lock().unwrap();
+        let ended = match last.take() {
+            Some(Last { app, now: Now::Active { gpu_ms, memory_mib }, source, target, .. }) => {
+                Some((app, Now::Idle { gpu_ms, memory_mib }, source, target))
+            }
+            other => {
+                *last = other;
+                None
+            }
+        };
+        drop(last);
+        if let Some((app, now, source, target)) = ended {
+            set(&app, now, source, target);
         }
     }
 }
