@@ -1,0 +1,11 @@
+[Unit]
+Description=Modules of the previous kernel
+DefaultDependencies=no
+ConditionPathIsDirectory=/var/lib/mesmerize-boot/modules/%v/kernel
+ConditionPathIsDirectory=/usr/lib/modules/%v
+ConditionPathExists=!/usr/lib/modules/%v/kernel
+Before=systemd-udevd.service systemd-modules-load.service sysinit.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mount --bind /var/lib/mesmerize-boot/modules/%v /usr/lib/modules/%v

@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily look whether the snapshots would start
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+[Install]
+WantedBy=timers.target

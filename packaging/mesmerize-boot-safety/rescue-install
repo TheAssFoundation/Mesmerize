@@ -1,0 +1,22 @@
+#!/usr/bin/bash
+# mkinitcpio build hook of the rescue image. Only /usr/share/mesmerize-boot/rescue.conf names it.
+build() {
+	local b f
+	for b in bash rsync python3 udevadm setsid git b2sum lsblk findmnt mountpoint btrfs mkfs.vfat fsck.vfat efibootmgr blkid sfdisk \
+		awk sed find grep sort head tail cut stat cat ls cp mv rm mkdir sync umount mount; do
+		add_binary "$b" "/usr/bin/$b"
+	done
+	for b in less par2; do [ -x "/usr/bin/$b" ] && add_binary "$b" "/usr/bin/$b"; done
+	# bup is Python: its own files, and the parts of Python's library a restore uses
+	while IFS= read -r f; do case $f in */web/*|*.pyc) ;; *.so|*/cmd/bup) add_binary "$f" "$f" ;; *) add_file "$f" ;; esac; done < <(find /usr/lib/bup -type f)
+	add_symlink /usr/bin/bup /usr/lib/bup/cmd/bup
+	local p; p=$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')
+	while IFS= read -r f; do add_file "$f"; done < <(find "$p" -type f -name '*.py' -not -path '*/site-packages/*' -not -path '*/test/*' -not -path '*/tests/*' \
+		-not -path '*/idlelib/*' -not -path '*/tkinter/*' -not -path '*/ensurepip/*' -not -path '*/turtledemo/*' -not -path '*/lib2to3/*' -not -path '*/pydoc_data/*' -not -path '*/config-*')
+	while IFS= read -r f; do add_binary "$f" "$f"; done < <(find "$p/lib-dynload" -name '*.so' -not -name '_test*' -not -name '*tkinter*')
+	while IFS= read -r f; do case $f in *.so) add_binary "$f" "$f" ;; *.py) add_file "$f" ;; esac; done < <(pacman -Qlq python-pyxattr python-fuse 2>/dev/null | grep -v '/$')
+	add_file /usr/share/mesmerize-boot/mesmerize-rescue /usr/bin/mesmerize-rescue 755
+	add_file /etc/passwd; add_file /etc/group
+	add_runscript
+}
+help() { echo 'The Mesmerize rescue menu instead of a system start.'; }

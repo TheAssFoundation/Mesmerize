@@ -1,0 +1,10 @@
+post_install() {
+  # Without a boot partition (an image being put together) this waits for: mesmerize-boot rescue
+  findmnt -t vfat /boot > /dev/null 2>&1 || findmnt -t vfat /efi > /dev/null 2>&1 || { echo 'Later, on the finished system: sudo mesmerize-boot rescue'; return 0; }
+  mesmerize-boot rescue || echo 'Again, after a restart: sudo mesmerize-boot rescue'
+}
+post_upgrade() { [ -e /var/lib/mesmerize-boot/rescue.efi ] || post_install; }
+pre_remove() {
+  # our menu entries go with the package; copies, the kept kernel and the fallback loader stay
+  mesmerize-boot forget || return 0
+}

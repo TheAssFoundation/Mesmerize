@@ -1,0 +1,34 @@
+# Before snap-pac (05-): the copy of the boot partition is in the snapshot it takes. If the copy fails, nothing is updated.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/modules/*/modules.builtin
+Target = usr/lib/initcpio/*
+Target = usr/lib/firmware/*
+Target = usr/lib/systemd/systemd
+Target = usr/bin/cryptsetup
+Target = usr/bin/lvm
+Target = usr/src/*/dkms.conf
+Target = boot/*
+Target = usr/share/limine/*
+Target = usr/bin/limine*
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = mkinitcpio
+Target = limine
+Target = limine-mkinitcpio-hook
+Target = limine-snapper-sync
+
+[Action]
+Description = Copying the boot partition, so that there is a way back...
+When = PreTransaction
+Exec = /usr/bin/mesmerize-boot before
+NeedsTargets
+AbortOnFail

@@ -1,0 +1,5 @@
+#!/usr/bin/ash
+run_hook() {
+	udevadm settle --timeout=20 2>/dev/null; sleep 1
+	while :; do /usr/bin/setsid -c /usr/bin/bash /usr/bin/mesmerize-rescue < /dev/tty1 > /dev/tty1 2>&1 || sleep 2; done
+}

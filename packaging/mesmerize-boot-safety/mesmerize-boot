@@ -1,0 +1,426 @@
+#!/usr/bin/python3
+"""mesmerize-boot: always a way back to a system that starts.
+
+  mesmerize-boot status             is there a way back right now?
+  mesmerize-boot check [--mark]     would each snapshot start today? --mark writes it into the snapshot list and the boot menu
+  mesmerize-boot save               copy the boot partition to /.bootbackup (pacman does this before updates that touch it)
+  mesmerize-boot restore [NUMBER]   put the boot partition back, from the last copy or from that snapshot's
+  mesmerize-boot stay               you started "Previous kernel" and want to keep it: installs it again as the normal one
+  mesmerize-boot rescue             build the rescue image again from the running kernel, and write its menu entry
+  mesmerize-boot usb [/dev/sdX]     make a rescue USB stick (erases the stick, asks first)
+
+Nothing here deletes a snapshot. GPL-3.0-only. See /usr/share/doc/mesmerize-boot-safety/README.md"""
+import fcntl, glob, hashlib, json, os, re, shutil, subprocess, sys, time
+import xml.etree.ElementTree as ET
+
+R = os.environ.get("MESMERIZE_BOOT_ROOT", "")  # tests of the parsing only
+COPY, STATE, SNAPS = R + "/.bootbackup", R + "/var/lib/mesmerize-boot", R + "/.snapshots"
+MODULES, LOCK, IMAGE = R + "/usr/lib/modules", "/run/lock/boot-partition.lock", STATE + "/rescue.efi"
+NOTE = "  ### This entry is written by mesmerize-boot, changes here are lost"
+OURS = ("boot():/mesmerize/", "boot():/EFI/mesmerize/")  # the paths, not the note, say what is ours: other tools drop comments
+BAD = "WON'T START: "
+
+
+class Trouble(Exception): pass
+
+
+def run(*a, **k): return subprocess.run([str(x) for x in a], capture_output=True, text=True, **k)
+
+
+def must(*a, why):
+    r = run(*a)
+    if r.returncode: raise Trouble(f"{why}\n  {(r.stderr or r.stdout).strip()[-600:]}")
+    return r.stdout
+
+
+def esp():
+    for p in ("/efi", "/boot", "/boot/efi"):
+        if os.path.ismount(p) and run("findmnt", "-nro", "FSTYPE", "-t", "vfat", "-M", p).stdout.strip(): return p
+    raise Trouble("The boot partition is not mounted. Mount it first: sudo mount /boot")
+
+
+class Lock:
+    """the lock Limine's own tools take"""
+    def __enter__(self):
+        os.makedirs(os.path.dirname(LOCK), exist_ok=True); self.f = open(LOCK, "a")
+        for _ in range(240):
+            try: fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB); return self
+            except BlockingIOError: time.sleep(.5)
+        raise Trouble("Another program has kept the boot partition busy for two minutes.")
+    def __exit__(self, *_): self.f.close()
+
+
+# ---- limine.conf ----------------------------------------------------------------------------------------------------
+def entries(text):
+    """every menu entry that starts something: titles from the top, options, whether it is ours"""
+    out, stack = [], []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("/"):
+            depth = len(s) - len(s.lstrip("/")); e = {"titles": [t["titles"][-1] for t in stack[:depth - 1]] + [s.lstrip("/+").strip()], "comments": []}
+            stack = stack[:depth - 1] + [e]; out.append(e)
+        elif s and not s.startswith("#") and ":" in s and stack:
+            k, v = (x.strip() for x in s.split(":", 1)); k = k.lower()
+            if k == "comment": stack[-1]["comments"].append(v)
+            else: stack[-1].setdefault({"kernel_path": "path", "kernel_cmdline": "cmdline"}.get(k, k), v)
+    for e in out: e["ours"] = e.get("path", "").startswith(OURS)
+    return [e for e in out if "protocol" in e]
+
+
+def without_ours(text):
+    """limine.conf without the entries we wrote"""
+    head, *parts = re.split(r"(?m)^(?=/[^/])", text)
+    keep = [p for p in parts if not any(re.search(r"(?m)^\s*path: " + re.escape(o), p) for o in OURS)]
+    return re.sub(r"(?m)^# (>>>|<<<) mesmerize-boot.*\n", "", head + "".join(keep)).rstrip("\n") + "\n"
+
+
+def number(e):
+    m = re.search(r"/\.snapshots/(\d+)/snapshot", e.get("cmdline", "")); return int(m[1]) if m else None
+
+
+def version(e): return next((c.split(":", 1)[1].split()[0] for c in e["comments"] if c.lower().startswith("kernel version:")), "")
+
+
+_sums = {}
+def b2(path):
+    st = os.stat(path); key = (path, st.st_size, st.st_mtime_ns)
+    if key not in _sums:
+        with open(path, "rb") as f: _sums[key] = hashlib.file_digest(f, "blake2b").hexdigest()
+    return _sums[key]
+
+
+def files(e, base):
+    """problems with the files of a menu entry"""
+    bad = []
+    for k, what in (("path", "kernel"), ("module_path", "boot image")):
+        if k not in e: continue
+        p, _, want = e[k].partition("#"); real = base + re.sub(r"^boot\([^)]*\):", "", p)
+        try:
+            if not os.path.getsize(real): bad.append(f"its {what} is empty")
+            elif want and b2(real) != want.lower(): bad.append(f"its {what} is damaged")
+        except OSError: bad.append(f"its {what} is missing")
+    return bad
+
+
+def conf_of(base):
+    try: return open(base + "/limine.conf", encoding="utf-8", errors="replace").read()
+    except OSError: return ""
+
+
+def in_snapshot(): return "/.snapshots/" in open("/proc/cmdline").read()
+
+
+def mains(text): return [e for e in entries(text) if e["protocol"] == "linux" and number(e) is None and not e["ours"]]
+
+
+def sound(base):
+    """a boot partition (or copy) that can start the installed system: its good entries"""
+    return [e for e in mains(conf_of(base)) if not files(e, base)]
+
+
+# ---- copies ---------------------------------------------------------------------------------------------------------
+def sync_tree(src, dst, *more): must("rsync", "-rt", "--checksum", "--delete", "--exclude=/loader/random-seed", *more, src + "/", dst + "/", why=f"The copy from {src} failed.")
+
+
+def save(quiet=False):
+    base = esp()
+    if not sound(base):
+        raise Trouble("The boot partition is damaged: no menu entry has its files complete.\n  The last good copy was left as it is. Put it back with: sudo mesmerize-boot restore")
+    new = COPY + ".new"; shutil.rmtree(new, ignore_errors=True); had = os.path.isdir(COPY)
+    try:
+        sync_tree(base, new, "--chown=root:wheel", "--chmod=D750,F640", *(["--link-dest=" + COPY] if had else []))
+        if not sound(new): raise Trouble("The new copy of the boot partition could not be read back correctly.")
+        must("sync", "-f", new, why="The copy could not be written to the disk.")
+    except BaseException: shutil.rmtree(new, ignore_errors=True); raise
+    old = COPY + ".old"; shutil.rmtree(old, ignore_errors=True)
+    if had: os.rename(COPY, old)
+    os.rename(new, COPY); shutil.rmtree(old, ignore_errors=True)
+    if not quiet: print("The boot partition is copied to /.bootbackup.")
+
+
+def restore(n=None):
+    base, src = esp(), COPY if n is None else f"{SNAPS}/{int(n)}/snapshot/.bootbackup"
+    good = sound(src)
+    if not good: raise Trouble(f"There is no complete copy in {src}.")
+    have = [e for e in good if has(version(e))]
+    if not have: raise Trouble(f"That copy has kernel {version(good[0])}, which the installed system no longer has.\n  Start that snapshot from the boot menu and choose Restore there instead.")
+    with Lock(): sync_tree(src, base, "--filter=P limine_history/**"); os.sync()  # kernels of newer snapshots stay
+    if not sound(base): raise Trouble("The boot partition could not be written correctly. Is the disk failing?")
+    if not in_snapshot(): entries_write()
+    print(f"The boot partition is back, with kernel {version(have[0])}.")
+
+
+# ---- the kernel that is known to work --------------------------------------------------------------------------------
+# Its modules live in STATE/modules, not in /usr/lib/modules: files there that no package owns would stop pacman from
+# installing that kernel again. mesmerize-boot-modules.service mounts them in place when that kernel is the running one.
+KEPT = STATE + "/modules"
+
+
+def has(v, root=R):
+    """does that system have the modules of kernel v?"""
+    return bool(v) and any(os.path.isdir(f"{root}{d}/{v}/kernel") for d in ("/usr/lib/modules", "/var/lib/mesmerize-boot/modules"))
+
+
+def drop():
+    """forget the kept kernel"""
+    v = state().get("version"); shutil.rmtree(KEPT, ignore_errors=True); shutil.rmtree(esp() + "/mesmerize", ignore_errors=True)
+    if v and not owned(v) and v != os.uname().release:
+        try: os.rmdir(f"{MODULES}/{v}")
+        except OSError: pass
+    if os.path.exists(STATE + "/kept.json"): os.unlink(STATE + "/kept.json")
+
+
+def owned(v): return run("pacman", "-Qqo", f"{MODULES}/{v}/modules.builtin").returncode == 0
+
+
+def state():
+    try: return json.load(open(STATE + "/kept.json"))
+    except (OSError, ValueError): return {}
+
+
+def stash():
+    """before a kernel changes: put the running one aside, it is the one proven to work"""
+    v, s, base = os.uname().release, STATE + "/stash", esp(); shutil.rmtree(s, ignore_errors=True)
+    e = next((e for e in sound(base) if version(e) == v), None)
+    if not e or not owned(v): return  # already the previous one: it stays where it is
+    os.makedirs(s + "/modules", mode=0o755)
+    try:
+        for f in os.listdir(f"{MODULES}/{v}"):
+            if f not in ("build", "source"): must("cp", "-a", "--reflink=auto", f"{MODULES}/{v}/{f}", s + "/modules/", why="The working kernel could not be put aside.")
+        for k in ("path", "module_path"): must("cp", "--reflink=auto", base + re.sub(r"^boot\([^)]*\):", "", e[k].partition("#")[0]), f"{s}/{k}", why="The working kernel could not be put aside.")
+        json.dump({"version": v, "cmdline": e["cmdline"]}, open(s + "/kernel.json", "w"))
+    except BaseException: shutil.rmtree(s, ignore_errors=True); raise
+
+
+def keep():
+    """after the change: if the running kernel is gone, bring it back beside the new one"""
+    s = STATE + "/stash"
+    if state() and owned(state()["version"]): drop()
+    if not os.path.exists(s + "/kernel.json"): return
+    k = json.load(open(s + "/kernel.json")); v = k["version"]
+    if owned(v): shutil.rmtree(s); return
+    drop(); d = f"{esp()}/mesmerize"; os.makedirs(d, exist_ok=True); os.makedirs(KEPT)
+    for a, b in (("path", "vmlinuz"), ("module_path", "initramfs")): shutil.copyfile(f"{s}/{a}", f"{d}/{b}")
+    shutil.move(s + "/modules", f"{KEPT}/{v}"); shutil.rmtree(f"{MODULES}/{v}", ignore_errors=True); os.makedirs(f"{MODULES}/{v}")
+    json.dump(k, open(STATE + "/kept.json", "w")); shutil.rmtree(s); print(f"Kernel {v} stays in the boot menu as the previous kernel.")
+
+
+def stay():
+    v = os.uname().release
+    if owned(v): raise Trouble(f"Kernel {v} already is the installed one.")
+    got = [f for f in glob.glob("/var/cache/pacman/pkg/*.pkg.tar.*") if not f.endswith(".sig") and "headers" not in f and v in run("bsdtar", "-tqf", f, f"usr/lib/modules/{v}/vmlinuz").stdout]
+    if not got: raise Trouble(f"The package of kernel {v} is no longer in /var/cache/pacman/pkg. \"Previous kernel\" in the boot menu keeps working.")
+    d = f"{MODULES}/{v}"; run("umount", "-l", d)  # pacman wants an empty place
+    if subprocess.run(["pacman", "-U", got[0]]).returncode or not owned(v): run("mount", "--bind", f"{KEPT}/{v}", d); raise Trouble("pacman did not install it, nothing was changed.")
+    print(f"Kernel {v} is the normal one again. The next -Syu offers the newer one again.")
+
+
+# ---- our own menu entries, and the fallback loader with a menu of its own --------------------------------------------
+def write(path, text):
+    try:
+        if open(path, encoding="utf-8", errors="replace").read() == text: return
+    except OSError: pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f: f.write(text); f.flush(); os.fsync(f.fileno())
+    os.replace(path + ".tmp", path)
+
+
+def entries_write():
+    with Lock():
+        base = esp(); text = conf_of(base); k = state(); out, plain = [], []
+        def add(title, comment, opts, hashed=True):
+            for to, h in ((out, hashed), (plain, False)):
+                to += [f"/{title}", NOTE, f"  comment: {comment}"] + [f"  {a}: {b}#{b2(base + b[7:])}" if h and b.startswith("boot():/") else f"  {a}: {b}" for a, b in opts] + [""]
+        if k and has(k["version"]) and all(os.path.exists(f"{base}/mesmerize/{f}") for f in ("vmlinuz", "initramfs")):
+            os.makedirs(f"{MODULES}/{k['version']}", exist_ok=True)  # where its modules are mounted
+            add("Previous kernel", f"Kernel version: {k['version']}, the one that worked before the last update", [("protocol", "linux"), ("path", "boot():/mesmerize/vmlinuz"), ("module_path", "boot():/mesmerize/initramfs"), ("cmdline", k["cmdline"])])
+        if os.path.exists(IMAGE):
+            r = base + "/EFI/mesmerize/rescue.efi"; os.makedirs(os.path.dirname(r), exist_ok=True)
+            if not os.path.exists(r) or b2(r) != b2(IMAGE): shutil.copyfile(IMAGE, r + ".new"); os.replace(r + ".new", r)
+            add("Rescue", "Puts the boot partition back, from a snapshot or from the backup drive", [("protocol", "efi"), ("path", "boot():/EFI/mesmerize/rescue.efi")])
+        main = without_ours(text)
+        if mains(main): write(base + "/limine.conf", main + "\n" + "\n".join(out))
+        # The loader at the default place looks beside itself first: a damaged main menu does not take this one down.
+        good = sound(base)
+        if good or plain:
+            fb = ["# Written by mesmerize-boot for the fallback loader. The normal menu is /limine.conf", "timeout: 10", "interface_branding: Mesmerize fallback menu", ""]
+            for e in good: fb += [f"/{e['titles'][-1]}"] + [f"  comment: {c}" for c in e["comments"]] + [f"  {a}: {e[a].partition('#')[0] if a.endswith('path') else e[a]}" for a in ("protocol", "path", "module_path", "cmdline") if a in e] + [""]
+            write(base + "/EFI/BOOT/limine.conf", "\n".join(fb + plain) + "\n")
+        src, dst = "/usr/share/limine/BOOTX64.EFI", base + "/EFI/BOOT/BOOTX64.EFI"
+        if os.path.exists(src) and (not os.path.exists(dst) or (is_limine(dst) and b2(src) != b2(dst))): shutil.copyfile(src, dst + ".new"); os.replace(dst + ".new", dst)
+        os.sync()
+
+
+def is_limine(path):
+    with open(path, "rb") as f: return b"limine" in f.read().lower()
+
+
+# ---- would it start? ------------------------------------------------------------------------------------------------
+def subvolumes():
+    m = run("findmnt", "-nro", "TARGET", "-t", "btrfs").stdout.split()  # / is an overlay while a snapshot is running
+    r = run("btrfs", "subvolume", "list", "-a", m[0] if m else "/")
+    return {l.split(" path ", 1)[1].removeprefix("<FS_TREE>/").strip("/") for l in r.stdout.splitlines() if " path " in l}
+
+
+def device(spec):
+    m = re.match(r"(UUID|LABEL|PARTUUID|PARTLABEL)=\"?([^\"]+)", spec)
+    return os.path.exists(f"/dev/disk/by-{m[1].lower()}/{m[2]}") if m else os.path.exists(spec) if spec.startswith("/dev/") else True
+
+
+def fstab(root, subs):
+    bad = []
+    try: lines = open(root + "/etc/fstab").read().splitlines()
+    except OSError: return ["it has no fstab"]
+    for l in lines:
+        f = l.split()
+        if not f or f[0].startswith("#") or len(f) < 3: continue
+        o = f[3].split(",") if len(f) > 3 else []; at = f[1]
+        if "nofail" in o or "noauto" in o or f[2] in ("tmpfs", "swap", "proc", "sysfs"): continue
+        if not device(f[0]): bad.append(f"the drive for {at} is not there")
+        for x in o:
+            if x.startswith("subvol=") and x[7:].strip("/") and x[7:].strip("/") not in subs: bad.append(f"{at} wants subvolume {x[7:]}, which is gone")
+            if x.startswith("subvolid="): bad.append(f"{at} is mounted by number, which changes when a snapshot is restored")
+    return bad
+
+
+def cmdline(e, subs):
+    c, bad = e.get("cmdline", ""), []
+    m = re.search(r"\broot=(\S+)", c)
+    if not m or not device(m[1]): bad.append("its menu entry names a drive that is not there")
+    m = re.search(r"\bsubvol=([^\s,]+)", c)
+    if m and m[1].strip("/") not in subs: bad.append(f"its menu entry starts {m[1]}, which is gone")
+    if "subvolid=" in c: bad.append("its menu entry uses a number instead of a path")
+    return bad
+
+
+def snapshots():
+    for d in sorted(glob.glob(SNAPS + "/[0-9]*"), key=lambda p: int(p.rsplit("/", 1)[1])):
+        try: x = ET.parse(d + "/info.xml").getroot()
+        except (OSError, ET.ParseError): continue
+        yield int(d.rsplit("/", 1)[1]), d + "/snapshot", x.findtext("date") or "", x.findtext("description") or ""
+
+
+def examine():
+    base, subs, by = esp(), subvolumes(), {}
+    for e in entries(conf_of(base)):
+        if number(e) is not None and e["protocol"] in ("linux", "efi"): by.setdefault(number(e), []).append(e)
+    for n, root, date, text in snapshots():
+        why = [] if os.path.isdir(root + "/usr") else ["its files are gone"]
+        if not why:
+            why += fstab(root, subs); tries = []
+            for e in by.get(n, []):
+                w = files(e, base) + cmdline(e, subs)
+                if version(e) and not has(version(e), root): w.append(f"it does not have kernel {version(e)}, which its menu entry starts")
+                tries.append(w)
+            if not tries: why.append("it is not in the boot menu")
+            elif all(tries): why += min(tries, key=len)  # one good kernel is enough
+        yield n, date, text, list(dict.fromkeys(why))
+
+
+def check(mark):
+    bad, total = 0, 0; print("Would it start today?\n")
+    for n, date, text, why in examine():
+        total += 1; bad += bool(why); plain = text.split(" | ", 1)[-1] if text.startswith(BAD) else text
+        print(f"  {n:>5}  {date[:16]}  {'NO ' if why else 'yes'}  {plain[:60]}" + "".join(f"\n{'':27}-> {w}" for w in why))
+        want = f"{BAD}{why[0]} | {plain}" if why else plain
+        if mark and want != text:
+            r = run("snapper", "-c", "root", "modify", "-d", want, n)
+            if r.returncode: print(f"{'':27}(could not be marked: {r.stderr.strip()})")
+    print(f"\n{total - bad} of {total} snapshots would start." + (" Nothing was deleted." if bad else "")); return bad
+
+
+def status():
+    base, subs, no = esp(), subvolumes(), 0
+    def line(ok, good, bad):
+        nonlocal no; no += not ok; print(f"  {'yes' if ok else 'NO '}  {good if ok else bad}")
+    good = sound(base); print("Is there a way back?\n")
+    line(good, "The boot partition is complete", "The boot partition is DAMAGED: sudo mesmerize-boot restore")
+    ok = [e for e in good if has(version(e)) and not cmdline(e, subs)]
+    line(ok, f"The menu starts kernel {', '.join(version(e) for e in ok)}", "The menu entry does not fit the installed system")
+    f = fstab(R, subs); line(not f, "Every drive in fstab is there", "fstab: " + "; ".join(f))
+    c = sound(COPY); same = {version(e) + e["path"].partition("#")[2] + e.get("module_path", "").partition("#")[2] for e in good} == {version(e) + e["path"].partition("#")[2] + e.get("module_path", "").partition("#")[2] for e in c}
+    line(c and (same or not good), "The copy in /.bootbackup is complete" + (" and current" if good else ""), "The copy in /.bootbackup is " + ("older than the boot partition" if c else "missing or damaged") + ": sudo mesmerize-boot save")
+    k = state().get("version"); ours = [e for e in entries(conf_of(base)) if e["ours"] and e["protocol"] == "linux"]
+    line(not k or (has(k) and ours and not files(ours[0], base)), f"Previous kernel kept: {k}" if k else "Previous kernel: the running one is kept at the next kernel update", f"The previous kernel {k} is not complete, the next kernel update makes a new one")
+    if k == os.uname().release: print("       You are running it now. To make it the normal one again: sudo mesmerize-boot stay")
+    fb = base + "/EFI/BOOT/"; line(os.path.exists(fb + "BOOTX64.EFI") and entries(conf_of(fb)), "The fallback loader is there, with its own menu", "The fallback loader or its menu is missing: sudo mesmerize-boot rescue")
+    line(os.path.exists(base + "/EFI/mesmerize/rescue.efi"), "Rescue is in the boot menu", "Rescue is missing: sudo mesmerize-boot rescue")
+    line(run("pacman", "-Q", "snap-pac").returncode == 0, "Updates take a snapshot", "Updates take NO snapshot: sudo pacman -S snap-pac"); return no
+
+
+# ---- the rescue image -----------------------------------------------------------------------------------------------
+def rescue():
+    v = os.uname().release
+    if not os.path.exists(f"{MODULES}/{v}/vmlinuz"): raise Trouble("Restart first: the running kernel was replaced by an update.")
+    os.makedirs(STATE, exist_ok=True); new = STATE + "/rescue.new.efi"
+    with open(STATE + "/rescue.cmdline", "w") as f: f.write("quiet loglevel=3 mesmerize.rescue\n")
+    r = run("/usr/bin/mkinitcpio", "-c", "/usr/share/mesmerize-boot/rescue.conf", "-k", v, "--kernelimage", f"{MODULES}/{v}/vmlinuz", "--cmdline", STATE + "/rescue.cmdline", "--uki", new)
+    if r.returncode or not os.path.exists(new) or os.path.getsize(new) < 20 << 20: raise Trouble("The rescue image could not be built, the old one stays.\n  " + (r.stdout + r.stderr)[-1500:])
+    os.replace(new, IMAGE); entries_write(); print(f"Rescue is in the boot menu ({os.path.getsize(IMAGE) >> 20} MB, kernel {v}).")
+
+
+def usb(dev=None):
+    if not os.path.exists(IMAGE): raise Trouble("No rescue image yet: sudo mesmerize-boot rescue")
+    d = [x for x in json.loads(run("lsblk", "-Jbdo", "PATH,SIZE,MODEL,TRAN,RM,TYPE").stdout)["blockdevices"] if x["type"] == "disk" and x["tran"] == "usb"]
+    if dev is None:
+        if not d: raise Trouble("No USB stick found. Plug one in and run this again.")
+        print("USB drives:\n" + "\n".join(f"  {x['path']}  {x['size'] / 1e9:.0f} GB  {x['model'] or ''}" for x in d) + f"\n\nThen: sudo mesmerize-boot usb {d[0]['path']}"); return
+    x = next((x for x in d if x["path"] == dev), None)
+    if not x: raise Trouble(f"{dev} is not a whole USB drive. Without a name this command lists them.")
+    if input(f"EVERYTHING on {dev} ({x['size'] / 1e9:.0f} GB {x['model'] or ''}) will be erased. Type yes: ").strip() != "yes": print("Nothing was changed."); return
+    for p in glob.glob(dev + "*"): run("umount", p)
+    must("wipefs", "-a", dev, why="The stick could not be erased.")
+    r = subprocess.run(["sfdisk", dev], input="label: gpt\ntype=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, size=1G\n", capture_output=True, text=True)
+    if r.returncode: raise Trouble("The stick could not be partitioned.\n  " + r.stderr[-400:])
+    run("udevadm", "settle"); p = dev + ("p1" if dev[-1].isdigit() else "1"); must("mkfs.vfat", "-F32", "-n", "RESCUE", p, why="The stick could not be formatted.")
+    m = STATE + "/usb"; os.makedirs(m, exist_ok=True); must("mount", p, m, why="The stick could not be opened.")
+    try:
+        os.makedirs(m + "/EFI/BOOT"); shutil.copyfile(IMAGE, m + "/EFI/BOOT/BOOTX64.EFI"); os.sync(); good = b2(m + "/EFI/BOOT/BOOTX64.EFI") == b2(IMAGE)
+    finally: must("umount", m, why="The stick could not be closed.")
+    if not good: raise Trouble("What was written does not read back the same. Use another stick.")
+    print("The rescue stick is ready. To use it, choose it in the firmware's boot menu.")
+
+
+def main():
+    a = sys.argv[1:] or ["status"]; c = a[0]
+    if c in ("-h", "--help", "help"): print(__doc__); return 0
+    if os.geteuid() and not R: os.execvp("sudo", ["sudo", os.path.realpath(sys.argv[0])] + a)
+    if c in ("status", "check", "save", "rescue", "before", "after", "tidy", "stay") and in_snapshot():  # what runs now is not the installed system
+        print("A snapshot is running, so the boot partition is left alone.\n  To make this snapshot the installed system: sudo limine-snapper-restore\n  To go back to the installed system: restart."); return 0
+    if c == "stay": stay(); return 0
+    if c == "status": return bool(status())
+    if c == "check": return bool(check("--mark" in a))
+    if c == "save":
+        with Lock(): save()
+        return 0
+    if c == "restore": restore(a[1] if len(a) > 1 else None); return 0
+    if c == "rescue":
+        rescue()
+        with Lock(): save(True)
+        return 0
+    if c == "usb": usb(a[1] if len(a) > 1 else None); return 0
+    if c == "before":  # pacman, before an update of anything that is needed to start
+        with Lock():
+            save(True)
+            if "usr/lib/modules/" in ("" if sys.stdin.isatty() else sys.stdin.read()): stash()
+        return 0
+    if c == "after":
+        with Lock(): keep()
+        try: entries_write()
+        finally:  # whatever happens to our own entries, the new kernel gets its copy
+            with Lock(): save(True)
+        return 0
+    if c == "forget":  # the package is being removed: only our menu entries go
+        with Lock(): base = esp(); write(base + "/limine.conf", without_ours(conf_of(base)))
+        return 0
+    if c == "tidy": entries_write(); check(True); return 0  # the daily look
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    try: sys.exit(main())
+    except Trouble as e:
+        print(f"\nmesmerize-boot: {e}", file=sys.stderr)
+        if sys.argv[1:2] == ["before"]: print("\nNothing was updated: without a copy of the boot partition there would be no way back.", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt: sys.exit(130)

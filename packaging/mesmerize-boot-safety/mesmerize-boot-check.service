@@ -1,0 +1,8 @@
+[Unit]
+Description=Would each snapshot start today?
+ConditionPathIsDirectory=/.snapshots
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mesmerize-boot tidy
+Nice=10
+IOSchedulingClass=idle
