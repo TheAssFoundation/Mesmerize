@@ -696,7 +696,7 @@ auto-hdr = Auto HDR
 
 auto-fsr = Auto FSR
     .games = Games
-    .games-desc = Enlarges fullscreen games that run below the screen’s resolution with AMD FSR 4. Pick a lower resolution in the game to use it.
+    .games-desc = Enlarges fullscreen games that run below the screen’s resolution with AMD FSR 4. Pick a lower resolution in the game to use it. Windows games then start on Wayland, which they also need for HDR: this takes GE-Proton or Proton-CachyOS, and a restart of Steam.
     .media = Video
     .media-desc = Enlarges fullscreen video with AMD FSR 4, where the player hands its picture over at the video’s own size.
     .sharpness = Extra sharpness
