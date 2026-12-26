@@ -21,6 +21,25 @@ and Proton-CachyOS then offer it by themselves while the display is in HDR. Noth
 `PROTON_ENABLE_WAYLAND` is set by `/usr/lib/cosmic-hdr/mesmerize-game-env`: at login for everything, and again when Mesmerize's
 Steam starter starts Steam. A value of the user's own wins.
 
+## Which graphics cards
+The library holds several FSR 4 networks and offers them only to AMD cards it knows. One of them needs nothing but Vulkan. On a card the
+library does not know, the upscaler asks for that network by naming an AMD family that has it (`FFXVK_FSR4_FAMILY`). AMD's file is unchanged.
+
+| Card | Network | State |
+|---|---|---|
+| Radeon RX 9000 | FP8 | tested on an RX 9070 XT |
+| Radeon RX 7000, RX 6000 | INT8, as AMD's library chooses | expected to work, not tested on one |
+| NVIDIA, Intel Arc, older Radeon | INT8 of the RX 6000 | **not tested on real hardware**. The same path is tested on software Vulkan and on the RX 9070 XT without its special instructions |
+| Integrated graphics | INT8, the small one | as above; many will be too slow and then say so |
+
+Measured on the RX 9070 XT, 1080p to 4K, FSR alone: FP8 33.50 dB in 2.5 ms, INT8 33.66 dB in 4.3 ms, small INT8 33.54 dB in 2.9 ms (another
+scene: 32.50, 32.51, 31.86). So the picture is as good on the INT8 path, and it costs about 1.7 times as much.
+
+AMD supports FSR 4 only on its own cards. An update of its library or a driver may end this on others; the status line then says so and
+the picture is stretched as before. The upscaler times itself at its start and stops with a reason above 25 ms per picture
+(`MESMERIZE_UPSCALER_LIMIT_MS` changes that). Drivers without fence files or without writable shared images are worked around.
+To test on another card: `service/tests/smoke.py /usr/lib/cosmic-hdr/mesmerize-upscaler /usr/lib/cosmic-hdr/fsr`.
+
 ## Inside
 1. While a fullscreen window's surface element is made, `auto_fsr::picture` decides: a switch is on, the size is worth it (at least
    a fifth more pixels, at most 4x per side), the size has been stable for 250 ms, the window is opaque.

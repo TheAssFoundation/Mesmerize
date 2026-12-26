@@ -6,7 +6,7 @@ import numpy as np
 exe, lib = sys.argv[1:3]; frames = int(sys.argv[3]) if len(sys.argv) > 3 else 40
 w, h, W, H = map(int, sys.argv[4:8]) if len(sys.argv) > 7 else (1920, 1080, 3840, 2160)
 a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-p = subprocess.Popen([exe, "--library", lib, "--socket", str(b.fileno()), "--test-cpu-visible", "1"], pass_fds=[b.fileno()]); b.close()
+p = subprocess.Popen([exe, "--library", lib, "--socket", str(b.fileno()), "--test-cpu-visible", "1"] + (["--test-plain-driver", "1"] if os.environ.get("PLAIN") else []), pass_fds=[b.fileno()]); b.close()
 def rx():
     data, anc, _, _ = a.recvmsg(4096, socket.CMSG_SPACE(64)); fds = array.array("i")
     for _, _, d in anc: fds.frombytes(d)
