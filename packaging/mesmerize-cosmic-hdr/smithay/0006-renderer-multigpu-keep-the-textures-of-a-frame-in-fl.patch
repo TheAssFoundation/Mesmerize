@@ -1,0 +1,174 @@
+From b0835e3126ce66103d034347e92549e05e7e8b89 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 18:15:26 -0500
+Subject: [PATCH] renderer/multigpu: keep the textures of a frame in flight
+ when its surface is destroyed
+
+Destroying a surface emptied the texture map that render elements created earlier share. A frame that was
+being drawn, usually on another thread, then found no texture, skipped the element and logged "import for
+wrong devices". Drop the surface's own reference instead: the cache is still freed at once, and the textures
+live exactly as long as the frame that uses them.
+
+Assisted-by: Claude
+---
+ src/backend/renderer/multigpu/mod.rs | 110 ++++++++++++++++++++++-----
+ 1 file changed, 90 insertions(+), 20 deletions(-)
+
+diff --git a/src/backend/renderer/multigpu/mod.rs b/src/backend/renderer/multigpu/mod.rs
+index 404a66c87..ac9112406 100644
+--- a/src/backend/renderer/multigpu/mod.rs
++++ b/src/backend/renderer/multigpu/mod.rs
+@@ -691,7 +691,7 @@ impl<A: GraphicsApi> GpuManager<A> {
+                         texture.size(),
+                         mappings.into_iter(),
+                     );
+-                    surface.data_map.insert_if_missing_threadsafe(|| texture.0);
++                    SurfaceTextureCache::insert_if_missing(surface, texture.0);
+                 }
+ 
+                 Ok(())
+@@ -1751,10 +1751,41 @@ struct MultiTextureInternal {
+ //  Type erasure just forces us to do this instead.
+ unsafe impl Send for MultiTextureInternal {}
+ 
++/// The textures cached for a surface.
++///
++/// The cache only holds a reference: render elements created earlier share the same textures and may
++/// be drawn, possibly on another thread, after the surface has been destroyed.
++#[cfg(feature = "wayland_frontend")]
++#[derive(Default)]
++struct SurfaceTextureCache(Mutex<Option<Arc<Mutex<MultiTextureInternal>>>>);
++
++#[cfg(feature = "wayland_frontend")]
++impl SurfaceTextureCache {
++    fn get(states: &crate::wayland::compositor::SurfaceData) -> Option<Arc<Mutex<MultiTextureInternal>>> {
++        states.data_map.get::<Self>()?.0.lock().unwrap().clone()
++    }
++
++    fn insert_if_missing(
++        states: &crate::wayland::compositor::SurfaceData,
++        texture: Arc<Mutex<MultiTextureInternal>>,
++    ) {
++        states
++            .data_map
++            .get_or_insert_threadsafe(Self::default)
++            .0
++            .lock()
++            .unwrap()
++            .get_or_insert(texture);
++    }
++}
++
++/// Drop the cached textures of a surface.
++///
++/// Emptying the shared map instead would take the textures away from a frame that is being drawn.
+ #[cfg(feature = "wayland_frontend")]
+ pub(crate) fn clear_surface_textures(states: &crate::wayland::compositor::SurfaceData) {
+-    if let Some(texture) = states.data_map.get::<Arc<Mutex<MultiTextureInternal>>>() {
+-        texture.lock().unwrap().textures.clear();
++    if let Some(cache) = states.data_map.get::<SurfaceTextureCache>() {
++        cache.0.lock().unwrap().take();
+     }
+ }
+ 
+@@ -1783,21 +1814,14 @@ impl MultiTexture {
+         size: Size<i32, BufferCoords>,
+         buffer_format: Format,
+     ) -> MultiTexture {
+-        let internal = surface
+-            .and_then(|surface| {
+-                surface
+-                    .data_map
+-                    .get::<Arc<Mutex<MultiTextureInternal>>>()
+-                    .cloned()
+-            })
+-            .unwrap_or_else(|| {
+-                Arc::new(Mutex::new(MultiTextureInternal {
+-                    textures: HashMap::new(),
+-                    size,
+-                    format: None,
+-                    buffer_format,
+-                }))
+-            });
++        let internal = surface.and_then(SurfaceTextureCache::get).unwrap_or_else(|| {
++            Arc::new(Mutex::new(MultiTextureInternal {
++                textures: HashMap::new(),
++                size,
++                format: None,
++                buffer_format,
++            }))
++        });
+         {
+             let mut internal = internal.lock().unwrap();
+             if internal.size != size || internal.buffer_format != buffer_format {
+@@ -2279,7 +2303,7 @@ where
+         );
+         if res.is_ok() {
+             if let Some(surface) = surface {
+-                surface.data_map.insert_if_missing_threadsafe(|| texture_ref);
++                SurfaceTextureCache::insert_if_missing(surface, texture_ref);
+             }
+         }
+         res
+@@ -3770,7 +3794,7 @@ where
+         );
+         if res.is_ok() {
+             if let Some(surface) = surface {
+-                surface.data_map.insert_if_missing_threadsafe(|| texture_ref);
++                SurfaceTextureCache::insert_if_missing(surface, texture_ref);
+             }
+         }
+         res
+@@ -3926,3 +3950,49 @@ where
+             .map_err(Error::Render)
+     }
+ }
++
++#[cfg(all(test, feature = "wayland_frontend"))]
++mod tests {
++    use super::*;
++    use crate::{
++        utils::user_data::UserDataMap,
++        wayland::compositor::{MultiCache, SurfaceData},
++    };
++
++    #[test]
++    fn destroying_a_surface_keeps_textures_of_a_frame_in_flight() {
++        let states = SurfaceData {
++            role: None,
++            data_map: UserDataMap::new(),
++            cached_state: MultiCache::new(),
++        };
++        let size = Size::from((200, 42));
++        let format = Format {
++            code: Fourcc::Argb8888,
++            modifier: Modifier::Linear,
++        };
++        let id = ContextId::<MultiTexture>::new().erased();
++
++        let texture = MultiTexture::from_surface(Some(&states), size, format);
++        texture
++            .0
++            .lock()
++            .unwrap()
++            .textures
++            .insert(id.clone(), GpuSingleTexture::Direct(Box::new(())));
++        SurfaceTextureCache::insert_if_missing(&states, texture.0.clone());
++
++        // The next import of the surface shares the cached textures.
++        let in_flight = MultiTexture::from_surface(Some(&states), size, format);
++        assert!(Arc::ptr_eq(&texture.0, &in_flight.0));
++        drop(texture);
++
++        clear_surface_textures(&states);
++
++        // The frame being drawn still has its texture, the surface no longer holds on to it.
++        assert!(in_flight.0.lock().unwrap().textures.contains_key(&id));
++        assert_eq!(Arc::strong_count(&in_flight.0), 1);
++        let next = MultiTexture::from_surface(Some(&states), size, format);
++        assert!(next.0.lock().unwrap().textures.is_empty());
++    }
++}
+-- 
+2.98.0
+
