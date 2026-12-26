@@ -202,7 +202,10 @@ def keep():
     drop(); d = f"{esp()}/mesmerize"; os.makedirs(d, exist_ok=True); os.makedirs(KEPT)
     for a, b in (("path", "vmlinuz"), ("module_path", "initramfs")): shutil.copyfile(f"{s}/{a}", f"{d}/{b}")
     shutil.move(s + "/modules", f"{KEPT}/{v}"); shutil.rmtree(f"{MODULES}/{v}", ignore_errors=True); os.makedirs(f"{MODULES}/{v}")
-    json.dump(k, open(STATE + "/kept.json", "w")); shutil.rmtree(s); print(f"Kernel {v} stays in the boot menu as the previous kernel.")
+    json.dump(k, open(STATE + "/kept.json", "w")); shutil.rmtree(s)
+    # it is still running and may need a driver any minute (a USB stick, say): its modules come back in place at once
+    if v == os.uname().release and run("systemctl", "restart", "mesmerize-boot-modules.service").returncode: run("mount", "--bind", f"{KEPT}/{v}", f"{MODULES}/{v}")
+    print(f"Kernel {v} stays in the boot menu as the previous kernel.")
 
 
 def stay():
@@ -362,12 +365,15 @@ def rescue():
 def usb(dev=None):
     if not os.path.exists(IMAGE): raise Trouble("No rescue image yet: sudo mesmerize-boot rescue")
     d = [x for x in json.loads(run("lsblk", "-Jbdo", "PATH,SIZE,MODEL,TRAN,RM,TYPE").stdout)["blockdevices"] if x["type"] == "disk" and x["tran"] == "usb"]
+    def on(x):
+        l = [n for n in run("lsblk", "-nro", "LABEL", x["path"]).stdout.replace("\\x20", " ").split("\n") if n.strip()]
+        return "  now on it: " + ", ".join(l) if l else ""
     if dev is None:
-        if not d: raise Trouble("No USB stick found. Plug one in and run this again.")
-        print("USB drives:\n" + "\n".join(f"  {x['path']}  {x['size'] / 1e9:.0f} GB  {x['model'] or ''}" for x in d) + f"\n\nThen: sudo mesmerize-boot usb {d[0]['path']}"); return
+        if not d: raise Trouble("No USB stick found. Plug one in and run this again. If it is plugged in: restart once, then try again.")
+        print("USB drives:\n" + "\n".join(f"  {x['path']}  {x['size'] / 1e9:.0f} GB  {x['model'] or ''}{on(x)}" for x in d) + f"\n\nThen: sudo mesmerize-boot usb {d[0]['path']}"); return
     x = next((x for x in d if x["path"] == dev), None)
     if not x: raise Trouble(f"{dev} is not a whole USB drive. Without a name this command lists them.")
-    if input(f"EVERYTHING on {dev} ({x['size'] / 1e9:.0f} GB {x['model'] or ''}) will be erased. Type yes: ").strip() != "yes": print("Nothing was changed."); return
+    if input(f"EVERYTHING on {dev} ({x['size'] / 1e9:.0f} GB {x['model'] or ''}{on(x)}) will be erased. Type yes: ").strip() != "yes": print("Nothing was changed."); return
     for p in glob.glob(dev + "*"): run("umount", p)
     must("wipefs", "-a", dev, why="The stick could not be erased.")
     r = subprocess.run(["sfdisk", dev], input="label: gpt\ntype=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, size=1G\n", capture_output=True, text=True)

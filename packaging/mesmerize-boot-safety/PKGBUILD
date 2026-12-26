@@ -1,6 +1,6 @@
 # A way back when the computer does not start: see README.md
 pkgname=mesmerize-boot-safety
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Mesmerize: copies of the boot partition in every snapshot, a snapshot checker, a kept kernel and a rescue image'
 arch=('any')
