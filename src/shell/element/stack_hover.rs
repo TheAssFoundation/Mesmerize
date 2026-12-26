@@ -95,7 +95,7 @@ impl Program for StackHoverInternal {
                 .icon()
                 .into(),
             space().width(16).into(),
-            text::title3(fl!("stack-windows")).into(),
+            text::title3(fl!("stack-windows")).font(crate::theme::font_bold()).into(),
         ])
         .align_y(Alignment::Center)
         .apply(container)

@@ -226,7 +226,7 @@ impl<P: Program + Send + Clone + 'static> Clone for IcedElementInternal<P> {
         if !self.state.is_queue_empty() {
             tracing::warn!("Missing force_update call");
         }
-        let mut renderer = cosmic::Renderer::new(cosmic::font::default(), Pixels(16.0));
+        let mut renderer = cosmic::Renderer::new(crate::theme::font(), Pixels(16.0));
         let state = State::new(
             ID.clone(),
             ProgramWrapper {
@@ -305,7 +305,7 @@ impl<P: Program + Send + 'static> IcedElement<P> {
     ) -> IcedElement<P> {
         let size = size.into();
         let last_seat = Arc::new(Mutex::new(None));
-        let mut renderer = cosmic::Renderer::new(cosmic::font::default(), Pixels(16.0));
+        let mut renderer = cosmic::Renderer::new(crate::theme::font(), Pixels(16.0));
 
         let state = State::new(
             ID.clone(),

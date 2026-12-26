@@ -253,11 +253,11 @@ impl Program for ResizeIndicatorInternal {
 
     fn view(&self) -> cosmic::Element<'_, Self::Message> {
         row([
-            text::heading(&self.shortcut1).into(),
-            text::body(fl!("grow-window")).into(),
+            text::heading(&self.shortcut1).font(crate::theme::font_bold()).into(),
+            text::body(fl!("grow-window")).font(crate::theme::font()).into(),
             space::horizontal().width(40).into(),
-            text::heading(&self.shortcut2).into(),
-            text::body(fl!("shrink-window")).into(),
+            text::heading(&self.shortcut2).font(crate::theme::font_bold()).into(),
+            text::body(fl!("shrink-window")).font(crate::theme::font()).into(),
         ])
         .apply(container)
         .align_x(Alignment::Center)

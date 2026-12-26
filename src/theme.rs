@@ -4,6 +4,8 @@
 
 use calloop::LoopHandle;
 use cosmic::cosmic_theme::{Theme, ThemeMode, palette};
+use cosmic::iced::{Font, font::Weight};
+use std::sync::Mutex;
 
 use crate::state::State;
 
@@ -20,9 +22,36 @@ pub(crate) fn active_window_hint(theme: &Theme) -> palette::Srgba {
     }
 }
 
+/// The font chosen in Settings. libcosmic's own `cosmic::font` only knows it inside a `cosmic::Application`; in the
+/// compositor it always answers with the built-in font, so every text here names its font.
+static FONT: Mutex<Option<Font>> = Mutex::new(None);
+
+fn set_font(theme: &cosmic::Theme) {
+    *FONT.lock().unwrap() = Some(cosmic::font::from_config(&theme.cosmic().font));
+}
+
+pub fn font() -> Font {
+    FONT.lock().unwrap().unwrap_or_else(cosmic::font::default)
+}
+
+pub fn font_semibold() -> Font {
+    Font {
+        weight: Weight::Semibold,
+        ..font()
+    }
+}
+
+pub fn font_bold() -> Font {
+    Font {
+        weight: Weight::Bold,
+        ..font()
+    }
+}
+
 pub fn watch_theme(handle: LoopHandle<'_, State>) -> Result<(), cosmic_config::Error> {
     let theme = cosmic::theme::system_preference();
     cosmic::icon_theme::set_default(theme.cosmic().icon_theme.clone());
+    set_font(&theme);
 
     let (ping_tx, ping_rx) = calloop::ping::make_ping().unwrap();
     let config_mode_helper = ThemeMode::config()?;
@@ -38,6 +67,7 @@ pub fn watch_theme(handle: LoopHandle<'_, State>) -> Result<(), cosmic_config::E
             state.common.theme.cosmic().icon_theme != new_theme.cosmic().icon_theme;
 
         if state.common.theme.theme_type != new_theme.theme_type {
+            set_font(&new_theme);
             state.common.theme = new_theme;
             let theme = state.common.theme.clone();
             let mut workspace_guard = state.common.workspace_state.update();

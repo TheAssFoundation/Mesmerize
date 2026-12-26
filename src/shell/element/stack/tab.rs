@@ -142,7 +142,7 @@ impl<Message: TabMessage + 'static> Tab<Message> {
             id,
             app_icon,
             title: title.into(),
-            font: cosmic::font::default(),
+            font: crate::theme::font(),
             close_message: None,
             press_message: None,
             right_click_message: None,

@@ -17,7 +17,10 @@ use crate::{
     },
 };
 use calloop::LoopHandle;
-use cosmic::iced::{Color, Task};
+use cosmic::iced::{
+    Color, Task,
+    core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping},
+};
 use cosmic_comp_config::AppearanceConfig;
 use smithay::{
     backend::{
@@ -861,7 +864,6 @@ impl Decorations<CosmicWindowInternal, Message> for DefaultDecorations {
             || (win.is_tiled() && !win.appearance_conf.clip_tiled_windows);
 
         let mut header = cosmic::widget::header_bar()
-            .title(win.last_title.clone())
             .on_drag(Message::DragStart)
             .on_close(Message::Close)
             .focused(win.window.is_activated(false))
@@ -869,6 +871,16 @@ impl Decorations<CosmicWindowInternal, Message> for DefaultDecorations {
             .on_right_click(Message::Menu)
             .is_ssd(true)
             .sharp_corners(sharp_corners);
+
+        // `title` would draw it in libcosmic's built-in font
+        if !win.last_title.is_empty() {
+            header = header.center(
+                cosmic::widget::text::heading(win.last_title.clone())
+                    .font(crate::theme::font_bold())
+                    .wrapping(Wrapping::None)
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+            );
+        }
 
         if cosmic::config::show_minimize() {
             header = header.on_minimize(Message::Minimize)

@@ -485,6 +485,7 @@ impl Program for ZoomProgram {
                 .on_press(ZoomMessage::Decrease)
                 .into(),
             widget::text(format!("{}%", (self.level * 100.).round()))
+                .font(crate::theme::font())
                 .align_y(Alignment::Center)
                 .width(Length::Shrink)
                 .into(),

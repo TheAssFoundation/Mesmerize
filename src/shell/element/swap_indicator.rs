@@ -95,7 +95,7 @@ impl Program for SwapIndicatorInternal {
                 .icon()
                 .into(),
             space().width(16).into(),
-            text::title3(fl!("swap-windows")).into(),
+            text::title3(fl!("swap-windows")).font(crate::theme::font_bold()).into(),
         ])
         .align_y(Alignment::Center)
         .apply(container)

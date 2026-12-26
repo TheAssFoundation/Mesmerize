@@ -402,7 +402,7 @@ impl Program for ContextMenu {
                     .into(),
                 Item::Submenu { title, .. } => Row::with_children([
                     space().width(16).into(),
-                    text::body(title).width(mode).into(),
+                    text::body(title).font(crate::theme::font()).width(mode).into(),
                     from_name("go-next-symbolic")
                         .size(16)
                         .prefer_svg(true)
@@ -437,6 +437,7 @@ impl Program for ContextMenu {
                             space().width(16).into()
                         },
                         text::body(title)
+                            .font(crate::theme::font())
                             .width(mode)
                             .class(if *disabled {
                                 theme::Text::Custom(|theme| {
@@ -456,6 +457,7 @@ impl Program for ContextMenu {
                     if let Some(shortcut) = shortcut.as_ref() {
                         components.push(
                             text::body(shortcut)
+                                .font(crate::theme::font())
                                 .align_x(Alignment::End)
                                 .width(Length::Shrink)
                                 .class(theme::Text::Custom(|theme| {
