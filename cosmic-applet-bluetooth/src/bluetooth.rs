@@ -112,19 +112,8 @@ pub fn bluetooth_subscription<I: 'static + Hash + Copy + Send + Sync + Debug>(
 
                 let state = bluer_state(&session_state.adapter).await;
 
-                // reconnect to paired and trusted devices
-                if state.bluetooth_enabled {
-                    for d in &state.devices {
-                        if d.paired_and_trusted()
-                            && !matches!(d.status, BluerDeviceStatus::Connected)
-                        {
-                            _ = session_state
-                                .req_tx
-                                .send(BluerRequest::ConnectDevice(d.address))
-                                .await;
-                        }
-                    }
-                }
+                // Mesmerize restores the last session's connections in ass-reconnect.
+                // Restarting an applet must not reconnect every trusted peripheral.
                 _ = output
                     .send(BluerEvent::Init {
                         sender: session_state.req_tx.clone(),
@@ -241,8 +230,6 @@ pub struct BluerDevice {
     pub address: Address,
     pub status: BluerDeviceStatus,
     pub battery_percent: Option<u8>,
-    pub is_paired: bool,
-    pub is_trusted: bool,
 }
 
 impl Eq for BluerDevice {}
@@ -276,11 +263,10 @@ const DEFAULT_DEVICE_ICON: &str = "bluetooth-symbolic";
 impl BluerDevice {
     #[inline(never)]
     pub async fn from_device(device: &bluer::Device) -> Self {
-        let (alias, name, is_paired, is_trusted, is_connected, battery_percent, icon) = futures::join!(
+        let (alias, name, is_paired, is_connected, battery_percent, icon) = futures::join!(
             device.alias().map(|res| res.ok()),
             device.name().map(|res| res.ok().flatten()),
             device.is_paired().map(Result::unwrap_or_default),
-            device.is_trusted().map(Result::unwrap_or_default),
             device.is_connected().map(Result::unwrap_or_default),
             device.battery_percentage().map(|res| res.ok().flatten()),
             device
@@ -307,14 +293,7 @@ impl BluerDevice {
             address: device.address(),
             status,
             battery_percent,
-            is_paired,
-            is_trusted,
         }
-    }
-
-    #[inline]
-    fn paired_and_trusted(&self) -> bool {
-        self.is_paired && self.is_trusted
     }
 
     #[inline]
@@ -541,7 +520,6 @@ impl BluerSessionState {
     #[inline]
     fn listen_bluetooth_power_changes(&self) {
         let tx = self.tx.clone();
-        let req_tx = self.req_tx.clone();
         let adapter_clone = self.adapter.clone();
         let wake_up_discover_tx = self.wake_up_discover_tx.clone();
         let _handle: JoinHandle<anyhow::Result<()>> = spawn(async move {
@@ -560,11 +538,6 @@ impl BluerSessionState {
                     bluetooth_enabled: status,
                 };
                 if power_changed && state.bluetooth_enabled {
-                    for d in &state.devices {
-                        if d.paired_and_trusted() {
-                            _ = req_tx.send(BluerRequest::ConnectDevice(d.address)).await;
-                        }
-                    }
                     _ = wake_up_discover_tx.send(()).await;
                 }
                 let _ = tx.send(BluerSessionEvent::ChangesProcessed(state)).await;
@@ -574,7 +547,6 @@ impl BluerSessionState {
 
     #[inline]
     fn process_changes(&mut self) {
-        let req_tx = self.req_tx.clone();
         let tx = self.tx.clone();
         let Some(mut wake_up) = self.wake_up_discover_rx.take() else {
             tracing::error!("Failed to take wake up channel");
@@ -622,17 +594,6 @@ impl BluerSessionState {
                                         {
                                             devices =
                                                 build_device_list(Vec::new(), &adapter_clone).await;
-                                            for d in devices.iter().filter(|d| {
-                                                d.paired_and_trusted()
-                                                    && !matches!(
-                                                        d.status,
-                                                        BluerDeviceStatus::Connected
-                                                    )
-                                            }) {
-                                                _ = req_tx
-                                                    .send(BluerRequest::ConnectDevice(d.address))
-                                                    .await;
-                                            }
                                         }
                                         bluer::AdapterEvent::DeviceRemoved(address)
                                             if devices.iter().any(|d| d.address == address) =>
