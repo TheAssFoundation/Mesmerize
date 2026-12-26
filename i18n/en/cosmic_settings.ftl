@@ -729,6 +729,7 @@ auto-fsr = Auto FSR
     .active = Active
     .last = Not active. Last used for:
     .numbers = { $app }: { $source } to { $target }, { $ms } ms per picture
+    .sizes = { $app }: { $source } to { $target }
     .native = { $app } already runs at { $target }, so there is nothing to enlarge
     .colour = { $app } uses a color format FSR cannot take
     .failed = Unavailable for { $app }: { $reason }

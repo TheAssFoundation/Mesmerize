@@ -2310,14 +2310,14 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
                 ));
                 let size = |(w, h): (u32, u32)| format!("{w} × {h}");
                 let numbers = || {
-                    fl!(
-                        "auto-fsr",
-                        "numbers",
-                        app = status.app.clone(),
-                        source = size(status.source),
-                        target = size(status.target),
-                        ms = format!("{:.1}", status.gpu_ms)
-                    )
+                    let (app, source, target) = (status.app.clone(), size(status.source), size(status.target));
+                    if status.gpu_ms > 0.0 {
+                        let ms = format!("{:.1}", status.gpu_ms);
+                        fl!("auto-fsr", "numbers", app = app, source = source, target = target, ms = ms)
+                    } else {
+                        // the time of a picture is known with the next one
+                        fl!("auto-fsr", "sizes", app = app, source = source, target = target)
+                    }
                 };
                 let now = match status.state.as_str() {
                     "active" => format!("{}\n{}", fl!("auto-fsr", "active"), numbers()),
