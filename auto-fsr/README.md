@@ -1,11 +1,15 @@
-# Auto FSR (research)
+# Auto FSR
 
-FSR 4.1.2 ML on the desktop for fullscreen games and video. Not in the compositor yet; nothing here is installed.
-Written with AI assistance (Claude).
+AMD FSR 4.1.2 (machine learning) in the Mesmerize desktop: fullscreen games and video below the screen's resolution are
+enlarged by it. No Gamescope, no launch flags. Settings > Displays > Auto FSR has a switch for games and one for video.
+How it works, what it can and cannot do, and how to test it: [docs/AUTO-FSR.md](docs/AUTO-FSR.md). Measurements of the
+method: [docs/FINDINGS.md](docs/FINDINGS.md). Written with AI assistance (Claude).
 
-- `lab/` measures upscalers against a 4K reference: `fsrlab.cpp`, the shaders (test scene, motion estimation), `compare.sh`.
-- `docs/FINDINGS.md` has the audit, the numbers and what they mean.
+- `service/` the upscaler, a process of its own (MIT). `common/` its shaders and FSR calls, shared with `lab/`.
+- `session/` the switch's other half: Windows games start on Wayland.
+- `tests/` the desktop tests, offscreen. `lab/` measures upscalers against a 4K reference.
+- The compositor's side is `src/backend/render/auto_fsr.rs` in cosmic-comp, the page is `pages/display/auto_fsr.rs` in
+  cosmic-settings (patches in `packaging/mesmerize-cosmic-hdr/`). Package: `packaging/mesmerize-auto-fsr/`.
 
-Build: `cmake -S lab -B OUT -DBRIDGE=ffx-vk-linux-source -DBRIDGE_BUILD=its-build`. The bridge is
-[ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) (MIT) e1d5a41 with `Native/ffx-vk-linux-rdna4.patch` from
-fsr4-unreal-linux. AMD's signed DLLs come from the FidelityFX SDK 2.4.0 and are never modified.
+The bridge is [ffx-vk-linux](https://github.com/DuIslingr/ffx-vk-linux) (MIT) e1d5a41 with `Native/ffx-vk-linux-rdna4.patch`
+from fsr4-unreal-linux. AMD's signed DLL comes from the FidelityFX SDK 2.4.0 and is never modified.

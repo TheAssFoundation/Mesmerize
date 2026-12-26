@@ -44,3 +44,8 @@ Film (Sintel, 1080p-class to 4K): universal FSR 4 is level with Catmull-Rom in b
 ## Limits of this study
 One synthetic scene and two film shots. The scene has 1 sample per pixel, no temporal anti-aliasing and no motion blur. PSNR and SSIM
 do not see everything the eye does. The jitter rows draw the scene without a HUD, as a layer that only moves 3D passes would.
+
+## Afterwards: in the desktop
+The motion estimate was made 40 % cheaper at the same scores (2.5 to 2.9 ms at 1080p). Through the compositor, with the picture moving:
+SSIM .9613 against .9258 for stretching, PSNR 28.3 against 27.5 dB; at 1440p to 4K both are level in PSNR (41.6 and 41.9).
+The owner decided: one switch for games, one for video, nothing else; and Windows games go to Wayland with the first. See AUTO-FSR.md.

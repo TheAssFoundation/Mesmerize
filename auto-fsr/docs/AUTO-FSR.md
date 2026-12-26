@@ -1,0 +1,55 @@
+# Auto FSR: how it works
+
+## Use
+Settings > Displays > Auto FSR: **Games**, **Video**. In the game, choose a resolution below the screen's. The page tells what is
+being done: active with both sizes and the time per picture, waiting, already native, or why not. Extra sharpness and a choice
+per application are below. Off is the default; off means no process, no memory, no cost.
+
+| Program | Enlarged by FSR |
+|---|---|
+| Games on Wayland (SDL, Proton with its Wayland driver) | yes |
+| Native X11 games that change the resolution | yes: the desktop gives their window the size of the mode they chose |
+| Windows games over X11 | no: Wine enlarges the picture itself before the desktop sees it. Therefore the Games switch starts Proton on Wayland |
+| Valve's own Proton | no: it has no Wayland support. GE-Proton and Proton-CachyOS have |
+| mpv with `--vo=dmabuf-wayland` | yes |
+| mpv with its default output, most browsers and players | no: they scale the film themselves and hand over a full-size picture |
+
+HDR: PQ (HDR10) and linear (scRGB) pictures are enlarged in PQ; HLG is not taken. Windows games get HDR only on Wayland; GE-Proton
+and Proton-CachyOS then offer it by themselves while the display is in HDR. Nothing is forced. Auto HDR works on the enlarged picture.
+
+`PROTON_ENABLE_WAYLAND` is set by `/usr/lib/cosmic-hdr/mesmerize-game-env`: at login for everything, and again when Mesmerize's
+Steam starter starts Steam. A value of the user's own wins.
+
+## Inside
+1. While a fullscreen window's surface element is made, `auto_fsr::picture` decides: a switch is on, the size is worth it (at least
+   a fifth more pixels, at most 4x per side), the size has been stable for 250 ms, the window is opaque.
+2. It starts `mesmerize-upscaler`, a process per surface (at most two), and shares GPU images with it: 2 for input, 4 for output,
+   10 bits (DMA-BUF), with fences. AMD's library is closed and the compositor is GPL: they share pictures, never an address space.
+3. A new picture is copied into an input image on the GPU. The helper estimates motion against the last one (compute shaders), runs FSR
+   on a compute-only queue and answers. The desktop goes on drawing the last finished picture and is woken by the new one. No thread
+   that draws waits, and no pixel passes the CPU.
+4. The enlarged picture replaces the surface's texture, so colour management, Auto HDR, the pointer, popups and messages are as before,
+   at the screen's own resolution.
+
+Failures end in the picture being stretched as before. A helper that dies is started once more; one that answers nothing for 750 ms is
+ended. It also ends with the window, with the switch, and after 5 s in which the window is not drawn.
+
+## Cost (RX 9070 XT, RADV 26.3.3, 1080p to 4K)
+About 6 ms of GPU time per picture (3 ms FSR, 3 ms motion), 301 MiB of video memory, and one picture-time of about 6 ms more delay.
+At 60 pictures a second the GPU was 45 % busy instead of 13 %. By calculation it takes about 70 % at 120 a second (not measured): a heavy game will then
+run slower with it than without. Its place is games held back by resolution, and films.
+
+## What to expect of the picture
+FSR normally gets motion, depth and sub-pixel jitter from the game. A desktop has only the finished picture, so motion is estimated and
+jitter does not exist. In motion it is clearly sharper than plain stretching (SSIM .961 against .926 in the desktop test). On a
+still picture the gain is small. Edges of moving things can look slightly wavy. **A game with FSR 4 built in looks better with that,
+at native output**; `PROTON_FSR4_UPGRADE=1` remains the best choice there.
+FSR 3.1.6 without the game's data was worse than stretching and is not offered.
+
+## Tests (offscreen; nothing on the desktop is touched)
+`tests/nested.sh COMPOSITOR UPSCALER FSR_FOLDER CLIENTS OUT SCRIPT` with `basic.sh`, `hard.sh` (window closed, helper killed and hung,
+native size, switches, per-app, two at once), `pace.sh`, `overlay.sh` (Auto HDR, sharpness, message above), `mouse.sh`.
+`service/tests/smoke.py` drives the helper alone. `session/test.sh` tests the Proton switch.
+
+Variables: `MESMERIZE_UPSCALER`, `MESMERIZE_FSR_LIBRARY` name another helper and library folder. Compositor log:
+`RUST_LOG=cosmic_comp::backend::render::auto_fsr=debug`. Store: `~/.config/cosmic/net.mesmerize.AutoFsr/v1/`.
