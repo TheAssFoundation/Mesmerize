@@ -38,8 +38,10 @@ use super::{
 
 /// Not drawn for this long (another workspace, minimized): the upscaler ends and its memory is free.
 const UNUSED: Duration = Duration::from_secs(5);
-/// How long it may take to start, and to finish a picture.
-const PATIENCE: Duration = Duration::from_secs(5);
+/// How long it may take to start. The first time the driver compiles FSR's shaders, about a second here.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// How long it may take to finish a picture. The last one stands on the screen meanwhile.
+const STUCK: Duration = Duration::from_millis(750);
 /// A picture that was replaced may still be read by a frame on its way to the screen.
 const READ_OUT: Duration = Duration::from_millis(12);
 
@@ -58,7 +60,8 @@ enum Use {
 #[derive(Debug)]
 struct Images {
     dmabufs: Vec<Dmabuf>,
-    inputs: [bool; INPUTS],
+    /// The upscaler has it since.
+    inputs: [Option<Instant>; INPUTS],
     outputs: [Use; OUTPUTS],
     latest: Option<(usize, usize)>,
     memory_mib: u32,
@@ -68,7 +71,7 @@ struct Images {
 impl Images {
     /// An input the upscaler is done with and an output nothing reads any more, the one unused for longest.
     fn free(&self, now: Instant) -> Option<(usize, usize)> {
-        let input = self.inputs.iter().position(|busy| !busy)?;
+        let input = self.inputs.iter().position(Option::is_none)?;
         let (output, _) = self
             .outputs
             .iter()
@@ -87,7 +90,7 @@ impl Images {
         {
             self.outputs[old] = Use::Free(now + READ_OUT);
         }
-        self.inputs[input] = false;
+        self.inputs[input] = None;
         self.outputs[output] = Use::Shown;
         self.latest = Some((output, next_serial()));
     }
@@ -97,6 +100,8 @@ impl Images {
 enum Phase {
     Starting,
     Running(Images),
+    /// Ended because nothing was drawn with it.
+    Ended,
     Failed(String),
 }
 
@@ -110,7 +115,7 @@ struct Shared {
 impl Shared {
     fn fail(&self, reason: String) {
         let mut phase = self.phase.lock().unwrap();
-        if !matches!(*phase, Phase::Failed(_)) {
+        if !matches!(*phase, Phase::Failed(_) | Phase::Ended) {
             *phase = Phase::Failed(reason);
         }
         drop(phase);
@@ -170,12 +175,12 @@ impl Stream {
                 let started = Instant::now();
                 match spawn(&program, &library, node.minor(), theirs) {
                     Ok(child) => {
-                        let reason = match listen(&for_thread, config, &modifiers, node, started) {
-                            Ok(()) => String::from("not needed any more"),
-                            Err(reason) => reason,
-                        };
-                        debug!(reason, "Auto FSR: upscaler ends");
-                        for_thread.fail(reason);
+                        let result = listen(&for_thread, config, &modifiers, node, started);
+                        debug!(?result, "Auto FSR: upscaler ends");
+                        if result.is_ok() {
+                            *for_thread.phase.lock().unwrap() = Phase::Ended;
+                        }
+                        for_thread.fail(result.err().unwrap_or_default());
                         end(child);
                     }
                     Err(err) => for_thread.fail(format!("{program}: {err}")),
@@ -200,6 +205,11 @@ impl Stream {
         }
     }
 
+    /// It ended because the surface was not drawn for a while.
+    pub fn ended(&self) -> bool {
+        matches!(*self.shared.phase.lock().unwrap(), Phase::Ended)
+    }
+
     pub fn fail(&self, reason: String) {
         self.shared.fail(reason);
     }
@@ -221,7 +231,7 @@ impl Stream {
             let _ = drawn.wait();
         }
         if let Phase::Running(images) = &mut *self.shared.phase.lock().unwrap() {
-            images.inputs[input] = true;
+            images.inputs[input] = Some(Instant::now());
             images.outputs[output] = Use::Busy;
         }
         let milliseconds = elapsed.map_or(16.7, |elapsed| elapsed.as_secs_f32() * 1000.0);
@@ -352,7 +362,12 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
     send(socket, &protocol::setup(config.source, config.target, config.pq, modifiers), None)
         .map_err(|err| format!("the upscaler did not start: {err}"))?;
     loop {
-        if !readable(socket, Duration::from_secs(1)) {
+        if !readable(socket, Duration::from_millis(250)) {
+            if let Phase::Running(images) = &*shared.phase.lock().unwrap()
+                && images.inputs.iter().flatten().any(|since| since.elapsed() > STUCK)
+            {
+                return Err("the upscaler does not answer".into());
+            }
             let starting = matches!(*shared.phase.lock().unwrap(), Phase::Starting);
             if starting && started.elapsed() > PATIENCE {
                 return Err("the upscaler did not get ready".into());
@@ -385,7 +400,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
                 if matches!(*phase, Phase::Starting) {
                     *phase = Phase::Running(Images {
                         dmabufs,
-                        inputs: [false; INPUTS],
+                        inputs: [None; INPUTS],
                         outputs: [Use::Free(started); OUTPUTS],
                         latest: None,
                         memory_mib,
@@ -395,7 +410,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
             }
             Message::Queued { input, output, gpu_ms } => {
                 if let Some(fence) = fds.first()
-                    && !readable(fence.as_fd(), PATIENCE)
+                    && !readable(fence.as_fd(), STUCK)
                 {
                     return Err("the GPU did not finish a picture".into());
                 }
@@ -418,7 +433,7 @@ mod tests {
     fn images(now: Instant) -> Images {
         Images {
             dmabufs: Vec::new(),
-            inputs: [false; INPUTS],
+            inputs: [None; INPUTS],
             outputs: [Use::Free(now); OUTPUTS],
             latest: None,
             memory_mib: 0,
@@ -439,7 +454,7 @@ mod tests {
             for (old, replaced) in &shown {
                 assert!(*old != output || now >= *replaced + READ_OUT);
             }
-            i.inputs[input] = true;
+            i.inputs[input] = Some(now);
             i.outputs[output] = Use::Busy;
             let done = now + Duration::from_micros(7000);
             if let Some((latest, _)) = i.latest {
@@ -456,7 +471,7 @@ mod tests {
         let mut i = images(now);
         for _ in 0..INPUTS {
             let (input, output) = i.free(now).unwrap();
-            i.inputs[input] = true;
+            i.inputs[input] = Some(now);
             i.outputs[output] = Use::Busy;
         }
         assert_eq!(i.free(now), None);
