@@ -15,7 +15,7 @@ use smithay::{
 use tracing::warn;
 
 use crate::backend::render::{
-    color,
+    auto_fsr, color,
     element::AsGlowRenderer,
     wayland::{blur_effect::BlurElement, clipped_surface::ClippedSurfaceRenderElement},
 };
@@ -115,11 +115,19 @@ pub fn push_render_elements_from_surface_tree<R>(
                             // surfaces with an image description need the colour
                             // stage of the clipping shader, on every kind of output
                             let color = color::surface_color(states, surface.current_commit());
+                            // Mesmerize Auto FSR: a fullscreen game or video enlarged by FSR
+                            let upscaled = if clip {
+                                None
+                            } else {
+                                let decode = color.as_ref().and_then(|color| color.decode);
+                                auto_fsr::picture(renderer, states, &surface, scale, decode)
+                            };
                             let elem: SurfaceRenderElement<R> =
-                                if clip || color.is_some() || converted {
+                                if clip || color.is_some() || converted || upscaled.is_some() {
                                     ClippedSurfaceRenderElement::new(
                                         renderer, surface, scale, geometry, radii, clip, color,
                                     )
+                                    .with_picture(upscaled)
                                     .into()
                                 } else {
                                     surface.into()

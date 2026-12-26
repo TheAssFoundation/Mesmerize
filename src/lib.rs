@@ -197,6 +197,9 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
     if let Err(err) = theme::watch_theme(event_loop.handle()) {
         warn!(?err, "Failed to watch theme");
     }
+    if let Err(err) = backend::render::auto_fsr::watch(event_loop.handle()) {
+        warn!(?err, "Failed to set up Auto FSR");
+    }
     if let Err(err) = utils::term_signal::watch(&event_loop.handle()) {
         warn!(?err, "Failed to watch termination signals");
     }
