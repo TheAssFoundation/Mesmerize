@@ -12,18 +12,19 @@ test ! -e "$D"
 L=${XDG_RUNTIME_DIR:-/tmp}/mesmerize-build.lock
 if [ "${MESMERIZE_BUILD_LOCK:-1}" != 0 ]; then
   exec 9>>"$L"
-  flock -n 9 || { echo "waiting for another build: $(cat "$L" 2>/dev/null | tail -1)"; flock 9; }
+  flock -n 9 || "$M/scripts/step" --usual 1800 "Waiting for another build to finish" -- flock 9
   echo "$n-$V-$R pid $$ since $(date +%T)" > "$L"
 fi
 mkdir -p /tmp/opencode "$D"
-w=$(mktemp -d "/dev/shm/mz-pkg-$n.XXXXXX"); trap 'rm -rf -- "$w"' EXIT
+w=$(mktemp -d "/dev/shm/mz-pkg-$n.XXXXXX"); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE)" = tmpfs ]
-mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; find -L "$S" -maxdepth 1 -type f -exec cp {} "$w/pkgb/" \;
+mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; cp -rL "$S/." "$w/pkgb/"
 cd "$w/pkgb"; start=$(date +%s)
-systemd-run --user --scope --unit="mz-pkg-$n-$$" -q -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=12G \
+"$M/scripts/step" --stages build --usual 30 --log "$D/makepkg-console.log" "Preparing $n" -- \
+  systemd-run --user --scope --unit="mz-pkg-$n-$$" -q -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=12G \
   env BUILDDIR="$w/build" SRCDEST="$w/src" PKGDEST="$D" LOGDEST="$D" CARGO_HOME="$w/cargo" TMPDIR="$w/tmp" \
-      CARGO_BUILD_JOBS=8 GIT_TERMINAL_PROMPT=0 ${MESMERIZE_REPO:+MESMERIZE_REPO="$MESMERIZE_REPO"} ${MESMERIZE_PAINTINGS:+MESMERIZE_PAINTINGS="$MESMERIZE_PAINTINGS"} makepkg -f --noconfirm -L > "$D/makepkg-console.log" 2>&1 \
-  || { echo "makepkg failed"; tail -40 "$D/makepkg-console.log"; exit 1; }
+      CARGO_BUILD_JOBS=8 CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80 GIT_TERMINAL_PROMPT=0 ${MESMERIZE_REPO:+MESMERIZE_REPO="$MESMERIZE_REPO"} ${MESMERIZE_PAINTINGS:+MESMERIZE_PAINTINGS="$MESMERIZE_PAINTINGS"} makepkg -f --noconfirm -L \
+  || { echo "makepkg failed"; exit 1; }
 echo "makepkg $(( $(date +%s) - start )) s"
 grep -hE 'test result' "$D"/*-check.log 2>/dev/null || true
 cd "$D" && sha256sum ./*.pkg.tar.zst

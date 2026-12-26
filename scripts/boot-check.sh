@@ -7,6 +7,11 @@
 # ordering cycle, and core dumps since boot.
 # Usage: scripts/boot-check.sh [-b N]   (N as in journalctl: 0 this boot, -1 the one before)
 set -u
+if [ -z "${MESMERIZE_ALIVE:-}" ]; then     # never silent, also when only this file was copied somewhere
+  for s in "$(dirname "$0")/step" "$HOME/Documents/Mesmerize/scripts/step" /usr/bin/mesmerize-step; do
+    [ ! -x "$s" ] || MESMERIZE_ALIVE=1 exec "$s" --verbose "Checking this boot" -- bash "$0" "$@"
+  done
+fi
 boot=0; [ "${1:-}" = -b ] && boot=$2
 echo "== errors this boot (journalctl -b $boot -p 3)"
 journalctl -b "$boot" -p 3 --no-pager

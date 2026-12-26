@@ -2,6 +2,7 @@
 # Tests of the maintenance scripts against throw-away Git fixtures in RAM. Touches neither this repository's refs nor
 # any remote. Run after changing scripts/release-tag.sh, scripts/verify-patches.sh or the retired upstream scripts.
 set -uo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || MESMERIZE_ALIVE=1 exec "$(dirname "$0")/step" --verbose "Testing the maintenance scripts" -- bash "$0" "$@"   # never silent
 M=$(cd "$(dirname "$0")/.." && pwd); mkdir -p /tmp/opencode
 W=$(mktemp -d /dev/shm/mz-maint.XXXXXX 2>/dev/null || mktemp -d /tmp/opencode/mz-maint.XXXXXX); trap 'rm -rf -- "$W"' EXIT
 pass=0; fail=0
@@ -13,7 +14,7 @@ G(){ git -c user.name=t -c user.email=t@localhost -c commit.gpgsign=false -c ini
 
 # ---- fixture: a bare "authoritative" remote and a clone that carries the scripts
 G init -q --bare "$W/remote.git"; G init -q "$W/work"; cd "$W/work"
-mkdir -p scripts packaging; cp "$M/scripts/release-tag.sh" "$M/scripts/verify-patches.sh" scripts/
+mkdir -p scripts packaging; cp -L "$M/scripts/release-tag.sh" "$M/scripts/verify-patches.sh" "$M/scripts/step" scripts/
 echo one > file; G add -A; G commit -qm one; G remote add origin "$W/remote.git"; G push -q origin main
 export MESMERIZE_ORIGIN="$W/remote.git" MESMERIZE_SKIP_SERIES=1
 R=scripts/release-tag.sh; tags(){ git ls-remote --tags origin | wc -l; }
@@ -47,7 +48,7 @@ unset MESMERIZE_ORIGIN MESMERIZE_SKIP_SERIES
 # ---- fixture: patch series
 cd "$W"; G init -q up; cd up; printf 'a\nb\nc\n' > f; G add -A; G commit -qm base; base=$(git rev-parse HEAD)
 printf 'a\nB\nc\n' > f; G commit -qam p1; printf 'a\nB\nC\n' > f; G commit -qam p2; tree=$(git rev-parse 'HEAD^{tree}')
-mk(){ rm -rf "$W/repo"; mkdir -p "$W/repo/scripts" "$W/repo/packaging/s"; cp "$M/scripts/verify-patches.sh" "$W/repo/scripts/"; cp -r "$W/up" "$W/repo/up"
+mk(){ rm -rf "$W/repo"; mkdir -p "$W/repo/scripts" "$W/repo/packaging/s"; cp -L "$M/scripts/verify-patches.sh" "$M/scripts/step" "$W/repo/scripts/"; cp -r "$W/up" "$W/repo/up"
       G -C "$W/up" format-patch -q -o "$W/repo/packaging/s" "$base"; printf 's\tfile://%s\t%s\tpackaging/s\tup\t%s\n' "$W/up" "$base" "${1:-$tree}" > "$W/repo/packaging/series.tsv"; }
 V(){ "$W/repo/scripts/verify-patches.sh" "$@"; }
 mk; expect "a good series passes" 0 "PASS  s" V

@@ -3,6 +3,7 @@
 # rebuilding the compositor: repack-hdr.sh HDR_PACKAGE SETTINGS_PACKAGE HDR_APPLET PKGREL SETTINGS_COMMIT OUT_DIR
 # Everything else in the package stays byte-identical (checked).
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || [ ! -x "${0%/*}/../../scripts/step" ] || MESMERIZE_ALIVE=1 exec "${0%/*}/../../scripts/step" --verbose "Repacking the HDR package" -- bash "$0" "$@"
 hdr=$(readlink -f "$1") settings=$(readlink -f "$2") applet=$(readlink -f "$3") rel=$4 commit=$5 out=$6
 [ ! -e "$out" ] || { echo "refusing: $out exists" >&2; exit 1; }
 mkdir -p "$out"; out=$(readlink -f "$out")

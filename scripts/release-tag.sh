@@ -10,6 +10,7 @@
 # authoritative repository, uncommitted tracked changes, failing patch series. To replace a published tag, the owner
 # does it by hand; this script will not.
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || MESMERIZE_ALIVE=1 exec "$(dirname "$0")/step" --verbose "Checking the release" -- bash "$0" "$@"   # never silent
 EXPECT=${MESMERIZE_ORIGIN:-https://github.com/TheAssFoundation/Mesmerize.git}   # the fixture test overrides this
 cd "$(dirname "$0")/.."
 ver=${1:-}; mode=${2:-preflight}

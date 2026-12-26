@@ -8,6 +8,7 @@
 #
 # Prints the makepkg line that builds the package from NEWDIR.
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || MESMERIZE_ALIVE=1 exec "$(dirname "$0")/step" --capture --usual 60 "Rebuilding the HDR source from the patches" -- bash "$0" "$@"
 M=$(cd "$(dirname "$0")/.." && pwd); D=${1:?new folder for the source repository}; test ! -e "$D"
 declare -A ENV=([hdr-top]=COSMIC_HDR_TOP [hdr-cosmic-comp]=COSMIC_HDR_COMP [hdr-smithay]=COSMIC_HDR_SMITHAY [hdr-cosmic-settings]=COSMIC_HDR_SETTINGS)
 git init -q "$D"; D=$(cd "$D" && pwd); line="COSMIC_HDR_REPO=file://$D"; declare -A NEW; found=0

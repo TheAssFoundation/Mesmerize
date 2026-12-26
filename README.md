@@ -142,6 +142,7 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 | `mesmerize-cosmic-files` | 1:1.12.0.mz3 | Live wallpaper menu on the desktop; "Copy path" always in the right-click menu; desktop icons no longer crash when the display scale changes |
 | `cosmic-ext-flux-git` ([recipe](packaging/mesmerize-cosmic-ext-flux)) | 3.1.1.r34.cc9897d-7 | Flux video wallpaper: no crash on a display scale change, cross-fade (0.5 s) from the first frame of the new video, drawn per video frame instead of per display refresh; the applet's popup is glass |
 | `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz3, 8.3.6.mz1 | Desktop clipboard keys in the terminal; numbered command output |
+| [`mesmerize-update`](packaging/mesmerize-update) | 0.1.1 | Updates with every step visible: arch-update (unchanged) with a line, a spinner and the seconds for everything that takes time; also the wrapper all Mesmerize scripts use |
 | [`mesmerize-desktop-basics`](packaging/mesmerize-desktop-basics) | 0.1.1 | Firewall (nothing from outside but Steam streaming on the home network), warnings about failing disks, news about firmware updates (never installed by itself), a password store for apps, GameMode |
 | [`mesmerize-canon-lbp`](packaging/mesmerize-canon-lbp) | 5.10 | Recipe for Canon's LBP printer driver, fetched from Canon |
 

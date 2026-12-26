@@ -16,5 +16,5 @@ upscalers() { pgrep -c -P "$(sed -n 's/^compositor pid \([0-9]*\).*/\1/p' "$OUT/
 I
 chmod +x "$D/client.sh"; echo "sleep ${SECONDS_:-20}" > "$D/steps"
 COSMIC_X11_SIZE=${OUT_W:-3840}x${OUT_H:-2160} COMP_RUST_LOG=${COMP_RUST_LOG:-warn,cosmic_comp::backend::render::auto_fsr=debug} OUT_W=${OUT_W:-3840} OUT_H=${OUT_H:-2160} PAGE=- XDISPLAY_NUM=${XDISPLAY_NUM:-71} XRESIZE=$T/xresize NESTED_HOST=headless \
- bash "$M/upstream/cosmic-hdr/packaging/arch-mesmerize/nested-settings-test.sh" "$1" "$D/client.sh" "$T/shot" "$T/eipointer" "$D/steps" "$O" > /dev/null 2>&1
+ "$M/scripts/step" --usual $((${SECONDS_:-20} + 20)) "Running $(basename "$6") on an invisible desktop" -- bash "$M/upstream/cosmic-hdr/packaging/arch-mesmerize/nested-settings-test.sh" "$1" "$D/client.sh" "$T/shot" "$T/eipointer" "$D/steps" "$O"
 cat "$O/script.log"; [ -e "$O/done" ] || echo "SCRIPT DID NOT FINISH"; grep -a auto_fsr "$O/comp.log"; echo "panics: $(grep -ac panicked "$O/comp.log")"

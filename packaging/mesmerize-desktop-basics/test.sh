@@ -2,6 +2,7 @@
 # Tests of mesmerize-desktop-basics; no root, nothing of the real system is changed.
 # The firewall is tried between two "computers" in a private network namespace.
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || [ ! -x "${0%/*}/../../scripts/step" ] || MESMERIZE_ALIVE=1 exec "${0%/*}/../../scripts/step" --verbose "Testing the desktop basics" -- bash "$0" "$@"
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = inside ]; then
   t=$2

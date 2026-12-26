@@ -12,6 +12,7 @@
 #
 # Exit status 0 only if every selected series passes. A missing, misnumbered or failing patch is an error, never skipped.
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || MESMERIZE_ALIVE=1 exec "$(dirname "$0")/step" --verbose "Checking the patches" -- bash "$0" "$@"   # never silent
 M=$(cd "$(dirname "$0")/.." && pwd); T=$M/packaging/series.tsv
 fetch=0; apply_to=''; want=(); record=0
 while [ $# -gt 0 ]; do case $1 in

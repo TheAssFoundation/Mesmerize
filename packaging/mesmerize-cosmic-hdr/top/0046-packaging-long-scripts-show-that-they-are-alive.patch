@@ -1,0 +1,138 @@
+From 043aadbb36930e00cdded687a7cd1954f9e912c8 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 07:24:19 -0500
+Subject: [PATCH] packaging: long scripts show that they are alive
+
+A step that can stay silent for more than two seconds shows a spinner with
+the seconds, through Mesmerize's mesmerize-step when it is there. Without a
+terminal or without the wrapper nothing changes.
+
+Assisted-by: Claude (Anthropic)
+---
+ packaging/arch-mesmerize/alive.sh                | 14 ++++++++++++++
+ packaging/arch-mesmerize/build-in-ram.sh         | 12 ++++++++----
+ packaging/arch-mesmerize/nested-cursor-test.sh   |  1 +
+ packaging/arch-mesmerize/nested-settings-test.sh |  1 +
+ packaging/ci/test-hdr.sh                         |  1 +
+ tools/kms-guest-test.sh                          |  1 +
+ 6 files changed, 26 insertions(+), 4 deletions(-)
+ create mode 100644 packaging/arch-mesmerize/alive.sh
+
+diff --git a/packaging/arch-mesmerize/alive.sh b/packaging/arch-mesmerize/alive.sh
+new file mode 100644
+index 000000000..e2f5e9379
+--- /dev/null
++++ b/packaging/arch-mesmerize/alive.sh
+@@ -0,0 +1,14 @@
++# SPDX-License-Identifier: GPL-3.0-only
++# Sourced at the top of a script that can stay silent for long, after ALIVE='what it does':
++# on a terminal the script starts again under Mesmerize's step wrapper (packaging/mesmerize-update in the Mesmerize
++# repository), which shows its output as before and a spinner with the seconds whenever nothing is printed.
++# Without a terminal, or without the wrapper, nothing changes.
++# STEP is the wrapper, or empty.
++_here=$(dirname "$(readlink -f "$0")")
++STEP=
++for _s in "$_here/../../../../scripts/step" "$_here/../../../scripts/step" /usr/bin/mesmerize-step; do
++  if [ -x "$_s" ]; then STEP=$_s; break; fi
++done
++if [ -z "${MESMERIZE_ALIVE:-}" ] && [ -n "$STEP" ] && [ -n "${ALIVE:-}" ] && [ -t 1 ]; then
++  MESMERIZE_ALIVE=1 exec "$STEP" --verbose "$ALIVE" -- "$(readlink "/proc/$$/exe")" "$0" "$@"
++fi
+diff --git a/packaging/arch-mesmerize/build-in-ram.sh b/packaging/arch-mesmerize/build-in-ram.sh
+index 26ffa70a8..b55d79def 100755
+--- a/packaging/arch-mesmerize/build-in-ram.sh
++++ b/packaging/arch-mesmerize/build-in-ram.sh
+@@ -11,18 +11,21 @@ REPO=$(git -C "$HERE" rev-parse --show-toplevel)
+ OUT=${1:?usage: build-in-ram.sh OUTDIR}
+ [ ! -e "$OUT" ] || { echo "refusing: $OUT exists" >&2; exit 1; }
+ work=$(mktemp -d /dev/shm/mesmerize-cosmic-hdr-build.XXXXXX)
+-trap 'rm -rf -- "$work"' EXIT
++trap '${STEP:+"$STEP" --protect --after 1 --usual 10 "Clearing the memory it used" --} rm -rf -- "$work" || rm -rf -- "$work"' EXIT
++. "$HERE/alive.sh"      # sets STEP; every phase of the build becomes a line of its own
+ [ "$(findmnt -T "$work" -n -o FSTYPE)" = tmpfs ] || { echo "$work is not tmpfs" >&2; exit 1; }
+ mkdir -p "$OUT.partial"
+ unit=mesmerize-cosmic-hdr-build-$$
+ echo "unit: $unit  work: $work"
+ cp "$HERE/PKGBUILD" "$HERE/mesmerize-cosmic-hdr.install" "$work/"
++mkdir -p "$work/logs"
+ status=0
++${STEP:+"$STEP" --stages build --usual 120 --log "$OUT.partial/console.log" "Preparing the build" --} \
+ systemd-run --user --scope --unit="$unit" -q -p MemoryHigh=44G -p MemoryMax=51G -p MemorySwapMax=16G \
+   /usr/bin/env -i PATH=/usr/bin:/bin TERM=dumb LANG=C.UTF-8 \
+     HOME="$work/home" XDG_CACHE_HOME="$work/home/.cache" XDG_CONFIG_HOME="$work/home/.config" \
+     XDG_DATA_HOME="$work/home/.local/share" XDG_STATE_HOME="$work/home/.local/state" \
+-    TMPDIR="$work/tmp" CARGO_HOME="$work/cargo" CARGO_BUILD_JOBS=4 GIT_TERMINAL_PROMPT=0 \
++    TMPDIR="$work/tmp" CARGO_HOME="$work/cargo" CARGO_BUILD_JOBS=4 CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80 GIT_TERMINAL_PROMPT=0 \
+     BUILDDIR="$work/build" SRCDEST="$work/srcdest" PKGDEST="$work/pkgdest" LOGDEST="$work/logs" \
+     COSMIC_HDR_REPO="file://$REPO" WORK="$work" \
+   /usr/bin/bash -se <<'BUILD' || status=$?
+@@ -30,7 +33,7 @@ set -euo pipefail
+ mkdir -p "$HOME" "$TMPDIR" "$CARGO_HOME" "$BUILDDIR" "$SRCDEST" "$PKGDEST" "$LOGDEST"
+ cd "$WORK"
+ start=$(date +%s)
+-makepkg --cleanbuild --log --noconfirm > "$LOGDEST/makepkg-console.log" 2>&1
++makepkg --cleanbuild --log --noconfirm 2>&1 | tee "$LOGDEST/makepkg-console.log"
+ echo "makepkg seconds: $(( $(date +%s) - start ))" > "$LOGDEST/timing.txt"
+ src="$BUILDDIR/mesmerize-cosmic-hdr/src"
+ export PKG_CONFIG_PATH="$src/ldi-prefix/lib/pkgconfig"
+@@ -38,7 +41,8 @@ export RUSTFLAGS="-L native=$src/ldi-prefix/lib"
+ cd "$src/cosmic-hdr"
+ for suite in cpu mesa; do
+   t=$(date +%s); rc=0
+-  sh packaging/ci/test-hdr.sh "$suite" > "$LOGDEST/test-hdr-$suite.log" 2>&1 || rc=$?
++  echo "mesmerize-step: Testing the compositor ($suite)"
++  sh packaging/ci/test-hdr.sh "$suite" 2>&1 | tee "$LOGDEST/test-hdr-$suite.log" || rc=$?
+   echo "test-hdr $suite exit $rc seconds $(( $(date +%s) - t ))" >> "$LOGDEST/timing.txt"
+ done
+ BUILD
+diff --git a/packaging/arch-mesmerize/nested-cursor-test.sh b/packaging/arch-mesmerize/nested-cursor-test.sh
+index 8d137e5be..6a495cd90 100755
+--- a/packaging/arch-mesmerize/nested-cursor-test.sh
++++ b/packaging/arch-mesmerize/nested-cursor-test.sh
+@@ -18,6 +18,7 @@
+ # cosmic-settings does, and captures the output with the cursor
+ # (ext-image-copy-capture paint_cursors) before, during and after.
+ set -euo pipefail
++ALIVE='Running the pointer test'; . "$(dirname "$(readlink -f "$0")")/alive.sh"
+ COMP=$(readlink -f "$1"); SHOT=$(readlink -f "$2"); EIPTR=$(readlink -f "$3"); OUT=$4
+ AFTER_FRAMES=${AFTER_FRAMES:-12}; CLIENT=${CLIENT:-}; PTR_X=${PTR_X:-640}; PTR_Y=${PTR_Y:-400}
+ FROM=${FROM_THEME:-Adwaita}; TO=${TO_THEME:-capitaine-cursors-light}; XN=${XDISPLAY_NUM:-87}
+diff --git a/packaging/arch-mesmerize/nested-settings-test.sh b/packaging/arch-mesmerize/nested-settings-test.sh
+index 55b3f7c87..0733b7d78 100644
+--- a/packaging/arch-mesmerize/nested-settings-test.sh
++++ b/packaging/arch-mesmerize/nested-settings-test.sh
+@@ -20,6 +20,7 @@
+ # or APP_ARGS (a shell-quoted argument list, e.g. for cosmic-term: "-e python3 /path/driver.py").
+ # SEED may replace the stub systemctl in $S/bin (first in PATH) or add other stubs there.
+ set -euo pipefail
++ALIVE='Running the private desktop test'; . "$(dirname "$(readlink -f "$0")")/alive.sh"
+ COMP=$(readlink -f "$1"); SETTINGS=$(readlink -f "$2"); SHOT=$(readlink -f "$3"); EIPTR=$(readlink -f "$4")
+ STEPS=$(readlink -f "$5"); OUT=$6
+ W=${OUT_W:-1280}; H=${OUT_H:-3200}; XN=${XDISPLAY_NUM:-88}; PAGE=${PAGE:-appearance}
+diff --git a/packaging/ci/test-hdr.sh b/packaging/ci/test-hdr.sh
+index 0c3009458..7d6940820 100644
+--- a/packaging/ci/test-hdr.sh
++++ b/packaging/ci/test-hdr.sh
+@@ -3,6 +3,7 @@
+ # Run from a checkout assembled by fetch-sources.sh. Keep the hardware
+ # tests separate so an unavailable render node never counts as a pass.
+ set -eu
++ALIVE='Running the HDR tests'; . "$(dirname "$(readlink -f "$0")")/../arch-mesmerize/alive.sh"
+ cd "$(dirname "$(readlink -f "$0")")/../.."
+ 
+ case ${1:-} in
+diff --git a/tools/kms-guest-test.sh b/tools/kms-guest-test.sh
+index a8dc46d93..5f2636ef7 100755
+--- a/tools/kms-guest-test.sh
++++ b/tools/kms-guest-test.sh
+@@ -10,6 +10,7 @@
+ # paces its frames through Mesa with fifo, commit timing and tearing control.
+ # vkms has no variable refresh rate and no tearing flips; those need a real display.
+ set -euo pipefail
++ALIVE='Testing the compositor in a guest'; . "$(dirname "$(readlink -f "$0")")/../packaging/arch-mesmerize/alive.sh"
+ comp=$(readlink -f "$1") client=$(readlink -f "$2") out=$(readlink -m "$3") r=${QEMU_ROOT:-}
+ [ ! -e "$out" ] || { echo "$out exists" >&2; exit 2; }
+ w=$(mktemp -d /dev/shm/kms-guest.XXXXXX); pids=()
+-- 
+2.98.0
+

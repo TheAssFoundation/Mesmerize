@@ -9,6 +9,7 @@
 # 2 the Mesmerize packages replace readline and cosmic-terminal; 3 /etc/inputrc edited again, upgrade to
 # pkgrel 2; 4 rollback: the stock packages replace the Mesmerize ones. OUTDIR must not exist.
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || [ ! -x "${0%/*}/../../../scripts/step" ] || MESMERIZE_ALIVE=1 exec "${0%/*}/../../../scripts/step" --verbose "Testing package upgrades" -- bash "$0" "$@"
 RL=$(readlink -f "$1"); CT=$(readlink -f "$2"); R1=$(readlink -f "$3"); T1=$(readlink -f "$4"); R2=$(readlink -f "$5"); OUT=$6
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ ! -e "$OUT" ] || { echo "refusing: $OUT exists" >&2; exit 1; }

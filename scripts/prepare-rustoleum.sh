@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Prepare local sources only. No package, login or publication steps.
 set -euo pipefail
+[ -n "${MESMERIZE_ALIVE:-}" ] || MESMERIZE_ALIVE=1 exec "$(dirname "$0")/step" --verbose "Preparing the sources" -- bash "$0" "$@"   # never silent
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 base=8653f82a0094894ef69c685923e5f78371b70f8c
 tag=epoch-1.12.0
