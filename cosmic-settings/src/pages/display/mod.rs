@@ -2330,7 +2330,10 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
                 items = items.add(widget::settings::item(&descriptions[method], text::caption(now)));
             }
 
-            let mut content = column::with_capacity(5).spacing(spacing.space_xs).push(items);
+            let mut content = column::with_capacity(6)
+                .spacing(spacing.space_xs)
+                .push(text::heading(&section.title))
+                .push(items);
             if ready && settings.on() {
                 let rows = settings.rows(&page.auto_hdr_windows);
                 let mut list = list_column();

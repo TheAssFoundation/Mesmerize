@@ -13,8 +13,11 @@ pub use super::auto_hdr::Choice;
 
 pub const CONFIG_ID: &str = "net.mesmerize.AutoFsr";
 const VERSION: u64 = 1;
-/// The upscaler and AMD's library, as the package installs them.
-const PARTS: [&str; 2] = ["/usr/lib/cosmic-hdr/mesmerize-upscaler", "/usr/lib/cosmic-hdr/fsr"];
+/// The upscaler and AMD's library as the package installs them, and the variables the compositor's tests name others with.
+const PARTS: [(&str, &str); 2] = [
+    ("MESMERIZE_UPSCALER", "/usr/lib/cosmic-hdr/mesmerize-upscaler"),
+    ("MESMERIZE_FSR_LIBRARY", "/usr/lib/cosmic-hdr/fsr/amd_fidelityfx_upscaler_vk.dll"),
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -100,7 +103,10 @@ pub fn save(settings: &Settings) {
 
 /// Whether what does the work is there.
 pub fn installed() -> bool {
-    PARTS.iter().all(|part| Path::new(part).exists())
+    PARTS.iter().all(|(variable, path)| match std::env::var_os(variable) {
+        Some(path) => Path::new(&path).exists(),
+        None => Path::new(path).exists(),
+    })
 }
 
 /// What the compositor says it is doing (`status::Text` there).
