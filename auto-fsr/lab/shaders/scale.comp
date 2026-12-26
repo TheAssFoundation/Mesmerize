@@ -1,0 +1,9 @@
+#version 460
+// Ordinary scaling to compare with: 0 bilinear (what the compositor does today), 1 Catmull-Rom
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D src; layout(binding=1,rgba16f) uniform writeonly image2D dst;
+layout(push_constant) uniform P { int mode; } p;
+vec4 w(float t){ return vec4(((-.5*t+1.)*t-.5)*t,(1.5*t-2.5)*t*t+1.,((-1.5*t+2.)*t+.5)*t,(.5*t-.5)*t*t); }
+void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy),n=imageSize(dst),m=textureSize(src,0); if(any(greaterThanEqual(px,n))) return; vec2 uv=(vec2(px)+.5)/vec2(n);
+  if(p.mode==0){ imageStore(dst,px,textureLod(src,uv,0.)); return; }
+  vec2 q=uv*vec2(m)-.5; ivec2 i=ivec2(floor(q)); vec4 X=w(fract(q.x)),Y=w(fract(q.y)); vec4 c=vec4(0); for(int y=0;y<4;y++) for(int x=0;x<4;x++) c+=X[x]*Y[y]*texelFetch(src,clamp(i+ivec2(x-1,y-1),ivec2(0),m-1),0); imageStore(dst,px,clamp(c,0.,1.)); }

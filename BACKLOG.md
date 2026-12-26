@@ -1,5 +1,13 @@
 # Mesmerize backlog
 
+- AFSR | 2026-12-26 | In Progress | Native Auto FSR 4 ML (brief "compositor upscaling", 16 sections): FSR 4.1.2 for fullscreen games and media in the compositor, FSR 3.1.6 as fallback, settings under Auto HDR. Accepted when every phase below is verified on the real screen. Work in auto-fsr/, evidence dist-local/auto-fsr.
+- AFSR-A | 2026-12-26 | Verified | Audit and reproduce the native FSR without Unreal. FSR 4.1.2 and 3.1.6 run on stock Mesa, bridge tests 3/3, provider checked by ID (auto-fsr/docs/FINDINGS.md).
+- AFSR-B | 2026-12-26 | Pending | GPU images shared between compositor and an FSR process (DMA-BUF, sync), offscreen. Separate process because of licence (GPL with a binary-only DLL) and crash safety.
+- AFSR-C | 2026-12-26 | In Progress | Engine-provided inputs. Synthetic scene done: +4.6 to 6.7 dB. Remaining: ASSMAN as the reference application, protocol.
+- AFSR-D | 2026-12-26 | In Progress | Inputs rebuilt from the picture. Motion estimate works (11-22 % of pixels off by more than 0.5 px), small gain in motion, none when still. Remaining: better and cheaper motion, jitter without the game's help.
+- AFSR-E | 2026-12-26 | In Progress | Qualify universal quality: not worthwhile yet for games; FSR 3 universal rejected (worse than bilinear).
+- AFSR-F..I | 2026-12-26 | Pending | Game and media handling, settings and hardware choice, Auto HDR/VRR/latency/reliability, packaging.
+
 Everything that is open, unverified or only partly done. An item leaves this list only when it has been checked, and
 the check is named. Newest reconciliation: 25 December 2026 (against the repository, the installed packages listed in
 the README milestone, and the maintainer's session notes).

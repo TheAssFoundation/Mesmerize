@@ -1,0 +1,60 @@
+#version 460
+// Test scene with known truth: colour, depth and motion at any resolution, jitter and sample count.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba16f) uniform writeonly image2D oColor;
+layout(binding=1,r32f) uniform writeonly image2D oDepth;
+layout(binding=2,rg16f) uniform writeonly image2D oMotion;
+layout(push_constant) uniform P { vec2 size; vec2 jitter; float t, tPrev; int spp; int scenario; int overlay; int pad; } p;
+const float F=1.3, NEAR=0.1, INF=1e9;
+float h1(vec2 v){ uvec2 q=uvec2(ivec2(floor(v))); uint n=q.x*1597334677u^q.y*3812015801u; n=(n^(n>>15))*2246822519u; n^=n>>13; return float(n&0xffffffu)/16777215.; }
+float vn(vec2 v){ vec2 i=floor(v),f=fract(v); f=f*f*(3.-2.*f); return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+vec2(1,1)),f.x),f.y); }
+float fbm(vec2 v,float w){ float a=.5,s=0.; for(int i=0;i<7;i++){ s+=a*mix(.5,vn(v),clamp(1.5-2.*w,0.,1.)); v=v*2.03+17.1; w*=2.03; a*=.55; } return s; }
+void cam(float t,out vec3 o,out vec2 a){ // scenario 0 walk and turn, 1 still camera, 2 slow drift, 3 scene cut at 0.4 s
+  o=vec3(0,1.7,-6); a=vec2(0,-.04);
+  if(p.scenario==0){ o+=vec3(1.6*sin(t*.9),.05*sin(t*7.),1.8*t); a+=vec2(.35*sin(t*1.3),.02*sin(t*2.)); }
+  if(p.scenario==2){ o+=vec3(.12*t,0,.1*t); a+=vec2(.01*t,0); }
+  if(p.scenario==3){ if(t<.4) o.x+=.5*t; else { o=vec3(6,3.2,2.+t); a=vec2(-.9,-.12); } } }
+mat3 rot(vec2 a){ float cy=cos(a.x),sy=sin(a.x),cp=cos(a.y),sp=sin(a.y); return mat3(cy,0,-sy, 0,1,0, sy,0,cy)*mat3(1,0,0, 0,cp,sp, 0,-sp,cp); }
+vec2 project(vec3 w,float t){ vec3 o; vec2 a; cam(t,o,a); vec3 v=transpose(rot(a))*(w-o); return (vec2(v.x,-v.y)/max(v.z,1e-3)*F*.5*p.size.y)+.5*p.size; }
+vec3 carPos(float t){ return vec3(-5.+4.5*t,.6,3.); }
+vec3 ballPos(float t){ return vec3(1.6+.8*sin(t*2.),1.1+.35*abs(sin(t*4.)),.5); }
+bool box(vec3 o,vec3 d,vec3 c,vec3 b,inout float T,out vec3 n){ vec3 m=1./d,k=abs(m)*b,q=m*(c-o); vec3 a=q-k,e=q+k; float x=max(max(a.x,a.y),a.z),y=min(min(e.x,e.y),e.z); if(x>y||y<0.||x<1e-3||x>T) return false; T=x; n=-sign(d)*step(a.yzx,a.xyz)*step(a.zxy,a.xyz); return true; }
+struct Hit{ float T; vec3 n; int id; vec3 pw; vec3 l; };
+Hit trace(vec3 o,vec3 d,float t,float tp,bool shadow){ Hit h=Hit(INF,vec3(0,1,0),-1,vec3(0),vec3(0)); vec3 n;
+  if(d.y<0.){ float T=-o.y/d.y; if(T>1e-3){ h.T=T; h.id=0; h.l=o+d*T; h.pw=h.l; } }
+  for(int i=0;i<6;i++){ float s=(i&1)==0?-1.:1.; vec3 c=vec3(s*(7.+h1(vec2(i,3))*2.),3.+float(i%3),4.+float(i/2)*9.),b=vec3(3,3.+float(i%3),3.5); if(box(o,d,c,b,h.T,n)){ h.n=n; h.id=1; h.pw=o+d*h.T; h.l=h.pw-c; } }
+  for(int i=0;i<9;i++){ vec3 c=vec3(-3.6,1.5,-1.+2.2*float(i)); if(box(o,d,c,vec3(.025,1.5,.025),h.T,n)){ h.n=n; h.id=2; h.pw=o+d*h.T; h.l=h.pw; } }
+  for(int i=0;i<4;i++){ vec3 c=vec3(-3.6,1.4+.45*float(i),8.); if(box(o,d,c,vec3(.006,.006,9.5),h.T,n)){ h.n=n; h.id=2; h.pw=o+d*h.T; h.l=h.pw; } }
+  if(box(o,d,carPos(t),vec3(1.1,.45,.5),h.T,n)){ h.n=n; h.id=3; vec3 q=o+d*h.T; h.l=q-carPos(t); h.pw=h.l+carPos(tp); }
+  { vec3 c=ballPos(t),q=o-c; float b=dot(q,d),e=dot(q,q)-.36,g=b*b-e; if(g>0.){ float T=-b-sqrt(g); if(T>1e-3&&T<h.T){ h.T=T; h.id=4; vec3 l=o+d*T-c; h.n=l/.6; float s=t*1.5,u=tp*1.5; vec3 r=vec3(cos(s)*l.x-sin(s)*l.z,l.y,sin(s)*l.x+cos(s)*l.z); h.l=r; h.pw=vec3(cos(u)*r.x+sin(u)*r.z,r.y,-sin(u)*r.x+cos(u)*r.z)+ballPos(tp); } } }
+  if(abs(d.z)>1e-4) for(int i=0;i<4;i++){ float z=i==0?5.:1.5+1.7*float(i); float T=(z-o.z)/d.z; if(T<1e-3||T>h.T) continue; vec3 q=o+d*T;
+    if(i==0){ if(q.x<2.2||q.x>6.||q.y>1.6) continue; vec2 g=abs(fract(vec2(q.x+q.y,q.x-q.y)*5.)-.5); if(max(g.x,g.y)<.46) continue; h.T=T; h.id=5; h.n=vec3(0,0,-sign(d.z)); h.pw=q; h.l=q; }
+    else { vec2 c=vec2(2.6+1.2*float(i),1.3); float s=.06*sin(t*2.2+float(i))*q.y,u=.06*sin(tp*2.2+float(i))*q.y; vec2 l=q.xy-c-vec2(s,0); if(length(l*vec2(1,.8))>1.15) continue; vec2 g=l*9.+float(i)*13.; vec2 id=floor(g),f=fract(g)-.5; float a=h1(id)*6.28; f=mat2(cos(a),-sin(a),sin(a),cos(a))*f; if(abs(f.y)>.33*(1.-pow(abs(f.x)*2.,2.))||h1(id+7.)<.25) continue; h.T=T; h.id=6; h.n=normalize(vec3(sin(a)*.5,.6,-sign(d.z)*.7)); h.l=vec3(id,f.x); h.pw=q; h.pw.x+=u-s; } }
+  return h; }
+const vec3 SUN=normalize(vec3(.45,.75,-.4));
+vec3 sky(vec3 d){ vec3 c=mix(vec3(.55,.7,.9),vec3(.12,.3,.65),pow(max(d.y,0.),.6)); c=mix(c,vec3(.95),smoothstep(.5,.8,fbm(d.xz/(d.y+.15)*2.,0.))*smoothstep(0.,.25,d.y)); return c+vec3(3,2.6,2)*pow(max(dot(d,SUN),0.),900.); }
+vec3 shade(Hit h,vec3 o,vec3 d){ if(h.id<0) return sky(d);
+  float w=h.T/(F*.5*p.size.y); vec3 c=vec3(.5); float gl=.0;
+  if(h.id==0){ float k=w/max(-d.y,.05); vec2 g=h.l.xz; float n=fbm(g*3.,k*3.); c=mix(vec3(.16,.16,.17),vec3(.42,.4,.37),n); vec2 e=abs(fract(g)-.5); float ln=smoothstep(.485-k,.485+k,max(e.x,e.y)); c*=1.-.6*ln*clamp(1.-k*3.,0.,1.); if(abs(g.x)<.09&&fract(g.y*.4)<.6) c=vec3(.85,.8,.55); gl=.35*smoothstep(.45,.7,fbm(g*.7,0.)); }
+  if(h.id==1){ vec2 g=abs(h.n.x)>.5?h.l.zy:h.l.xy; if(abs(h.n.y)>.5) g=h.l.xz; vec2 e=fract(g*1.25); vec2 b=fract(g*vec2(4.,12.)+vec2(.5*floor(mod(g.y*12.,2.)),0)); c=mix(vec3(.5,.28,.2),vec3(.62,.36,.27),h1(floor(g*vec2(4.,12.)+vec2(.5*floor(mod(g.y*12.,2.)),0)))); if(b.x<.05||b.y<.12) c=mix(vec3(.65),c,clamp(w*14.,0.,1.)); if(all(greaterThan(e,vec2(.22,.2)))&&all(lessThan(e,vec2(.78,.85)))){ c=vec3(.05,.08,.11); gl=.8; if(abs(e.x-.5)<.015||abs(e.y-.52)<.015||e.x<.25||e.x>.75) { c=vec3(.88); gl=0.; } } }
+  if(h.id==2){ c=vec3(.08); gl=.4; }
+  if(h.id==3){ c=vec3(.75,.06,.05); if(abs(h.l.y-.15)<.03) c=vec3(.95); if(fract(h.l.x*10.)<.12&&h.l.y<0.) c*=.25; gl=.6; }
+  if(h.id==4){ float a=atan(h.l.z,h.l.x),b=asin(clamp(h.l.y/.6,-1.,1.)); c=(int(floor(a*6./3.14159))+int(floor(b*6./3.14159))&1)==0?vec3(.92):vec3(.05,.2,.7); c*=.7+.6*vn(vec2(a,b)*40.); gl=.5; }
+  if(h.id==5) c=vec3(.7,.7,.68);
+  if(h.id==6) c=mix(vec3(.08,.25,.04),vec3(.35,.5,.1),h1(h.l.xy+3.))*(1.-.5*step(abs(h.l.z),.03));
+  vec3 q=o+d*h.T; float sh=1.; if(dot(h.n,SUN)>0.){ Hit s=trace(q+h.n*2e-3,SUN,p.t,p.t,true); if(s.id>=0) sh=0.; }
+  vec3 r=c*(vec3(.28,.33,.42)+vec3(1.25,1.15,1.)*max(dot(h.n,SUN),0.)*sh); vec3 rd=reflect(d,h.n); r+=gl*(.25*sky(rd)*step(0.,rd.y)+vec3(6,5.5,5)*sh*pow(max(dot(rd,SUN),0.),180.)); return mix(sky(vec3(d.x,.02,d.z)),r,exp(-h.T*.012)); }
+vec4 hud(vec2 uv){ // 1080 units high, drawn by the game itself: text lines, bar, cross hair
+  vec2 q=uv*1080.; float A=p.size.x/p.size.y*1080.; vec4 r=vec4(0);
+  vec2 k=q-vec2(48,900); if(all(greaterThan(k,vec2(0)))&&k.x<520.&&k.y<112.){ r=vec4(0,0,0,.45); int l=int(k.y/28.); vec2 g=vec2(k.x/(8.+2.*float(l)),(k.y-28.*float(l))/(12.+3.*float(l))*1.); vec2 ce=floor(g); vec2 px=floor(fract(g)*vec2(6,8)); if(g.y<1.&&ce.x>0.&&h1(ce+float(l)*31.)>.15&&px.x<5.&&px.y<7.&&h1(px+ce*vec2(9,1)+float(l)*77.)>.45) r=vec4(1); }
+  k=q-vec2(A-360.,60); if(all(greaterThan(k,vec2(0)))&&k.x<300.&&k.y<18.) r=(k.x<2.||k.y<2.||k.x>298.||k.y>16.)?vec4(1):(k.x<210.?vec4(.2,.9,.3,1):vec4(0,0,0,.5));
+  k=abs(q-vec2(A*.5,540)); if((k.x<1.&&k.y<14.&&k.y>4.)||(k.y<1.&&k.x<14.&&k.x>4.)) r=vec4(1); return r; }
+vec3 particles(vec2 uv,float t){ vec3 c=vec3(0); float A=p.size.x/p.size.y; for(int i=0;i<36;i++){ float s=h1(vec2(i,9)); vec2 q=vec2(A*fract(h1(vec2(i,1))+t*(.05+.2*s)),fract(h1(vec2(i,2))-t*(.1+.3*s))*.9); float r=.0012+.0035*s; c+=vec3(1.6,.9,.3)*smoothstep(r,r*.3,length(uv-q)); } return c; }
+vec3 enc(vec3 c){ c=c/(1.+c*.25)*1.05; c=clamp(c,0.,1.); return mix(12.92*c,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c)); }
+void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy); if(any(greaterThanEqual(px,ivec2(p.size)))) return;
+  vec3 o; vec2 a; cam(p.t,o,a); mat3 R=rot(a); vec3 sum=vec3(0); float dep=0.; vec2 mv=vec2(0);
+  for(int s=0;s<p.spp;s++){ vec2 off=p.spp==1?vec2(.5)-p.jitter:fract(vec2(.5)+float(s)*vec2(.7548776662,.5698402909)); vec2 f=vec2(px)+off; vec2 n=(f-.5*p.size)/(.5*p.size.y)/F; vec3 v=vec3(n.x,-n.y,1); vec3 d=R*normalize(v);
+    Hit h=trace(o,d,p.t,p.tPrev,false); vec3 c=shade(h,o,d);
+    if(s==0){ vec3 w=h.id<0?o+d*5000.:h.pw; if(h.id>=0){ dep=NEAR/(h.T*normalize(v).z); } vec3 op; vec2 ap; cam(p.tPrev,op,ap); if(h.id<0) w=op+d*5000.; mv=project(w,p.tPrev)-f; }
+    if((p.overlay&2)!=0) c+=particles(f/p.size.y,p.t); c=enc(c); if((p.overlay&1)!=0){ vec4 u=hud(f/p.size.y); c=mix(c,u.rgb,u.a); } sum+=c; }
+  imageStore(oColor,px,vec4(sum/float(p.spp),1)); imageStore(oDepth,px,vec4(dep)); imageStore(oMotion,px,vec4(mv,0,0)); }

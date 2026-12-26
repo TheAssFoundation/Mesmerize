@@ -1,0 +1,8 @@
+#version 460
+// level 0: brightness of the picture, slightly softened so that sub-pixel matching is not biased to whole pixels; other levels: half of the level above
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D src; layout(binding=1,r16f) uniform writeonly image2D dst;
+layout(push_constant) uniform P { int first; } p;
+void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy); ivec2 n=imageSize(dst); if(any(greaterThanEqual(px,n))) return; vec2 i=1./vec2(n),q=(vec2(px)+.5)*i;
+  if(p.first==0){ imageStore(dst,px,vec4(textureLod(src,q,0.).r)); return; }
+  vec3 c=vec3(0); for(int k=0;k<4;k++) c+=textureLod(src,q+(vec2(k&1,k>>1)-.5)*i,0.).rgb; imageStore(dst,px,vec4(dot(c*.25,vec3(.3,.59,.11)))); }

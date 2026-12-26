@@ -1,0 +1,6 @@
+#version 460
+// to 8 bit for reading back, optionally with the HUD of the reference laid over it (engine integration draws it after upscaling)
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D src; layout(binding=1,rgba8) uniform writeonly image2D dst; layout(binding=2) uniform sampler2D withHud; layout(binding=3) uniform sampler2D noHud;
+layout(push_constant) uniform P { int hud; } p;
+void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy); if(any(greaterThanEqual(px,imageSize(dst)))) return; vec4 c=texelFetch(src,px,0); if(p.hud!=0){ vec4 a=texelFetch(withHud,px,0),b=texelFetch(noHud,px,0); if(any(greaterThan(abs(a-b),vec4(1e-4)))) c=a; } imageStore(dst,px,clamp(c,0.,1.)); }
