@@ -55,6 +55,15 @@ pub struct Policy {
 	pub probe_interval_ms: Millis,
 	/// One probe may take this long.
 	pub probe_timeout_ms: Millis,
+	/// Time between looks at the memory of a service that declares a limit.
+	pub memory_interval_ms: Millis,
+	/// Looks in a row above the limit before the service is stopped: one
+	/// short peak is no reason.
+	pub memory_strikes: u32,
+	/// A service stopped for its memory gets its restart budget back only
+	/// after running this long. It looks healthy while it grows, so the
+	/// ordinary healthy time would let it grow and restart for ever.
+	pub overgrown_reset_ms: Millis,
 	/// Consecutive failed probes before the service counts as degraded.
 	pub probe_failures: u32,
 	/// A recovery that takes longer than this is reported to the user.
@@ -79,6 +88,9 @@ impl Default for Policy {
 			stop_timeout_ms: 3_000,
 			probe_interval_ms: 15_000,
 			probe_timeout_ms: 2_000,
+			memory_interval_ms: 5_000,
+			memory_strikes: 3,
+			overgrown_reset_ms: 3_600_000,
 			probe_failures: 3,
 			prolonged_recovery_ms: 20_000,
 			binary_poll_ms: 30_000,
@@ -152,6 +164,9 @@ pub enum FailureClass {
 	DependencyUnavailable,
 	/// The kernel's OOM killer is recorded against the service's own cgroup.
 	MemoryPressure,
+	/// It used more memory than it declares to need, several looks in a
+	/// row, and the supervisor stopped it.
+	Overgrown,
 	/// The service exited with a status it declares as "bad configuration".
 	ConfigurationFailure,
 	/// The program could not be executed at all (missing, not executable,
@@ -221,6 +236,8 @@ enum AfterStop {
 	Respawn,
 	/// Start again through failure accounting, as a hang.
 	Hang,
+	/// The same, for a service that used too much memory.
+	Overgrown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +249,8 @@ pub enum Notice {
 	Prolonged,
 	/// The service runs but its probe fails.
 	Degraded,
+	/// It uses far too much memory and the user's switch is off.
+	Overgrown,
 	/// Back in service after one of the above was reported.
 	Recovered,
 	/// Failed while the user's switch was off: not restarted.
@@ -294,6 +313,9 @@ pub struct Spec {
 	pub starts_first: bool,
 	/// Restart when the probe keeps failing. Off: mark degraded and report.
 	pub restart_on_hang: bool,
+	/// Most memory (resident and swapped, MiB) it can have a use for. Above
+	/// that it is stopped and started again. `None`: not looked at.
+	pub memory_limit_mib: Option<u64>,
 	/// Exit statuses the service documents as "bad configuration".
 	pub config_exit_codes: Vec<i32>,
 	/// Started with the session, or only on request.
@@ -468,6 +490,9 @@ impl Engine {
 	}
 
 	fn reset_due(&self, s: &Service) -> Option<Millis> {
+		if s.last_class == Some(FailureClass::Overgrown) {
+			return s.started_at.map(|t| t + self.policy.overgrown_reset_ms);
+		}
 		match (&s.spec.probe, s.healthy_since, s.ready_at) {
 			(HealthProbe::None, _, Some(ready)) => Some(ready + self.policy.unverified_reset_ms),
 			(_, Some(healthy), _) => Some(healthy + self.policy.healthy_reset_ms),
@@ -844,6 +869,37 @@ impl Engine {
 		out
 	}
 
+	/// The service uses more memory than it declares to need. Stopped and
+	/// started again within the restart budget; with the user's switch off it
+	/// is only reported.
+	pub fn overgrown(&mut self, id: &str, now: Millis) -> Vec<Action> {
+		let mut out = Vec::new();
+		let (ending, protection) = (self.session_ending, self.protection);
+		let stop_timeout = self.policy.stop_timeout_ms;
+		let Some(s) = self.services.get_mut(id) else {
+			return out;
+		};
+		if ending || s.phase != Phase::Ready {
+			return out;
+		}
+		s.health = Health::Degraded;
+		s.healthy_since = None;
+		if protection {
+			s.after_stop = AfterStop::Overgrown;
+			s.kill_sent = false;
+			s.set(Phase::Stopping, now, Some(now + stop_timeout));
+			out.push(Action::Terminate { id: id.to_string() });
+		} else if s.notified.is_none() {
+			s.last_class = Some(FailureClass::Overgrown);
+			s.notified = Some(Notice::Overgrown);
+			out.push(Action::Notify {
+				id: id.to_string(),
+				notice: Notice::Overgrown,
+			});
+		}
+		out
+	}
+
 	/// The process ended, or could not be spawned.
 	pub fn exited(&mut self, id: &str, exit: ExitInfo, now: Millis) -> Vec<Action> {
 		let protection = self.protection;
@@ -893,6 +949,11 @@ impl Engine {
 			HealthProbe::None => s.ready_at.map(|t| t + self.policy.unverified_reset_ms),
 			_ => s.healthy_since.map(|t| t + self.policy.healthy_reset_ms),
 		};
+		let reset_after = if after_stop == AfterStop::Overgrown {
+			Some(now.saturating_sub(uptime_ms) + self.policy.overgrown_reset_ms)
+		} else {
+			reset_after
+		};
 		if reset_after.is_some_and(|t| now >= t) {
 			s.failures = 0;
 			s.quarantine_retries = 0;
@@ -900,6 +961,9 @@ impl Engine {
 
 		let class = if was_stopping && after_stop == AfterStop::Hang {
 			FailureClass::Hang
+		} else if was_stopping && after_stop == AfterStop::Overgrown && missing.is_empty() {
+			// Without the compositor it is not started again but waits.
+			FailureClass::Overgrown
 		} else {
 			classify(&s.spec, &exit, &missing)
 		};

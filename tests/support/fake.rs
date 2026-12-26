@@ -4,6 +4,7 @@
 //! run under and by a line in `$FAULT_DIR/behave/<name>`, read at each start:
 //!
 //!   exit N [after MS]     leave with status N
+//!   grow MIB             take that much memory and keep it
 //!   noname                run, but never take the bus name
 //!   ignore-term           do not react to SIGTERM
 //!   stderr TEXT           print TEXT on stderr first (may be combined: one
@@ -77,6 +78,10 @@ async fn main() {
 				exit = Some((code.parse().unwrap(), ms.parse().unwrap()))
 			}
 			["noname"] => take_name = false,
+			["grow", mib] => {
+				let grown = vec![1u8; mib.parse::<usize>().unwrap() << 20];
+				std::mem::forget(std::hint::black_box(grown));
+			}
 			["ignore-term"] => {
 				// tokio keeps its handler installed, so SIGTERM no longer ends us.
 				_ = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());

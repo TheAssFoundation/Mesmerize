@@ -13,6 +13,7 @@ fn spec(id: &str) -> Spec {
 		requires: Vec::new(),
 		starts_first: false,
 		restart_on_hang: false,
+		memory_limit_mib: None,
 		config_exit_codes: vec![78],
 		autostart: true,
 		clean_exit_finishes: false,
@@ -493,6 +494,81 @@ fn hang_is_reported_and_only_restarted_where_declared() {
 	assert_eq!(sim.last_class(), FailureClass::Hang);
 	sim.advance(250);
 	assert_eq!(sim.phase("a"), Phase::Ready);
+}
+
+#[test]
+fn overgrown_service_is_restarted_within_its_budget() {
+	let mut sim = Sim::new(vec![spec("a"), spec("b")]);
+	sim.start();
+	// It grows for ten minutes, looking healthy, each time it is started.
+	for attempt in 1..=6 {
+		let actions = sim.engine.probe("a", true, sim.now);
+		sim.apply(actions);
+		sim.advance(600_000);
+		let actions = sim.engine.overgrown("a", sim.now);
+		sim.apply(actions);
+		assert_eq!(sim.phase("a"), Phase::Stopping, "attempt {attempt}");
+		// A second report about the same process changes nothing.
+		assert!(sim.engine.overgrown("a", sim.now).is_empty());
+		sim.die("a", signal(SIGTERM));
+		assert_eq!(sim.last_class(), FailureClass::Overgrown);
+		if attempt < 6 {
+			sim.advance(30_000);
+			assert_eq!(sim.phase("a"), Phase::Ready, "attempt {attempt}");
+		}
+	}
+	assert_eq!(sim.phase("a"), Phase::Quarantined);
+	assert_eq!(sim.spawn_count("b"), 1);
+
+	// Once in several hours is an accident, not a loop.
+	let mut sim = Sim::new(vec![spec("a")]);
+	sim.start();
+	for _ in 0..12 {
+		sim.advance(4_000_000);
+		let actions = sim.engine.overgrown("a", sim.now);
+		sim.apply(actions);
+		sim.die("a", signal(SIGTERM));
+		sim.advance(1_000);
+		assert_eq!(sim.phase("a"), Phase::Ready);
+	}
+}
+
+#[test]
+fn overgrown_service_is_not_restarted_without_reason() {
+	// The compositor is gone: stopped, and it waits for it.
+	let mut sim = Sim::new(vec![spec("a")]);
+	sim.start();
+	let actions = sim.engine.overgrown("a", sim.now);
+	sim.apply(actions);
+	let mut exit = signal(SIGTERM);
+	exit.external_down.push("compositor".to_string());
+	sim.die("a", exit);
+	sim.advance(100_000);
+	assert_eq!(sim.phase("a"), Phase::WaitingDependency);
+	assert_eq!(sim.spawn_count("a"), 1);
+
+	// The user's switch is off: told once, left alone.
+	let mut sim = Sim::new(vec![spec("a")]);
+	sim.start();
+	let actions = sim.engine.set_protection(false, sim.now);
+	sim.apply(actions);
+	for _ in 0..3 {
+		let actions = sim.engine.overgrown("a", sim.now);
+		sim.apply(actions);
+	}
+	assert!(sim.terminated.is_empty());
+	assert_eq!(sim.notices, vec![("a".to_string(), Notice::Overgrown)]);
+
+	// The session ends: nothing is started again.
+	let mut sim = Sim::new(vec![spec("a")]);
+	sim.start();
+	let actions = sim.engine.overgrown("a", sim.now);
+	sim.apply(actions);
+	let actions = sim.engine.end_session(sim.now);
+	sim.apply(actions);
+	sim.die("a", signal(SIGTERM));
+	sim.advance(100_000);
+	assert_eq!(sim.spawn_count("a"), 1);
 }
 
 #[test]

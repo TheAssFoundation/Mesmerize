@@ -50,6 +50,7 @@ fn named(id: &str, bus_name: &str) -> ServiceDef {
 			// Not restarted on a failing probe until that has been
 			// qualified on a real session: reported as degraded instead.
 			restart_on_hang: false,
+			memory_limit_mib: None,
 			config_exit_codes: vec![78],
 			autostart: true,
 			clean_exit_finishes: false,
@@ -115,6 +116,17 @@ fn osd() -> ServiceDef {
 	def
 }
 
+/// The on-screen keyboard. It keeps nothing worth saving, so starting it again
+/// costs nothing, while a broken one is costly: left without its display it
+/// was seen to loop until it held 18.5 GB. It uses 20 to 64 MiB in a real
+/// session. One that stops answering is started again too.
+fn osk() -> ServiceDef {
+	let mut def = named("cosmic-osk", "com.system76.CosmicOSK");
+	def.spec.restart_on_hang = true;
+	def.spec.memory_limit_mib = Some(768);
+	def
+}
+
 /// Every other component asks this daemon for its settings watchers as soon as
 /// it starts. Started in the same millisecond, they asked before the daemon had
 /// its bus name: at every login each logged "Failed to create watcher" for each
@@ -147,7 +159,7 @@ pub fn session_services() -> Vec<ServiceDef> {
 		named("cosmic-launcher", "com.system76.CosmicLauncher"),
 		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
 		osd(),
-		named("cosmic-osk", "com.system76.CosmicOSK"),
+		osk(),
 		unnamed("cosmic-bg"),
 		locker(),
 		unnamed("cosmic-files-applet"),

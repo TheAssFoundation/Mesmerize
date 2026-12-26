@@ -470,22 +470,56 @@ fn clean_exit_and_outside_sigterm_are_not_taken_for_intent() {
 #[test]
 fn hang_is_seen_reported_and_cleared() {
 	let s = Session::start("hang");
-	let pid = s.pid("cosmic-osk");
+	let pid = s.pid("cosmic-launcher");
 	signal(pid, "STOP");
-	let took = s.wait("osk degraded", 6_000, |s| {
-		s.service("cosmic-osk")["health"] == "degraded"
+	let took = s.wait("launcher degraded", 6_000, |s| {
+		s.service("cosmic-launcher")["health"] == "degraded"
 	});
 	println!("MEASURED hang: seen after {} ms", took.as_millis());
 	// Declared "report only": it is not killed, and nothing is booked as failed.
-	assert_eq!(s.pid("cosmic-osk"), pid);
+	assert_eq!(s.pid("cosmic-launcher"), pid);
 	assert!(s.history().is_empty());
-	assert!(s.session_log().contains("cosmic-osk is not responding"));
+	assert!(s.session_log().contains("cosmic-launcher is not responding"));
 	signal(pid, "CONT");
-	s.wait("osk healthy again", 6_000, |s| {
+	s.wait("launcher healthy again", 6_000, |s| {
+		s.service("cosmic-launcher")["health"] == "healthy"
+	});
+	assert!(s.session_log().contains("cosmic-launcher is working again"));
+	assert_eq!(s.pid("cosmic-launcher"), pid);
+}
+
+#[test]
+fn hanging_keyboard_is_started_again() {
+	let s = Session::start("osk-hang");
+	let pid = s.pid("cosmic-osk");
+	signal(pid, "STOP");
+	s.wait("a new keyboard", 15_000, |s| {
+		let new = s.service("cosmic-osk");
+		new["pid"].as_i64().is_some_and(|p| p != i64::from(pid)) && new["health"] == "healthy"
+	});
+	assert_eq!(last_failure(&s, "cosmic-osk")["class"], "hang");
+	assert!(!alive(pid));
+}
+
+#[test]
+fn overgrown_keyboard_is_stopped_and_started_again_and_nothing_else_is() {
+	let s = Session::start("osk-memory");
+	let others = s.pid("cosmic-launcher");
+	let first = s.pid("cosmic-osk");
+	// The next one takes 900 MiB; the limit is 768.
+	s.behave("cosmic-osk", "grow 900");
+	signal(first, "KILL");
+	let took = s.wait("the overgrown one noticed", 20_000, |s| {
+		s.history().iter().any(|f| f["class"] == "overgrown")
+	});
+	println!("MEASURED overgrown: stopped after {} ms", took.as_millis());
+	s.behave("cosmic-osk", "");
+	let failure = last_failure(&s, "cosmic-osk");
+	assert!(failure["evidence"][0].as_str().unwrap().contains("MiB of memory"), "{failure}");
+	s.wait("a keyboard of normal size", 30_000, |s| {
 		s.service("cosmic-osk")["health"] == "healthy"
 	});
-	assert!(s.session_log().contains("cosmic-osk is working again"));
-	assert_eq!(s.pid("cosmic-osk"), pid);
+	assert_eq!(s.pid("cosmic-launcher"), others);
 }
 
 #[test]

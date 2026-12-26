@@ -61,6 +61,13 @@ enum Msg {
 		generation: u64,
 		ok: bool,
 	},
+	/// The service uses more memory than it declares to need.
+	Overgrown {
+		id: String,
+		generation: u64,
+		mib: u64,
+		limit: u64,
+	},
 	/// The service said that the socket to its peer is dead.
 	LinkLost {
 		id: String,
@@ -143,6 +150,8 @@ struct Proc {
 	stderr: Arc<Mutex<VecDeque<String>>>,
 	/// A restart for a dead peer socket has been asked for (once per process).
 	relinking: bool,
+	/// Why it is being stopped for its memory.
+	overgrown: Option<String>,
 	binary: Option<Binary>,
 }
 
@@ -355,6 +364,9 @@ impl Supervisor {
 				if let Some(info) = self.info.get_mut(&id) {
 					info.ended = Some((Some(proc.pid), tail, proc.binary));
 				}
+				if let Some(evidence) = proc.overgrown {
+					exit.evidence.push(evidence);
+				}
 				if !self.compositor_up {
 					exit.external_down.push(COMPOSITOR.to_string());
 					exit.evidence
@@ -383,6 +395,24 @@ impl Supervisor {
 				} else {
 					Vec::new()
 				}
+			}
+			Msg::Overgrown {
+				id,
+				generation,
+				mib,
+				limit,
+			} => {
+				let Some(proc) = self
+					.procs
+					.get_mut(&id)
+					.filter(|p| p.generation == generation)
+				else {
+					return Vec::new();
+				};
+				let evidence = format!("it used {mib} MiB of memory; it should never need {limit}");
+				warn!("{id}: {evidence}");
+				proc.overgrown = Some(evidence);
+				self.engine.overgrown(&id, now)
 			}
 			Msg::LinkLost { id, generation } => {
 				// Once per process: the restart gives both sides a new socket,
@@ -671,6 +701,7 @@ impl Supervisor {
 				stderr: stderr_tail,
 				binary,
 				relinking: false,
+				overgrown: None,
 			},
 		);
 		actions.extend(self.engine.spawned(id, now));
@@ -685,6 +716,7 @@ impl Supervisor {
 			self.conn.clone(),
 			def.spec.readiness.clone(),
 			def.spec.probe.clone(),
+			def.spec.memory_limit_mib,
 			proc.pid,
 			self.engine.policy.clone(),
 			self.tx.clone(),
@@ -795,6 +827,12 @@ impl Supervisor {
 			Notice::Degraded => (
 				format!("{id} is not responding"),
 				"It is running but does not answer its health check.".to_string(),
+			),
+			Notice::Overgrown => (
+				format!("{id} uses far too much memory"),
+				"It was not restarted, because Process protection is switched off. Switch it on in \
+				 Settings, System & Accounts, to have it stopped and started again."
+					.to_string(),
 			),
 			Notice::Unprotected => (
 				format!("{id} stopped working"),
@@ -1037,6 +1075,7 @@ async fn watch_task(
 	conn: Option<zbus::Connection>,
 	readiness: Readiness,
 	probe: HealthProbe,
+	memory_limit_mib: Option<u64>,
 	pid: u32,
 	policy: Policy,
 	tx: mpsc::UnboundedSender<Msg>,
@@ -1066,6 +1105,69 @@ async fn watch_task(
 	{
 		return;
 	}
+	let watch_memory = {
+		let (tx, id, policy) = (tx.clone(), id.clone(), policy.clone());
+		async move {
+			if let Some(limit) = memory_limit_mib {
+				watch_memory(limit, pid, &policy, &tx, &id, generation).await;
+			}
+		}
+	};
+	tokio::join!(
+		watch_memory,
+		watch_health(conn, probe, pid, &policy, &tx, &id, generation)
+	);
+}
+
+/// Resident and swapped memory of a process, MiB.
+fn memory_mib(pid: u32) -> Option<u64> {
+	let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+	let kib: u64 = status
+		.lines()
+		.filter(|l| l.starts_with("VmRSS:") || l.starts_with("VmSwap:"))
+		.filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+		.sum();
+	Some(kib / 1024)
+}
+
+/// Reports once, then leaves: the supervisor stops the process, or the user
+/// has switched that off and is told once.
+async fn watch_memory(
+	limit: u64,
+	pid: u32,
+	policy: &Policy,
+	tx: &mpsc::UnboundedSender<Msg>,
+	id: &str,
+	generation: u64,
+) {
+	let mut strikes = 0;
+	loop {
+		tokio::time::sleep(Duration::from_millis(policy.memory_interval_ms)).await;
+		let Some(mib) = memory_mib(pid) else {
+			return;
+		};
+		strikes = if mib > limit { strikes + 1 } else { 0 };
+		if strikes >= policy.memory_strikes.max(1) {
+			_ = tx.send(Msg::Overgrown {
+				id: id.to_string(),
+				generation,
+				mib,
+				limit,
+			});
+			return;
+		}
+	}
+}
+
+async fn watch_health(
+	conn: Option<zbus::Connection>,
+	probe: HealthProbe,
+	pid: u32,
+	policy: &Policy,
+	tx: &mpsc::UnboundedSender<Msg>,
+	id: &str,
+	generation: u64,
+) {
 	let HealthProbe::DbusPing(name) = probe else {
 		return;
 	};
@@ -1081,7 +1183,7 @@ async fn watch_task(
 		.unwrap_or(false);
 		if tx
 			.send(Msg::Probe {
-				id: id.clone(),
+				id: id.to_string(),
 				generation,
 				ok,
 			})
