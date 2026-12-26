@@ -169,6 +169,8 @@ pub(crate) struct SharedSurfaceState {
     pub(crate) opacity: Option<u32>,
     opaque_region: Option<RegionAttributes>,
     opaque_region_dirty: bool,
+    /// Monitors whose resolution Xwayland emulates for the client of this window: x, y, width, height.
+    emulated_modes: Vec<[u32; 4]>,
     frame_extents: FrameExtents<i32, Physical>,
     pending_enter: Option<(
         Box<dyn std::any::Any + Send + 'static>,
@@ -377,6 +379,7 @@ impl X11Surface {
                 opacity: None,
                 opaque_region: None,
                 opaque_region_dirty: true,
+                emulated_modes: Vec::new(),
                 frame_extents: Default::default(),
                 pending_enter: None,
                 pending_ping_timestamp: None,
@@ -469,7 +472,15 @@ impl X11Surface {
                 .map(|s| s.load(Ordering::Acquire))
                 .unwrap_or(1.);
             let logical_rect = rect.unwrap_or(state.last_configure);
-            let rect = logical_rect.to_client_precise_round(client_scale);
+            let mut rect: Rectangle<i32, Client> = logical_rect.to_client_precise_round(client_scale);
+            // A client that changed the resolution (RandR) did not change the output's: Xwayland tells it so and
+            // enlarges its fullscreen window, if that has the size of the emulated mode. The window keeps its
+            // logical geometry, which is the size of the surface.
+            if state.net_state.contains(&self.atoms._NET_WM_STATE_FULLSCREEN)
+                && let Some(size) = emulated_size(&state.emulated_modes, rect)
+            {
+                rect.size = size;
+            }
             let aux = ConfigureWindowAux::default()
                 .x(rect.loc.x)
                 .y(rect.loc.y)
@@ -1553,6 +1564,8 @@ impl X11Surface {
                 self.client_scale.as_ref(),
             )?;
             state.opaque_region_dirty = false;
+            state.emulated_modes =
+                fetch_emulated_modes(&conn, self.window, self.atoms._XWAYLAND_RANDR_EMU_MONITOR_RECTS)?;
         }
         self.update_toolkit_frame_extents()?;
         Ok(())
@@ -1608,6 +1621,22 @@ impl X11Surface {
                 let mut state = self.state.lock().unwrap();
                 state.opaque_region = None;
                 state.opaque_region_dirty = true;
+                Ok(None)
+            }
+            atom if atom == self.atoms._XWAYLAND_RANDR_EMU_MONITOR_RECTS => {
+                if let Some(conn) = self.conn.upgrade() {
+                    let modes = fetch_emulated_modes(&conn, self.window, atom)?;
+                    let mut state = self.state.lock().unwrap();
+                    let changed = state.emulated_modes != modes;
+                    state.emulated_modes = modes;
+                    drop(state);
+                    if changed && self.is_fullscreen() {
+                        // the same place, in the mode it is in now
+                        if let Err(err) = self.configure(None) {
+                            warn!(?err, "Failed to configure a window for its emulated mode");
+                        }
+                    }
+                }
                 Ok(None)
             }
             atom if atom == self.atoms._GTK_FRAME_EXTENTS => {
@@ -2496,6 +2525,32 @@ impl WaylandFocus for X11Surface {
     }
 }
 
+/// `_XWAYLAND_RANDR_EMU_MONITOR_RECTS`, which Xwayland sets on the windows of a client it emulates another
+/// resolution for.
+fn fetch_emulated_modes(
+    conn: &Arc<RustConnection>,
+    window: X11Window,
+    property_atom: Atom,
+) -> Result<Vec<[u32; 4]>, ConnectionError> {
+    let reply = conn
+        .get_property(false, window, property_atom, AtomEnum::CARDINAL, 0, 256)?
+        .reply_unchecked()?;
+    Ok(reply
+        .and_then(|reply| Some(reply.value32()?.collect::<Vec<_>>()))
+        .map(|values| values.as_chunks::<4>().0.to_vec())
+        .unwrap_or_default())
+}
+
+/// The size a fullscreen window that would be at `rect` has in the mode emulated for the monitor there.
+fn emulated_size(modes: &[[u32; 4]], rect: Rectangle<i32, Client>) -> Option<Size<i32, Client>> {
+    modes
+        .iter()
+        .find(|[x, y, w, h]| {
+            (*x as i32, *y as i32) == (rect.loc.x, rect.loc.y) && (1..=16384).contains(w) && (1..=16384).contains(h)
+        })
+        .map(|[_, _, w, h]| Size::from((*w as i32, *h as i32)))
+}
+
 fn fetch_opaque_regions(
     conn: &Arc<RustConnection>,
     window: X11Window,
@@ -2539,4 +2594,20 @@ fn fetch_opaque_regions(
         .map(|rects| RegionAttributes { rects });
 
     Ok(opaque_region)
+}
+
+#[cfg(test)]
+mod emulated_mode_tests {
+    use super::*;
+
+    #[test]
+    fn a_fullscreen_window_has_the_size_of_the_emulated_mode_of_its_monitor() {
+        let modes = [[0, 0, 1920, 1080], [3840, 0, 1280, 720]];
+        let at = |x: i32| Rectangle::<i32, Client>::new((x, 0).into(), (3840, 2160).into());
+        assert_eq!(emulated_size(&modes, at(0)), Some((1920, 1080).into()));
+        assert_eq!(emulated_size(&modes, at(3840)), Some((1280, 720).into()));
+        assert_eq!(emulated_size(&modes, at(100)), None);
+        assert_eq!(emulated_size(&[], at(0)), None);
+        assert_eq!(emulated_size(&[[0, 0, 0, 5]], at(0)), None);
+    }
 }

@@ -273,6 +273,7 @@ mod atoms {
             _NET_WM_STATE_SKIP_PAGER,
             _NET_WM_STATE_STICKY,
             _NET_WM_SYNC_REQUEST,
+            _XWAYLAND_RANDR_EMU_MONITOR_RECTS,
             _NET_WM_SYNC_REQUEST_COUNTER,
             _NET_SHOWING_DESKTOP,
             _NET_SUPPORTING_WM_CHECK,
