@@ -37,7 +37,7 @@ scene: 32.50, 32.51, 31.86). So the picture is as good on the INT8 path, and it 
 
 AMD supports FSR 4 only on its own cards. An update of its library or a driver may end this on others; the status line then says so and
 the picture is stretched as before. The upscaler times itself at its start and stops with a reason above 25 ms per picture
-(`MESMERIZE_UPSCALER_LIMIT_MS` changes that). Drivers without fence files or without writable shared images are worked around.
+(`MESMERIZE_UPSCALER_LIMIT_MS` changes that when it is started by hand; the desktop hands it no variables). Drivers without fence files or without writable shared images are worked around.
 To test on another card: `service/tests/smoke.py /usr/lib/cosmic-hdr/mesmerize-upscaler /usr/lib/cosmic-hdr/fsr`.
 
 ## Inside
@@ -69,7 +69,7 @@ FSR 3.1.6 without the game's data was worse than stretching and is not offered.
 ## Tests (offscreen; nothing on the desktop is touched)
 `tests/nested.sh COMPOSITOR UPSCALER FSR_FOLDER CLIENTS OUT SCRIPT` with `basic.sh`, `hard.sh` (window closed, helper killed and hung,
 native size, switches, per-app, two at once), `pace.sh`, `overlay.sh` (Auto HDR, sharpness, message above), `mouse.sh`.
-`service/tests/smoke.py` drives the helper alone. `session/test.sh` tests the Proton switch.
+To test variables or the plain-driver path in the desktop, give `nested.sh` a small script that sets them and starts the upscaler. `service/tests/smoke.py` drives the helper alone. `session/test.sh` tests the Proton switch.
 
 Variables: `MESMERIZE_UPSCALER`, `MESMERIZE_FSR_LIBRARY` name another helper and library folder. Compositor log:
 `RUST_LOG=cosmic_comp::backend::render::auto_fsr=debug`. Store: `~/.config/cosmic/net.mesmerize.AutoFsr/v1/`.

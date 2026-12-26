@@ -1,0 +1,186 @@
+ffx-vk-linux on GPUs AMD's library has no family for (Intel, NVIDIA, older AMD, software Vulkan)
+
+- FFXVK_FSR4_FAMILY=family:revision (hexadecimal, an opt-in) is told to the DLL in place of the GPU's own ASIC family.
+- A device-local memory type is added for GPUs that share the CPU's memory and list none that is the GPU's alone.
+- Subgroup sizes the GPU does not have are not asked for.
+- FFXVK_NO_FLOAT8=1 (tests): hides FP8 and cooperative matrix, so that an RX 9000 takes the other GPUs' way.
+
+AMD's DLL itself is not changed. Applies after ffx-vk-linux-rdna4.patch. MIT, as ffx-vk-linux. Written with AI assistance (Claude).
+
+diff --git a/src/adapter.cpp b/src/adapter.cpp
+index 154c5dd..f6a7897
+--- a/src/adapter.cpp
++++ b/src/adapter.cpp
+@@ -52,6 +52,13 @@ void identifyDriverAdapter(VkPhysicalDevice physical, PFN_vkGetPhysicalDevicePro
+     uint64_t key = 14695981039346656037ull;
+     for (auto byte : id->deviceUUID) { key ^= byte; key *= 1099511628211ull; }
+     if (liteOwnAdapter && model() == 1) key ^= 0x4c495445ull << 32;   // ("LITE": a second adapter key for the same GPU)
++    // FFXVK_FSR4_FAMILY=family:revision (hexadecimal, an opt-in): the ASIC family told to the DLL in place of the real one,
++    // also for GPUs of other vendors, which have none. The DLL takes its FSR 4 network by it. Its Vulkan queries still see
++    // the real GPU, and what the network needs of Vulkan has to be there. The DLL remembers a GPU by its key: one more.
++    unsigned family = 0, revision = 0;
++    const char* stated = std::getenv("FFXVK_FSR4_FAMILY");
++    const bool named = stated && std::sscanf(stated, "%x:%x", &family, &revision) == 2;
++    if (named) key ^= uint64_t(family << 8 | revision) << 40 | 0x46414dull;
+     // Only the DLL-facing properties receive a Windows-style adapter key.
+     if (!id->deviceLUIDValid) {
+         std::memcpy(id->deviceLUID, &key, VK_LUID_SIZE);
+@@ -59,6 +66,13 @@ void identifyDriverAdapter(VkPhysicalDevice physical, PFN_vkGetPhysicalDevicePro
+         id->deviceLUIDValid = VK_TRUE;
+     }
+     std::memcpy(&selected.luid, id->deviceLUID, 8);
++    if (named) {
++        selected.family = family;
++        selected.revision = revision;
++        selected.valid = true;
++        if (std::getenv("FFXVK_DEBUG")) std::fprintf(stderr, "ffx-vk-linux: FFXVK_FSR4_FAMILY: family %x revision %x reported\n", family, revision);
++        return;
++    }
+     if (properties->properties.vendorID != 0x1002) return;
+     VkPhysicalDeviceDrmPropertiesEXT drm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+     VkPhysicalDeviceProperties2 native{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drm};
+diff --git a/src/vk_thunks.cpp b/src/vk_thunks.cpp
+index 81aa87b..68d4571
+--- a/src/vk_thunks.cpp
++++ b/src/vk_thunks.cpp
+@@ -59,10 +59,25 @@ UpdateProvider driverProvider() {
+     return driverProviders[threadModel] ? driverProviders[threadModel] : driverProviders[!threadModel];
+ }
+ 
++// The subgroup sizes a compute shader may ask this GPU for: 32 and 64 on RADV, 8 to 32 on Intel, 32 alone on NVIDIA.
++std::atomic<uint32_t> smallestSubgroup{0}, largestSubgroup{UINT32_MAX};
++void noteSubgroupSizes(VkPhysicalDevice device) {
++    VkPhysicalDeviceSubgroupSizeControlProperties sizes{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
++    VkPhysicalDeviceProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sizes};
++    r_vkGetPhysicalDeviceProperties2(device, &p);
++    if (!sizes.maxSubgroupSize) return;
++    const bool any = sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT;
++    smallestSubgroup = sizes.minSubgroupSize;
++    largestSubgroup = any ? sizes.maxSubgroupSize : 0;
++}
++
+ __attribute__((ms_abi)) void msProperties2(VkPhysicalDevice device, VkPhysicalDeviceProperties2* properties) {
+     r_vkGetPhysicalDeviceProperties2(device, properties);
++    noteSubgroupSizes(device);
+     // (for the driver DLL's FSR 4 and for the SDK DLL's own, which asks the same questions when there is no driver DLL)
+     identifyDriverAdapter(device, r_vkGetPhysicalDeviceProperties2, properties, !driverProvider());
++    // FFXVK_FSR4_FAMILY (adapter.cpp) stands for an AMD GPU of that family: the DLL offers its FSR 4 to no other vendor
++    if (std::getenv("FFXVK_FSR4_FAMILY")) properties->properties.vendorID = 0x1002;
+ }
+ 
+ // ---- Faster on RADV: memory types and wave size --------------------------------------------------------------------
+@@ -121,19 +136,53 @@ void noteModule(VkShaderModule module, const uint32_t* words, size_t n) {
+     modules.push_back({module, wave64Safe(words, n)});
+ }
+ 
++// GPUs that share the system's memory may have only types the CPU can see as well. The DLL looks for one that is the GPU's
++// alone: such a type is added at the end of what it is told, standing for the first device-local one.
++uint32_t addedType = VK_MAX_MEMORY_TYPES, addedStandsFor = 0;
++void addDeviceLocalType(VkPhysicalDeviceMemoryProperties* p) {
++    uint32_t local = VK_MAX_MEMORY_TYPES;
++    for (uint32_t i = 0; i < p->memoryTypeCount; ++i) {
++        const VkMemoryPropertyFlags f = p->memoryTypes[i].propertyFlags;
++        if (f == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) return;
++        if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && local == VK_MAX_MEMORY_TYPES) local = i;
++    }
++    if (local == VK_MAX_MEMORY_TYPES || p->memoryTypeCount == VK_MAX_MEMORY_TYPES) return;
++    addedStandsFor = local;
++    addedType = p->memoryTypeCount++;
++    p->memoryTypes[addedType] = {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p->memoryTypes[local].heapIndex};
++}
++void allowAddedType(VkMemoryRequirements* r) {
++    if (addedType < VK_MAX_MEMORY_TYPES && (r->memoryTypeBits >> addedStandsFor & 1)) r->memoryTypeBits |= 1u << addedType;
++}
++__attribute__((ms_abi)) void msBufferRequirements(VkDevice device, VkBuffer buffer, VkMemoryRequirements* r) {
++    r_vkGetBufferMemoryRequirements(device, buffer, r);
++    allowAddedType(r);
++}
++__attribute__((ms_abi)) void msImageRequirements(VkDevice device, VkImage image, VkMemoryRequirements* r) {
++    r_vkGetImageMemoryRequirements(device, image, r);
++    allowAddedType(r);
++}
++
+ __attribute__((ms_abi)) void msMemoryProperties(VkPhysicalDevice device, VkPhysicalDeviceMemoryProperties* p) {
+     r_vkGetPhysicalDeviceMemoryProperties(device, p);
++    addDeviceLocalType(p);
+     std::lock_guard<std::mutex> lock(tuneMutex);
+     memoryTypes = *p;
+ }
+ __attribute__((ms_abi)) void msMemoryProperties2(VkPhysicalDevice device, VkPhysicalDeviceMemoryProperties2* p) {
+     r_vkGetPhysicalDeviceMemoryProperties2(device, p);
++    addDeviceLocalType(&p->memoryProperties);
+     std::lock_guard<std::mutex> lock(tuneMutex);
+     memoryTypes = p->memoryProperties;
+ }
+ 
+ __attribute__((ms_abi)) VkResult msAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* info,
+         const VkAllocationCallbacks* allocator, VkDeviceMemory* out) {
++    if (info && info->memoryTypeIndex == addedType) {
++        VkMemoryAllocateInfo real = *info;
++        real.memoryTypeIndex = addedStandsFor;
++        return r_vkAllocateMemory(device, &real, allocator, out);
++    }
+     const VkMemoryPropertyFlags amd = VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+     if (cachedMemory() && info) {
+         VkPhysicalDeviceMemoryProperties m;
+@@ -175,11 +224,18 @@ __attribute__((ms_abi)) VkResult msAllocateMemory(VkDevice device, const VkMemor
+ 
+ __attribute__((ms_abi)) VkResult msCreateComputePipelines(VkDevice device, VkPipelineCache cache, uint32_t n,
+         const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* allocator, VkPipeline* out) {
+-    if (!wave64() || !infos) return r_vkCreateComputePipelines(device, cache, n, infos, allocator, out);
++    if (!infos) return r_vkCreateComputePipelines(device, cache, n, infos, allocator, out);
+     std::vector<VkComputePipelineCreateInfo> copy(infos, infos + n);
+     std::vector<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo> sizes(n);
+-    unsigned changed = 0;
++    unsigned changed = 0, freed = 0;
+     for (uint32_t i = 0; i < n; ++i) {
++        // a size this GPU does not have is not asked for: the shader then runs with the GPU's own
++        const VkBaseInStructure* asked = static_cast<const VkBaseInStructure*>(infos[i].stage.pNext);
++        if (asked && asked->sType == VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO) {
++            const uint32_t size = reinterpret_cast<const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo*>(asked)->requiredSubgroupSize;
++            if (size < smallestSubgroup || size > largestSubgroup) copy[i].stage.pNext = asked->pNext, ++freed;
++        }
++        if (!wave64() || largestSubgroup < 64) continue;
+         bool safe = false;
+         {
+             std::lock_guard<std::mutex> lock(tuneMutex);
+@@ -196,6 +252,7 @@ __attribute__((ms_abi)) VkResult msCreateComputePipelines(VkDevice device, VkPip
+         copy[i].stage.flags &= ~VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT;
+         ++changed;
+     }
++    if (verbose() && freed) std::fprintf(stderr, "ffx-vk-linux: %u of %u compute pipelines with the GPU's own subgroup size\n", freed, n);
+     if (verbose() && changed) std::fprintf(stderr, "ffx-vk-linux: %u of %u compute pipelines as wave64\n", changed, n);
+     return r_vkCreateComputePipelines(device, cache, n, copy.data(), allocator, out);
+ }
+@@ -415,6 +472,8 @@ PFN_vkVoidFunction special(const char* name) {
+     if (std::strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&msMemoryProperties);
+     if (std::strcmp(name, "vkGetPhysicalDeviceMemoryProperties2") == 0 || std::strcmp(name, "vkGetPhysicalDeviceMemoryProperties2KHR") == 0)
+         return reinterpret_cast<PFN_vkVoidFunction>(&msMemoryProperties2);
++    if (std::strcmp(name, "vkGetBufferMemoryRequirements") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&msBufferRequirements);
++    if (std::strcmp(name, "vkGetImageMemoryRequirements") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&msImageRequirements);
+     if (std::strcmp(name, "vkAllocateMemory") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&msAllocateMemory);
+     if (std::strcmp(name, "vkCreateComputePipelines") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&msCreateComputePipelines);
+     if (std::strcmp(name, "vkCmdPipelineBarrier") == 0) return reinterpret_cast<PFN_vkVoidFunction>(&msCmdPipelineBarrier);
+@@ -467,6 +526,14 @@ __attribute__((ms_abi)) void dbgFeatures2(VkPhysicalDevice d, VkPhysicalDeviceFe
+     logChain("vkGetPhysicalDeviceFeatures2", p);
+     r_vkGetPhysicalDeviceFeatures2(d, p);
+ }
++// FFXVK_NO_FLOAT8=1 (diagnostics): an RX 9000 without its 8-bit floats, to run the INT8 networks other GPUs get
++__attribute__((ms_abi)) VkResult msExtensions(VkPhysicalDevice d, const char* layer, uint32_t* n, VkExtensionProperties* e) {
++    const VkResult r = r_vkEnumerateDeviceExtensionProperties(d, layer, n, e);
++    for (uint32_t i = 0; e && i < *n; ++i)
++        if (!std::strcmp(e[i].extensionName, VK_EXT_SHADER_FLOAT8_EXTENSION_NAME) || !std::strcmp(e[i].extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
++            std::strcpy(e[i].extensionName, "VK_KHR_maintenance1");
++    return r;
++}
+ __attribute__((ms_abi)) VkResult dbgExtensions(VkPhysicalDevice d, const char* layer, uint32_t* n, VkExtensionProperties* e) {
+     std::fprintf(stderr, "ffx-vk-linux: vkEnumerateDeviceExtensionProperties(%s)\n", e ? "list" : "count");
+     return r_vkEnumerateDeviceExtensionProperties(d, layer, n, e);
+@@ -490,6 +557,7 @@ void* vulkanImport(const std::string& name) {
+     if (PFN_vkVoidFunction s = special(name.c_str())) return reinterpret_cast<void*>(s);
+     if (verbose() && name == "vkGetPhysicalDeviceProperties2") return reinterpret_cast<void*>(&dbgProperties2);
+     if (verbose() && name == "vkGetPhysicalDeviceFeatures2") return reinterpret_cast<void*>(&dbgFeatures2);
++    if (name == "vkEnumerateDeviceExtensionProperties" && std::getenv("FFXVK_NO_FLOAT8")) return reinterpret_cast<void*>(&msExtensions);
+     if (verbose() && name == "vkEnumerateDeviceExtensionProperties") return reinterpret_cast<void*>(&dbgExtensions);
+     return reinterpret_cast<void*>(t->wrapper);
+ }
