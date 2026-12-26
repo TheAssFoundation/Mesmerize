@@ -4,11 +4,14 @@
   controls.py watch            print the state as one JSON line, again on every change
   controls.py vol PERCENT      volume of the current output
   controls.py mute|bluetooth|hdr|dnd|wallpaper    switch it over
+"watch" also brings the cards back when a screen returns (a TV switched off and on): see reopen_cards.
 Nothing is polled: PipeWire, BlueZ, NetworkManager, Flux and the settings files report changes.
 """
 import functools, json, os, re, subprocess, sys
 from pathlib import Path
-from gi.repository import Gio, GLib
+import gi
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib
 
 CONF = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "cosmic"
 DND = CONF / "com.system76.CosmicNotifications/v1/do_not_disturb"
@@ -107,6 +110,30 @@ def wallpaper():
             "wallpaper_icon": f"media-playback-{'pause' if playing else 'start'}-symbolic"}
 
 
+def reopen_cards():
+    """A screen that goes away takes the cards on it along, and eww 0.6.0 goes on believing they are open. Newer eww
+    reloads itself when a screen comes back; this does the same from outside. Remove it once that eww is released."""
+    display, due = Gdk.Display.get_default(), None
+
+    def reload():
+        nonlocal due
+        due = None
+        # eww restarts this script while it reloads, so the command must not end with it
+        subprocess.Popen(["eww", "--config", str(Path(__file__).resolve().parent), "reload"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False
+
+    def came(*_):  # one second after the last one: the screen has its size and scale by then
+        nonlocal due
+        if due:
+            GLib.source_remove(due)
+        due = GLib.timeout_add(1000, reload)
+
+    if display:
+        display.connect("monitor-added", came)
+    return display
+
+
 def watch():
     state, waiting, shown = {}, {}, None
 
@@ -160,6 +187,7 @@ def watch():
         soon(audio)
         return False
 
+    display = reopen_cards()  # held here: the signal goes with it
     listen()
     for part in parts:
         refresh(part)
