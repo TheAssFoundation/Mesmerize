@@ -207,6 +207,7 @@ impl Machine<Waiting> {
                             continue;
                         };
                         let mut iface = iface_ref.get_mut().await;
+                        iface.2.retain(|peer| !peer.is_closed());
                         iface.2.push(c);
                     }
                     Input::AppletActivated { id, action } => {
@@ -375,6 +376,9 @@ impl Notifications {
         if !n.transient() {
             let mut new_conns = Vec::with_capacity(self.2.len());
             for c in self.2.drain(..) {
+                if c.is_closed() {
+                    continue;
+                }
                 let object_server = c.object_server();
                 let Ok(Ok(iface_ref)) = tokio::time::timeout(
                     tokio::time::Duration::from_millis(100),
@@ -492,8 +496,7 @@ mod tests {
             .serve_at(
                 "/com/system76/NotificationsApplet",
                 NotificationsApplet { tx },
-            )
-            .unwrap();
+            );
         let client = ConnectionBuilder::unix_stream(b).p2p();
         let (a, b) = tokio::try_join!(server.build(), client.build()).unwrap();
         (a, b, control)
