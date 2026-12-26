@@ -113,7 +113,7 @@ pub fn installed() -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Status {
-    /// `active`, `idle`, `native`, `colour` or `failed`; empty: nothing yet.
+    /// `active`, `idle`, `native`, `colour`, `own` or `failed`; empty: nothing yet.
     pub state: String,
     pub detail: String,
     pub app: String,
