@@ -15,3 +15,8 @@ add_executable(mesmerize-upscaler upscaler.cpp ${INC})
 target_compile_options(mesmerize-upscaler PRIVATE -Wall -Wno-unused-function -Wno-missing-field-initializers -Wno-attributes -Wno-misleading-indentation -Wno-unused-variable)
 target_include_directories(mesmerize-upscaler PRIVATE ../common ${CMAKE_CURRENT_BINARY_DIR} ${BRIDGE}/include ${BRIDGE}/tools ${BRIDGE}/third_party/ffx/api/include ${BRIDGE}/third_party/ffx/upscalers/include)
 target_link_libraries(mesmerize-upscaler PRIVATE ${BRIDGE_BUILD}/libffx_vk_linux.so Vulkan::Vulkan PkgConfig::DRM)
+# beside the bridge, wherever that is
+set_target_properties(mesmerize-upscaler PROPERTIES INSTALL_RPATH "$ORIGIN")
+install(TARGETS mesmerize-upscaler DESTINATION lib/cosmic-hdr)
+install(PROGRAMS ${BRIDGE_BUILD}/libffx_vk_linux.so DESTINATION lib/cosmic-hdr)
+install(PROGRAMS ../session/mesmerize-game-env DESTINATION lib/cosmic-hdr)

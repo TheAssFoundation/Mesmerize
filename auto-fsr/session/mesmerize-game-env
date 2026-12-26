@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Displays > Auto FSR > Games: Windows games start on Wayland, where they can run below the screen's
+# resolution (over X11 Wine enlarges the picture itself) and have HDR.
+#
+# Prints NAME=value lines. systemd runs it at login as a user environment generator, so every launcher
+# has the variable; the Steam starter runs it as well, so a change of the switch needs only a restart of
+# Steam. A value the user has set is left alone. GE-Proton and Proton-CachyOS know the variable; Valve's
+# Proton has no Wayland support and ignores it.
+[ -z "${PROTON_ENABLE_WAYLAND+set}" ] || [ -n "${MESMERIZE_GAME_WAYLAND:-}" ] || exit 0
+key=${XDG_CONFIG_HOME:-$HOME/.config}/cosmic/net.mesmerize.AutoFsr/v1/games
+[ -r "$key" ] && read -r games < "$key"
+# The second line marks the value as ours: a starter may take it back when the switch is off again.
+[ "${games:-}" = true ] && printf '%s\n' PROTON_ENABLE_WAYLAND=1 MESMERIZE_GAME_WAYLAND=1
+exit 0
