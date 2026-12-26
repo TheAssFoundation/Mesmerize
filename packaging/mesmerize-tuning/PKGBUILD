@@ -1,0 +1,33 @@
+# System settings for Mesmerize on plain Arch; values after CachyOS-Settings, see README.md.
+pkgname=mesmerize-tuning
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Mesmerize: compressed swap, memory, disk, game and audio settings'
+arch=('any')
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=('GPL-3.0-only')
+depends=('systemd' 'zram-generator')
+optdepends=('hdparm: keep internal hard disks from parking all the time')
+conflicts=('cachyos-settings')
+source=(sysctl.conf zram-generator.conf udev.rules system.conf user.conf oomd-slice.conf oomd-session.conf delegate.conf README.md)
+sha256sums=('b36d37d6f0d313263107007af42648d84c6fe812fb0903d3bcfe08f0a6e9ce51' '4991c53270f7695caeec3e22b01f950b06b76784f1ff8915f6adecedb6b057fb' 'a7a0a86b25dbc55d8c3c94f8fc8b6c1b5dd6689ba611335d056cc96bf40a384e' '24d9f3af72c533f36f91113e512f56ad830b4b5f352a6f6897a68cf7be6e9ba7' '4b3ba5f28ddeec948e19800d8cc20b3378e0690ec828411f30750c6230427383' '4a428558b1936b01eeed5714ce1886d8febf7557c669d451558316e65abe8f6b' 'd9a10657760c195ae0108f4e78528c406b49018ec319856b8535ee7bf0830bab' 'ba9d935f006ff53a0c13d8097697eb9715486220ecd59ad5c3e32d56e2d6d3f0' '3e684308958604753ad1d64ef6d68c4e03c0f31b8009817a9af76993492f07d8')
+
+package() {
+  local s="$pkgdir/usr/lib/systemd"
+  install -Dm644 sysctl.conf "$pkgdir/usr/lib/sysctl.d/70-mesmerize.conf"
+  install -Dm644 zram-generator.conf "$s/zram-generator.conf"
+  install -Dm644 udev.rules "$pkgdir/usr/lib/udev/rules.d/60-mesmerize.rules"
+  install -Dm644 system.conf "$s/system.conf.d/10-mesmerize.conf"
+  install -Dm644 user.conf "$s/user.conf.d/10-mesmerize.conf"
+  install -Dm644 oomd-slice.conf "$s/system/system.slice.d/10-mesmerize-oomd.conf"
+  install -Dm644 oomd-slice.conf "$s/user/slice.d/10-mesmerize-oomd.conf"
+  install -Dm644 oomd-session.conf "$s/user/session.slice.d/10-mesmerize-oomd.conf"
+  install -Dm644 delegate.conf "$s/system/user@.service.d/10-mesmerize.conf"
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/modules-load.d/mesmerize.conf" <<< ntsync
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/modprobe.d/mesmerize-watchdog.conf" <<< $'blacklist iTCO_wdt\nblacklist sp5100_tco\nblacklist wdat_wdt'
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/tmpfiles.d/mesmerize.conf" <<< $'w! /sys/kernel/mm/transparent_hugepage/defrag - - - - defer+madvise\ne /var/lib/systemd/coredump - - - 3d'
+  install -Dm644 /dev/stdin "$s/journald.conf.d/10-mesmerize.conf" <<< $'[Journal]\nSystemMaxUse=50M'
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/NetworkManager/conf.d/mesmerize-dns.conf" <<< $'[main]\ndns=systemd-resolved'
+  install -Dm644 /dev/stdin "$pkgdir/etc/security/limits.d/20-mesmerize-audio.conf" <<< $'@audio - rtprio 99\n@audio - nice -11'
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
