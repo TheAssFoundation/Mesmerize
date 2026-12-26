@@ -21,6 +21,9 @@ static const std::vector<uint32_t> regSpv =
 static const std::vector<uint32_t> denseSpv =
 #include "dense.inc"
     ;
+static const std::vector<uint32_t> copySpv =
+#include "copy.inc"
+    ;
 static int sock = 3;
 static VkMemoryPropertyFlags sharedMemory = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 template <class T> static void send(const T& m, const std::vector<int>& fds) { iovec v{(void*)&m, sizeof m}; char c[CMSG_SPACE(sizeof(int) * 16)]{}; msghdr h{}; h.msg_iov = &v; h.msg_iovlen = 1; if (!fds.empty()) { h.msg_control = c; h.msg_controllen = CMSG_SPACE(sizeof(int) * fds.size()); auto* x = CMSG_FIRSTHDR(&h); x->cmsg_level = SOL_SOCKET; x->cmsg_type = SCM_RIGHTS; x->cmsg_len = CMSG_LEN(sizeof(int) * fds.size()); memcpy(CMSG_DATA(x), fds.data(), sizeof(int) * fds.size()); }
@@ -48,17 +51,17 @@ int main(int argc, char** argv) { std::string dll; int64_t minor = -1; for (int 
   std::vector<uint64_t> mods; for (auto& m : mp) { const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT; bool known = false; for (uint32_t i = 0; i < in.modifierCount; i++) known |= in.modifiers[i] == m.drmFormatModifier; if (known && m.drmFormatModifierPlaneCount == 1 && (m.drmFormatModifierTilingFeatures & need) == need) mods.push_back(m.drmFormatModifier); } if (mods.size() > 1) std::erase(mods, uint64_t(DRM_FORMAT_MOD_LINEAR)); if (mods.empty()) die("no image layout both sides can use");
   if (ffxvkLoad(dll.c_str())) die(std::string("AMD's library: ") + ffxvkError()); Pass lp(lumaSpv, "ts"), fp(flowSpv, "tttts"), dp(denseSpv, "tttsss"), rp(regSpv, "ttts"); Flow flow(w, h, lp, fp, dp, rp); Fsr fsr(FSR4, w, h, W, H, in.encoding == PQ ? Fsr::Pq : Fsr::Srgb, false);
   Ready ready{READY, uint32_t(fsr.vram), {}}; std::vector<int> fds; std::vector<I> pic; for (uint32_t i = 0; i < INPUTS + OUTPUTS; i++) { int f; pic.push_back(shared(i < INPUTS ? w : W, i < INPUTS ? h : H, mods, ready.planes[i], f)); fds.push_back(f); }
-  I color = img(w, h, SHARED), out = img(W, H, VK_FORMAT_R16G16B16A16_SFLOAT), flat = flow.depth; begin(); submit();
+  Pass cp(copySpv, "ts"); I color = img(w, h, SHARED), out = img(W, H, VK_FORMAT_R16G16B16A16_SFLOAT), flat = flow.depth;
+  // one picture for nothing: the driver compiles what is not in its cache now, before anybody waits for a picture
+  begin(); { int z = 0; VkClearColorValue d{{.01f}}; VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}; barrier(); vkCmdClearColorImage(cmd, flat->i, VK_IMAGE_LAYOUT_GENERAL, &d, 1, &r); barrier(); cp.run({color, flow.react}, z, 8, 8); flow.run(color, 0, false); barrier(); fsr.run(color, flat, flow.mv, nullptr, out, 0, 0, 0, true, 16); fsr.run(color, flat, flow.mv, nullptr, out, 0, 0, .5f, false, 16); } submit(); flow.n = 0;
   constexpr int SLOTS = 3; Slot slots[SLOTS]; for (auto& s : slots) { VkCommandBufferAllocateInfo c{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1}; VK(vkAllocateCommandBuffers(dev, &c, &s.cmd)); VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO}; q.queryType = VK_QUERY_TYPE_TIMESTAMP; q.queryCount = 256; VK(vkCreateQueryPool(dev, &q, nullptr, &s.stamps)); VkFenceCreateInfo f{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VK(vkCreateFence(dev, &f, nullptr, &s.done)); VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO}; VK(vkCreateSemaphore(dev, &si, nullptr, &s.wait)); VkExportSemaphoreCreateInfo e{VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, nullptr, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT}; si.pNext = &e; VK(vkCreateSemaphore(dev, &si, nullptr, &s.signal)); }
   auto importFd = (PFN_vkImportSemaphoreFdKHR)vkGetDeviceProcAddr(dev, "vkImportSemaphoreFdKHR"); auto exportFd = (PFN_vkGetSemaphoreFdKHR)vkGetDeviceProcAddr(dev, "vkGetSemaphoreFdKHR"); send(ready, fds);
-  Pass cp(std::vector<uint32_t>
-#include "copy.inc"
-  , "ts"); float gpuMs = 0, motionMs = 0; bool first = true;
+  float gpuMs = 0, motionMs = 0; bool first = true;
   for (uint64_t n = 0;; n++) { Frame f{}; size_t got = receive(&f, sizeof f, fd); if (!got) break; if (got != sizeof f || f.type != FRAME || f.input >= INPUTS || f.output >= OUTPUTS) die("a message that makes no sense"); Slot& s = slots[n % SLOTS]; cmd = s.cmd; stamps = s.stamps;
     if (s.used) { VkResult r = vkWaitForFences(dev, 1, &s.done, true, 2'000'000'000); if (r != VK_SUCCESS) die(r == VK_TIMEOUT ? "the GPU did not finish within two seconds" : "the GPU was reset"); VK(vkResetFences(dev, 1, &s.done)); motionMs = ms(0, 1); gpuMs = ms(0, 2); }
     bool wait = fd >= 0; if (wait) { VkImportSemaphoreFdInfoKHR i{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, nullptr, s.wait, VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, fd}; VK(importFd(dev, &i)); }
     const I &a = pic[f.input], &o = pic[INPUTS + f.output]; begin(); hand(a, family, true, true); hand(o, family, true, false); stamp(); int z = 0; if (f.reset) flow.n = 0; cp.run({a, color}, z, w, h); flow.run(color, 0, false); stamp();
-    if (first) { VkClearColorValue d{{.01f}}; VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}; barrier(); vkCmdClearColorImage(cmd, flat->i, VK_IMAGE_LAYOUT_GENERAL, &d, 1, &r); } barrier();
+    barrier();
     fsr.run(color, flat, flow.mv, nullptr, out, 0, 0, std::clamp(f.sharpness, 0.f, 1.f), f.reset || first, std::clamp(f.milliseconds, 1.f, 200.f)); cp.run({out, o}, z, W, H); stamp(); hand(a, family, false, true); hand(o, family, false, true); VK(vkEndCommandBuffer(cmd)); first = false;
     VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; VkSubmitInfo q{VK_STRUCTURE_TYPE_SUBMIT_INFO}; q.waitSemaphoreCount = wait; q.pWaitSemaphores = &s.wait; q.pWaitDstStageMask = &st; q.commandBufferCount = 1; q.pCommandBuffers = &cmd; q.signalSemaphoreCount = 1; q.pSignalSemaphores = &s.signal; VK(vkQueueSubmit(queue, 1, &q, s.done)); s.used = true; int sig = -1; VkSemaphoreGetFdInfoKHR g{VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, nullptr, s.signal, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT}; VK(exportFd(dev, &g, &sig)); send(Queued{QUEUED, f.input, f.output, gpuMs, motionMs}, sig >= 0 ? std::vector<int>{sig} : std::vector<int>{}); }
   vkDeviceWaitIdle(dev); ffxDestroyContext(&fsr.c, nullptr); return 0; }
