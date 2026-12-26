@@ -1,3 +1,60 @@
+diff --git a/packaging/arch-mesmerize/pointer-trace.sh b/packaging/arch-mesmerize/pointer-trace.sh
+new file mode 100755
+index 000000000..b43164eb1
+--- /dev/null
++++ b/packaging/arch-mesmerize/pointer-trace.sh
+@@ -0,0 +1,39 @@
++#!/bin/bash
++# SPDX-License-Identifier: GPL-3.0-only
++# Pointer trace for cosmic-settings on the real desktop. Run in an open terminal, then click.
++#
++#   pointer-trace.sh                      log to ~/pointer-trace-<time>.log, show pointer events
++#
++# Every Wayland event the settings client receives for the pointer (wl_pointer enter/leave/motion/button,
++# seat frames, popups) is printed with a timestamp to the terminal and to the log. Ctrl+C stops the trace
++# and cosmic-settings with it. Close any cosmic-settings window first: a second launch only raises the
++# existing window and produces no trace.
++#
++# Optional, in a second terminal, the raw kernel side of the same clicks (needs your sudo password):
++#   sudo libinput debug-events
++set -u
++
++# pgrep -x matches on the 15-character process name, which cosmic-settings-daemon shares, so compare the
++# executable path instead.
++for pid in $(pgrep -x cosmic-settings 2>/dev/null); do
++    if [ "$(basename "$(readlink "/proc/$pid/exe" 2>/dev/null)")" = "cosmic-settings" ]; then
++        echo "cosmic-settings is already running (pid $pid). Close it first, then run this again." >&2
++        exit 1
++    fi
++done
++
++LOG="$HOME/pointer-trace-$(date +%Y%m%d-%H%M%S).log"
++echo "Logging to $LOG"
++echo "Reproduce: open Desktop > Appearance, expand Application appearance, turn on"
++echo "'Match apps to the desktop theme', then click 'Compatibility details' (click it twice)."
++echo "Stop with Ctrl+C."
++echo
++
++WAYLAND_DEBUG=1 cosmic-settings 2>&1 \
++    | python3 -u -c '
++import sys, time
++for line in sys.stdin:
++    print("%.6f %s" % (time.time(), line.rstrip("\n")), flush=True)
++' \
++    | tee "$LOG" \
++    | grep --line-buffered -E 'wl_pointer|wl_seat|xdg_popup|button'
+diff --git a/packaging/mesmerize.desktop b/packaging/mesmerize.desktop
+new file mode 100644
+index 000000000..6a5b76075
+--- /dev/null
++++ b/packaging/mesmerize.desktop
+@@ -0,0 +1,6 @@
++[Desktop Entry]
++Name=Mesmerize
++Comment=COSMIC desktop with the Mesmerize settings and theme (HDR off)
++Exec=@BINDIR@/start-mesmerize
++Type=Application
++DesktopNames=COSMIC
 diff --git a/packaging/install-files.sh b/packaging/install-files.sh
 index 5a3d92c1e..bc332935f 100755
 --- a/packaging/install-files.sh
