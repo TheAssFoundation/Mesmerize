@@ -1,0 +1,6 @@
+post_install() {
+  echo 'mesmerize-update works now. arch-update, its menu entry and its tray icon show every step after the next login.'
+}
+post_remove() {
+  echo 'Log out and in: until then arch-update looks for the removed folder (or run: unset ARCH_UPDATE_LIBDIR).'
+}

@@ -1,0 +1,33 @@
+# Updates without silent steps: arch-update with a visible line for everything that takes time, and the wrapper every
+# Mesmerize script uses for that. Written for Mesmerize (GPL-3.0-only). arch-update itself is a dependency, unchanged.
+pkgname=mesmerize-update
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='Mesmerize: update this computer with every step visible (arch-update with progress lines)'
+arch=('any')
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=('GPL-3.0-only' 'GPL-3.0-or-later')
+depends=('python' 'bash' 'pacman' 'arch-update')
+optdepends=('reflector: find the fastest mirrors' 'snapper: a snapshot before every update' 'sudo: root rights for the update')
+checkdepends=('bubblewrap')
+install=$pkgname.install
+_files=(mesmerize-step mesmerize-update mesmerize-update.sh README.md update-lib tests)
+
+prepare() { # a folder with parts: taken from beside the recipe, so there is one copy of every file
+  rm -rf "$srcdir/t"; mkdir "$srcdir/t"; cd "$startdir" && cp -r "${_files[@]}" "$srcdir/t/"
+}
+
+check() {
+  cd t; export XDG_STATE_HOME="$srcdir/state" PYTHONDONTWRITEBYTECODE=1
+  tests/test.py
+  tests/update.sh
+}
+
+package() {
+  cd t
+  install -Dm755 -t "$pkgdir/usr/bin" mesmerize-step mesmerize-update
+  install -Dm644 -t "$pkgdir/usr/lib/mesmerize/update-lib" update-lib/config.sh update-lib/common.sh
+  install -Dm755 -t "$pkgdir/usr/lib/mesmerize/update-lib" update-lib/system-upgrade
+  install -Dm644 -t "$pkgdir/etc/profile.d" mesmerize-update.sh
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md
+}

@@ -1,0 +1,20 @@
+#!/bin/bash
+# Update this computer: packages, AUR packages and Flatpak apps, with every step visible.
+# Part of Mesmerize. GPL-3.0-only. Written with AI assistance (Claude).
+#
+#   mesmerize-update [--verbose] [--mirrors] [options of arch-update]
+#     --verbose, -v   show the raw output of every step
+#     --mirrors       look for the fastest mirrors now, however recent the list is
+#
+# The updater is arch-update (https://github.com/Antiz96/arch-update, GPL-3.0-or-later), unchanged. It can read its
+# parts from another folder; ours (update-lib/) puts mesmerize-step around the calls that take time.
+args=()
+for a in "$@"; do
+  case $a in
+    -v|--verbose) export MESMERIZE_VERBOSE=1 ;;
+    --mirrors) export MESMERIZE_MIRRORS=1 ;;
+    *) args+=("$a") ;;
+  esac
+done
+export ARCH_UPDATE_LIBDIR=${MESMERIZE_UPDATE_LIB:-/usr/lib/mesmerize/update-lib}
+exec arch-update "${args[@]}"

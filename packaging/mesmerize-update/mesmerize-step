@@ -1,0 +1,805 @@
+#!/usr/bin/python3 -IB
+# Part of Mesmerize. GPL-3.0-only. Written with AI assistance (Claude).
+"""Run one command as one visible step, so that no step is ever silent.
+
+  mesmerize-step [options] "Rebuilding the boot image" -- COMMAND [ARGUMENT...]
+
+On a terminal: one line with the label, a spinner and the seconds; it becomes "done (12s)" when the command ends.
+Not on a terminal: a plain line at the start and one at the end, no control characters.
+The command's output goes to a log. It is printed in full when the command fails, and all the time with --verbose.
+A question from the command stops the spinner and is shown together with the output that led to it.
+
+  --usual SECONDS    how long this normally takes; after that the line adds "still working" (default 30)
+  --limit SECONDS    give up after this time: the command is ended and the exit status is 124 (default: no limit)
+  --on-limit TEXT    what the line says then (default "gave up")
+  --protect          the command must not be interrupted: Ctrl+C, a closed terminal and TERM do not reach it
+  --ok N[,N]         exit statuses besides 0 that are not a failure (the status is still passed on)
+  --capture          the command's standard output is data for the caller: pass it on, show the step on stderr
+  --after SECONDS    show nothing at all if the command is done before this
+  --stages NAME      split the command into several lines by what it prints; NAME is one of: pacman, build (makepkg and
+                     AUR helpers; a script may also start a line itself by printing "mesmerize-step: Label")
+  --log FILE         append the output to FILE (default: $MESMERIZE_STEP_LOG, else a new file, which is then named)
+  --verbose          show the raw output ($MESMERIZE_VERBOSE=1 does the same)
+  --new-log NAME     only print the path of a new log file, for a script that runs several steps
+
+Exit status: that of the command; 128+N if signal N ended it; 124 at the limit; 127 if it could not be started. With
+--stages pacman also 1 when pacman reports success although the boot image or a kernel module failed to build.
+"""
+import codecs, encodings.idna, encodings.latin_1, encodings.utf_8, errno, fcntl, os, queue, re, select, signal  # noqa: E401,F401
+import struct, sys, termios, threading, time  # noqa: E401
+# Everything is imported above, at the start: an update may replace Python while this program is running.
+
+COLOR = re.compile(rb'\x1b\[[0-9;:]*m')
+ESC = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]|\x1b[=>78cDEHMNOZ]')
+CTRL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]')
+ASKS = re.compile(r'(\[[yYnN]/[yYnN]\].{0,3}|pass(word|phrase).*:|[?:>])\s*$', re.I)
+BAR = re.compile(r'\d\s?%|\[[#=>\-. oCc]{4,}\]?|\d/\d+[:)\]]|\b[KMG]i?B/s')
+BAD = re.compile(r'^\s*(==>\s*|\(\d+/\d+\)\s*|::\s*)?(error|fatal|failed)\b\s*[:!]', re.I)
+WARN = re.compile(r'^\s*(==>\s*)?warning:', re.I)
+
+COUNT = r'^\(\s*(\d+)/(\d+)\)'
+BUILD = r'^\s*\[\s*(\d+)/(\d+)\]|^\s*\[\s*(\d+)%\]|Building \[[=> ]*\] (\d+)/(\d+)'
+BOOT = 'The boot image or a kernel module was not built cleanly. Do not restart before this is solved.'
+
+
+class Stage:
+    """One visible line. `text` may use the first group of the pattern that started it, and the package's name."""
+    hook = False
+
+    def __init__(self, pattern, text, usual=30, progress=None, protect=False, vital=None, notes=False):
+        self.pattern = re.compile(pattern) if pattern else None
+        self.text, self.usual, self.protect, self.vital, self.notes = text, usual, protect, vital, notes
+        self.progress = re.compile(progress) if progress else None
+
+
+def hook(what, text, **kw):
+    """A line of pacman's hook list; the same "(1/3) ..." form elsewhere counts packages and does not match."""
+    s = Stage(r'^\(\s*\d+/\d+\) .*' + what, text, protect=True, **kw)
+    s.hook = True
+    return s
+
+
+PACMAN = [
+    Stage(r'^:: Synchronizing package databases', 'Getting the package lists', 10, r'(\d+)%\s*$'),
+    Stage(r'^:: Starting full system upgrade', 'Working out what to update', 5),
+    Stage(r'(?:^|\] ):: Retrieving packages', 'Downloading packages', 120, r'^\s*Total.*?(\d+)%\s*$'),
+    Stage(r'^(?:\(\d+/\d+\) )?checking (?:keys in keyring|keyring|package integrity)', 'Checking the packages', 20,
+          COUNT),
+    Stage(r'^:: Running pre-transaction hooks', 'Preparing the installation', 10, COUNT, protect=True),
+    Stage(r'^:: Processing package changes', 'Installing packages', 120, COUNT, protect=True, notes=True),
+    Stage(r'^:: Running post-transaction hooks', 'Finishing the installation', 20, COUNT, protect=True),
+    hook(r'(?i:remov).*(?i:initcpio|initramfs)', 'Removing the old boot image', usual=10),
+    hook(r'(?i:remov).*(?i:dkms)', 'Removing old kernel modules', usual=20),
+    hook(r'(initcpio|initramfs|[Dd]racut|boot image)', 'Rebuilding the boot image', usual=60, vital=BOOT),
+    hook(r'(?i:dkms)', 'Rebuilding kernel modules', usual=180, vital=BOOT),
+    hook(r'module dependencies', 'Listing the kernel modules', usual=10, vital=BOOT),
+    hook(r'(?i:limine|grub|boot entr)', 'Updating the boot menu', usual=20, vital=BOOT),
+    hook(r'(?i:snapshot|snapper)', 'Taking a snapshot', usual=20),
+    hook(r'(?i:rebuild)', 'Checking which AUR packages need a rebuild', usual=40),
+    hook(r'\S', '{hooks}', usual=20, progress=COUNT),
+]
+MAKE = [
+    Stage(r'^==> Making package: (\S+) ', 'Preparing {0}', 15),
+    Stage(r'^==> Retrieving sources', 'Getting the source of {pkg}', 60, r'(\d+)%'),
+    Stage(r'^==> Validating source files', 'Checking the source of {pkg}', 20),
+    Stage(r'^==> (?:Extracting sources|Starting prepare\(\))', 'Preparing {pkg}', 60),
+    Stage(r'^==> Starting build\(\)', 'Building {pkg}', 600, BUILD),
+    Stage(r'^==> Starting check\(\)', 'Testing {pkg}', 300, BUILD),
+    Stage(r'^==> (?:Entering fakeroot|Starting package(?:_\S+)?\(\)|Tidying install|Creating package)',
+          'Packing {pkg}', 60),
+]
+OWN = [Stage(r'^mesmerize-step: (.+)', '{0}', 300, BUILD)]
+STAGES = {'pacman': PACMAN, 'build': OWN + MAKE + PACMAN}
+
+
+def fail(text):
+    sys.stderr.write('mesmerize-step: ' + text + '\n')
+    sys.exit(2)
+
+
+def options(argv):
+    o = dict(usual=30.0, limit=None, on_limit='gave up', protect=False, ok=set(), capture=False, after=0.0, stages=None,
+             log=os.environ.get('MESMERIZE_STEP_LOG') or None, verbose=os.environ.get('MESMERIZE_VERBOSE') == '1')
+    while argv and argv[0].startswith('--') and argv[0] != '--':
+        a = argv.pop(0)
+        k = a[2:].replace('-', '_')
+        if a == '--help':
+            print(__doc__.strip())
+            sys.exit(0)
+        if k in ('protect', 'capture', 'verbose'):
+            o[k] = True
+            continue
+        if not argv or k not in ('usual', 'limit', 'on_limit', 'ok', 'after', 'stages', 'log', 'new_log'):
+            fail(f'unknown or incomplete option {a} (see --help)')
+        v = argv.pop(0)
+        try:
+            if k in ('usual', 'limit', 'after'):
+                v = float(v)
+            elif k == 'ok':
+                v = {int(x) for x in v.split(',')}
+        except ValueError:
+            fail(f'{a} needs a number, not "{v}"')
+        if k == 'stages' and v not in STAGES:
+            fail(f'no stages named "{v}"')
+        if k == 'new_log':
+            print(new_log(v))
+            sys.exit(0)
+        o[k] = v
+    if len(argv) < 3 or argv[1] != '--':
+        fail('usage: mesmerize-step [options] LABEL -- COMMAND [ARGUMENT...] (see --help)')
+    if o['protect'] and o['limit'] is not None:
+        fail('--protect and --limit exclude each other')
+    return o, argv[0], argv[2:]
+
+
+def new_log(name):
+    """A new, empty log file; files of this kind older than 30 days are removed."""
+    root = os.geteuid() == 0
+    d = '/var/log/mesmerize' if root else os.path.join(
+        os.environ.get('XDG_STATE_HOME') or os.path.expanduser('~/.local/state'), 'mesmerize', 'logs')
+    os.makedirs(d, exist_ok=True)
+    for f in os.listdir(d):
+        p = os.path.join(d, f)
+        try:
+            if re.fullmatch(r'\d{8}-\d{6}-[\w-]+\.log', f) and time.time() - os.lstat(p).st_mtime > 30 * 86400:
+                os.unlink(p)
+        except OSError:
+            pass
+    slug = re.sub(r'[^A-Za-z0-9]+', '-', name).strip('-').lower()[:40] or 'step'
+    base, n = os.path.join(d, time.strftime('%Y%m%d-%H%M%S-') + slug), 1
+    while True:
+        p = base + ('' if n == 1 else f'-{n}') + '.log'
+        try:
+            os.close(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644 if root else 0o600))
+            return p
+        except FileExistsError:
+            n += 1
+
+
+def clock(s):
+    s = int(s)
+    return f'{s}s' if s < 60 else f'{s // 60}m {s % 60:02}s' if s < 3600 else f'{s // 3600}h {s % 3600 // 60:02}m'
+
+
+def plain(raw):
+    """What a line looks like at the end: no colours, only the last state of a line that was redrawn."""
+    parts = [p for p in ESC.sub(b'', raw).split(b'\r') if p.strip()]
+    return CTRL.sub('', (parts[-1] if parts else b'').decode('utf-8', 'replace').replace('\t', '    '))
+
+
+def proc(pid, name):
+    try:
+        with open(f'/proc/{pid}/{name}', 'rb') as f:
+            return f.read()
+    except OSError:
+        return b''
+
+
+def state(pid):
+    """The kernel's state letter of a process; '' when there is none."""
+    return proc(pid, 'stat').rpartition(b')')[2][1:2].decode()
+
+
+def family(pid):
+    out, todo = [], [pid]
+    while todo:
+        p = todo.pop()
+        out.append(p)
+        try:
+            for t in os.listdir(f'/proc/{p}/task'):
+                todo += [int(c) for c in proc(p, f'task/{t}/children').split()]
+        except OSError:
+            pass
+    return out
+
+
+def waits_for_input(pid, terminal):
+    """Is a process of this step blocked reading this step's terminal? A program may run others on terminals of its own;
+    those are not ours to answer. Only visible for processes of the same user, or to root."""
+    if os.uname().machine != 'x86_64':
+        return False
+    for p in family(pid):
+        s = proc(p, 'syscall').split()
+        if len(s) > 1 and s[0] == b'0':                                                                  # read(fd, ...)
+            try:
+                name = os.readlink(f'/proc/{p}/fd/{int(s[1], 16)}')
+                if name == terminal or name == '/dev/tty' and int(proc(p, 'stat').rpartition(b')')[2].split()[4]) == os.stat(terminal).st_rdev:
+                    return True
+            except (OSError, IndexError):
+                pass
+    return False
+
+
+def write(fd, data):
+    """Write everything; a closed terminal or pipe is not an error of the step."""
+    while data:
+        try:
+            data = data[os.write(fd, data):]
+        except BlockingIOError:
+            select.select([], [fd], [], 1)
+        except OSError:
+            return False
+    return True
+
+
+class Step:
+    def __init__(self, o, label, cmd):
+        self.o, self.label, self.cmd = o, label, cmd
+        self.ui = 2 if o['capture'] else 1
+        self.tty = os.isatty(self.ui) and os.environ.get('TERM', 'dumb') != 'dumb'
+        # any of them: callers set LC_ALL=C for a command whose output they read, the terminal stays what it is
+        self.uni = any('utf' in os.environ.get(k, '').lower() for k in ('LC_ALL', 'LC_CTYPE', 'LANG'))
+        self.frames = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' if self.uni else '|/-\\'
+        self.dots = '…' if self.uni else '...'
+        self.colour = self.tty and not os.environ.get('NO_COLOR')
+        self.own_log = o['log'] is None
+        self.log_path = o['log'] or new_log(label)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
+        self.log = os.open(self.log_path, flags, 0o600)
+        self.notebook, self.writer = queue.SimpleQueue(), None
+        self.stages = STAGES.get(o['stages'], [])
+        self.stage = Stage(None, label, o['usual'], protect=o['protect'],
+                           progress=BUILD if o['stages'] == 'build' else None)
+        self.pkg = 'the package'
+        self.hooks = ''             # the general text for a hook, while pacman works through its list of hooks
+        self.begin = self.stage_begin = self.last_out = time.monotonic()
+        self.all, self.lines, self.hidden, self.bad, self.warn, self.notes = [], [], [], [], [], []
+        self.partial = b''          # output after the last newline
+        self.sent = b''             # what was typed since the last newline
+        self.progress = None
+        self.asking = self.answered = self.drawn = self.fullscreen = False
+        self.started = False        # the line of the current stage was announced (plain mode, or --after passed)
+        self.trouble = None         # a vital stage that reported an error although the command may still exit 0
+        self.stopped_by = None      # 'you' or 'limit'
+        self.kill_at = None
+        self.pid = self.master = self.out = self.saved = self.guard = None
+
+    # ---- the terminal line
+    def paint(self, code, text):
+        return f'\x1b[{code}m{text}\x1b[0m' if self.colour else text
+
+    def put(self, text):
+        write(self.ui, text.encode('utf-8' if self.uni else 'ascii', 'replace'))
+
+    def erase(self):
+        if self.drawn:
+            self.put('\r\x1b[K')
+            self.drawn = False
+
+    def width(self):
+        try:
+            return os.get_terminal_size(self.ui).columns or 80
+        except OSError:
+            return 80
+
+    def draw(self, now):
+        t = now - self.stage_begin
+        if self.progress:
+            mark = self.progress
+        else:
+            mark = self.frames[int(now * 10) % len(self.frames)]
+        extra = ''
+        if state(self.pid) in ('T', 't'):
+            mark, extra = '', ' · paused' if self.uni else ' - paused'
+        elif self.stopped_by:
+            extra = ' · stopping' if self.uni else ' - stopping'
+        elif t > self.stage.usual:
+            extra = ' · still working' if self.uni else ' - still working'
+        rest = f' {mark} {clock(t)}{extra}'.replace('  ', ' ')
+        tail = plain(self.partial).strip() if now - self.last_out > 2 and not self.progress else ''
+        if tail and not BAR.search(tail):                  # an unfinished line: maybe a question in an unknown form
+            rest += (' · ' if self.uni else ' - ') + tail
+        room = self.width() - 1
+        text = self.label + self.dots
+        if len(text) + len(rest) > room:
+            rest = rest[:max(room - 12, 8)]
+            text = text[:max(room - len(rest) - 1, 0)] + (self.dots[:1] if len(text) > room - len(rest) else '')
+        self.put('\r' + text + self.paint(36, rest) + '\x1b[K')
+        self.drawn = True
+
+    def announce(self):
+        """The plain start line (no terminal), or the heading in front of raw output (--verbose)."""
+        if not self.started:
+            self.started = True
+            if not self.tty or self.o['verbose']:
+                self.erase()
+                self.put(self.paint(1, self.label + self.dots) + '\n')
+
+    def finish(self, word, code, now):
+        """Turn the line of the current stage into its result."""
+        self.erase()
+        if now - self.begin < self.o['after'] and word == 'done':
+            return
+        t = clock(now - self.stage_begin)
+        self.put(f'{self.label}{self.dots} {self.paint(code, word)} ({t})\n')
+
+    def report(self, title, lines, code, most=None):
+        lines = list(dict.fromkeys(lines))
+        for x in lines[:most]:
+            self.put('  ' + self.paint(code, x) + '\n')
+        if most and len(lines) > most:
+            self.put(f'  {len(lines) - most} more {title} in the log\n')
+
+    # ---- what the command prints
+    def note(self, text):
+        self.notebook.put(text.encode('utf-8', 'replace') + b'\n')
+
+    def write_log(self):
+        """The log is written on the side: while a snapshot is made, a write can wait for many seconds, and the line
+        on the terminal must not wait with it."""
+        while (d := self.notebook.get()) is not None:
+            write(self.log, d)
+
+    def close_log(self):
+        self.notebook.put(None)
+        begin, drawn = time.monotonic(), False
+        while self.writer is not None and self.writer.is_alive():
+            self.writer.join(0.1)
+            t = time.monotonic() - begin
+            if t > 1 and self.tty:
+                drawn = True
+                self.put(f'\rSaving the log{self.dots} {self.frames[int(t * 10) % len(self.frames)]} {clock(t)}\x1b[K')
+        if drawn:
+            self.put('\r\x1b[K')
+
+    def close_stage(self, now, ended=True):
+        """The current stage is over because the next one began, or because the command ended well."""
+        if self.bad and self.stage.vital:
+            self.trouble = self.stage.vital
+        serious = self.bad and (self.stage.vital or self.stage.protect)
+        if serious:
+            self.finish('finished with errors', 31, now)
+            if ended and not self.o['verbose']:
+                self.report('lines', self.lines, 0)
+        else:
+            self.finish('done', 32, now)
+            if not self.o['verbose']:
+                self.report('messages', self.notes, 0)
+                self.report('errors', self.bad, 31)
+                if self.stage not in MAKE:                       # a compiler's warnings are for the log
+                    self.report('warnings', self.warn, 33, 8)
+
+    def line(self, raw):
+        text = plain(raw)
+        now = time.monotonic()
+        for s in self.stages:
+            m = s.pattern.search(text) if self.hooks or not s.hook else None
+            if not m:
+                continue
+            if not s.hook:
+                self.hooks = s.text if 'hooks' in s.pattern.pattern else ''
+            if s in MAKE and m.groups():
+                self.pkg = m.group(1)
+            label = s.text.format(*m.groups(), pkg=self.pkg, hooks=self.hooks)
+            if label != self.label:
+                # The time before the first stage belongs to it: it is the same command starting up.
+                if self.stage.pattern or self.asked_before:
+                    self.close_stage(now)
+                    self.stage_begin = now
+                self.started = False
+                self.label, self.progress, self.asked_before, self.complete = label, None, False, False
+                self.lines, self.bad, self.warn, self.notes, self.hidden = [], [], [], [], []
+                self.note(f'--- {label}')
+            self.stage = s
+            self.tell_guard()
+            break
+        if text.strip():
+            self.note(text)
+            self.all.append(text)
+            self.lines.append(text)
+            if not self.asking:
+                self.hidden.append(raw)
+            if BAD.search(text):
+                self.bad.append(text)
+            elif WARN.search(text):
+                self.warn.append(text)
+            elif self.stage.notes and not re.match(r'\(\s*\d+/\d+\)|::|(up|down)grading |(re)?installing |removing ', text):
+                self.notes.append(text)
+        self.measure(raw)
+        if self.o['after'] <= now - self.begin:
+            self.announce()
+
+    asked_before = moved = complete = False
+    terminal = '/dev/tty'
+
+    def measure(self, raw):
+        """3 of 7, or a percentage, from the newest output."""
+        if not self.stage.progress:
+            return
+        if self.complete and plain(raw).strip():               # that count is over; what comes now is something else
+            self.progress, self.complete = None, False
+        for part in reversed(ESC.sub(b'\r', COLOR.sub(b'', raw)).split(b'\r')):
+            m = self.stage.progress.search(part.decode('utf-8', 'replace'))
+            if m:
+                g = [x for x in m.groups() if x]
+                self.progress = f'{g[0]} of {g[1]}' if len(g) > 1 else f'{g[0]}%'
+                self.complete = g[-2:] == [g[-1]] * 2 or g == ['100']
+                return
+
+    def feed(self, data):
+        self.last_out = time.monotonic()
+        if self.asking and self.answered == 'line' and not self.fullscreen and b'\n' in data and self.tty:
+            head, _, data = data.partition(b'\n')              # the rest of the answered line; after it the step goes on
+            self.show(head + b'\n')
+            self.resume()
+            if not data:
+                return
+        self.show(data)
+
+    def show(self, data):
+        if b'\x1b[?1049h' in data:
+            self.fullscreen = True
+        if b'\x1b[?1049l' in data:
+            self.fullscreen = False
+        if self.asking or self.o['verbose']:
+            self.erase()
+            if self.tty:
+                write(self.ui, data)
+            elif self.o['verbose']:
+                write(self.ui, b''.join(plain(x).encode() + b'\n' for x in (self.partial + data).split(b'\n')[:-1]))
+        self.moved = b'\n' in data or self.moved
+        *full, self.partial = (self.partial + data).split(b'\n')
+        for x in full:
+            self.line(x)
+            self.sent = b''
+        if self.partial:
+            self.measure(self.partial)
+            if len(self.partial) > 65536:
+                self.partial = self.partial[-4096:]
+
+    # ---- questions
+    def question(self, now):
+        """Does the command wait for an answer? Decided only after it has been quiet for a moment."""
+        if self.fullscreen:
+            return True
+        if now - self.last_out < 0.25:
+            return False
+        tail = plain(self.partial)
+        if tail and tail.strip() != plain(self.sent).strip() and ASKS.search(tail) and not BAR.search(tail):
+            return True
+        return self.reading()
+
+    def reading(self):
+        return waits_for_input(self.pid, self.terminal)
+
+    def ask(self):
+        self.erase()
+        self.asking, self.answered, self.asked_before = True, False, True
+        self.asked_at = time.monotonic()
+        self.moved = False
+        if not self.o['verbose']:
+            if self.tty:
+                write(self.ui, b''.join(x.rstrip(b'\r') + b'\r\n' for x in self.hidden[-400:]) + self.partial + b'\x1b[?25h')
+            else:
+                self.put(''.join(plain(x) + '\n' for x in self.hidden[-400:] + [self.partial]))
+        elif self.tty:
+            self.put('\x1b[?25h')
+        self.hidden = []
+
+    def answer_over(self, now):
+        """An answer was given and the command went on, or it went on without one."""
+        if self.fullscreen or now - self.last_out < 0.05 or self.reading():
+            return False
+        if not self.answered:
+            return self.moved and not ASKS.search(plain(self.partial))
+        return not plain(self.partial).strip() or now - max(self.last_out, self.typed) > 1
+
+    def resume(self):
+        self.asking = False
+        waited = time.monotonic() - self.asked_at           # a person thinking is not the step's time
+        self.begin += waited
+        self.stage_begin += waited
+        self.sent = b''
+        if self.tty:
+            if plain(self.partial).strip():
+                self.put('\r\n')
+            self.partial = b''
+            self.put('\x1b[?25l')
+
+    typed = 0.0
+
+    def keys(self):
+        try:
+            d = os.read(0, 4096)
+        except OSError:
+            d = b''
+        if not d:
+            return False
+        self.sent += d
+        write(self.master, d)
+        self.typed = time.monotonic()
+        try:
+            canonical = termios.tcgetattr(self.master)[3] & termios.ICANON
+        except termios.error:
+            canonical = False
+        if b'\n' in d or b'\r' in d or b'\x04' in d:
+            self.answered = 'line' if canonical else 'key'
+        elif not canonical:
+            self.answered = 'key'
+        return True
+
+    # ---- signals
+    def protected(self):
+        return self.o['protect'] or self.stage.protect
+
+    def on_signal(self, num, _frame):
+        self.signals.append(num)
+
+    signals = ()
+
+    def handle(self, num, now):
+        if num == signal.SIGWINCH:
+            self.size()
+            return
+        if self.protected():
+            if num == signal.SIGINT and self.tty:
+                self.erase()
+                self.put(self.paint(33, 'This step cannot be stopped safely. It will finish first.') + '\n')
+            self.note(f'--- signal {num} not passed on: this step must finish')
+            return
+        self.stopped_by = 'you'
+        self.end_signal = num
+        self.send(num)
+        if self.kill_at is None and self.o['stages'] is None:      # a package manager gets the time it needs to tidy up
+            self.kill_at = now + 5
+
+    end_signal = signal.SIGINT
+
+    def send(self, num):
+        for p in reversed(family(self.pid)):
+            try:
+                os.kill(p, num)
+            except OSError:
+                pass
+
+    def size(self):
+        try:
+            c = os.get_terminal_size(self.ui)
+            fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack('HHHH', c.lines, max(c.columns, 20), 0, 0))
+        except OSError:
+            pass
+
+    # ---- a helper that outlives this program
+    def start_guard(self):
+        """Puts the terminal back if this program is killed outright, and in that case lets a protected command finish
+        instead of losing its terminal under it."""
+        r, w = os.pipe()
+        if os.fork():
+            os.close(r)
+            self.guard = w
+            return
+        try:
+            os.close(w)
+            os.setsid()
+            for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+                signal.signal(s, signal.SIG_IGN)
+            last = b'-'
+            while True:
+                d = os.read(r, 64)
+                if not d:
+                    break
+                last = d[-1:]
+            if last != b'E':
+                if self.saved:
+                    termios.tcsetattr(0, termios.TCSANOW, self.saved)
+                if self.tty:
+                    write(self.ui, b'\r\x1b[K\x1b[?25h')
+                while last == b'P' and self.master is not None:
+                    write(self.log, os.read(self.master, 65536))
+        except (OSError, termios.error):
+            pass
+        os._exit(0)
+
+    def tell_guard(self):
+        if self.guard is not None:
+            write(self.guard, b'P' if self.protected() else b'-')
+
+    # ---- run
+    def spawn(self):
+        """On a terminal the command gets a terminal of its own; otherwise pipes. Input that is not a terminal is
+        handed to the command as it is."""
+        keyboard = os.isatty(0)
+        outr = outw = None
+        if self.o['capture']:
+            outr, outw = os.pipe()
+        if self.tty:
+            self.master, slave = os.openpty()
+            self.terminal = os.ttyname(slave)
+            self.size()
+        else:
+            self.master, slave = os.pipe()
+        self.pid = os.fork()
+        if self.pid == 0:
+            try:
+                for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH, signal.SIGPIPE):
+                    signal.signal(s, signal.SIG_DFL)
+                if self.tty:
+                    os.setsid()
+                    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+                    if keyboard:
+                        os.dup2(slave, 0)
+                else:
+                    os.setpgid(0, 0) if not keyboard else None
+                os.dup2(slave, 2)
+                os.dup2(outw if outw is not None else slave, 1)
+                os.execvp(self.cmd[0], self.cmd)
+            except BaseException as e:                                       # noqa: B036  (never return into the parent)
+                os.write(2, f'cannot start {self.cmd[0]}: {getattr(e, "strerror", None) or e}\n'.encode())
+            os._exit(127)
+        os.close(slave)
+        if outw is not None:
+            os.close(outw)
+        self.out = outr
+        for fd in (self.master, self.out):
+            if fd is not None:
+                os.set_inheritable(fd, False)
+        return keyboard
+
+    def pump(self, wait):
+        """Move output along; False when nothing was there."""
+        fds = [f for f in (self.master, self.out) if f is not None and f not in self.eof]
+        got = False
+        for fd in select.select(fds, [], [], wait)[0]:
+            try:
+                d = os.read(fd, 65536)
+            except OSError as e:
+                if e.errno != errno.EIO:
+                    raise
+                d = b''
+            if not d:
+                self.eof.add(fd)
+                continue
+            got = True
+            if fd == self.out:
+                if not self.hold:
+                    write(1, d)
+                self.last_out = time.monotonic()
+                self.captured.append(d)
+            else:
+                self.feed(d)
+        return got
+
+    def run(self):
+        self.eof, self.captured, self.signals = set(), [], []
+        self.hold = self.o['capture'] and os.isatty(1)       # data for the same terminal comes after the step's line
+        self.note(f'=== {time.strftime("%F %T")} {self.label}: ' + ' '.join(self.cmd))
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH):
+            signal.signal(s, self.on_signal)
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        keyboard = self.spawn() and self.tty
+        try:
+            if keyboard:
+                self.saved = termios.tcgetattr(0)
+            self.start_guard()
+            self.writer = threading.Thread(target=self.write_log, daemon=True)      # after the forks above
+            self.writer.start()
+            self.tell_guard()
+            if keyboard:
+                t = termios.tcgetattr(0)
+                t[3] &= ~(termios.ICANON | termios.ECHO)          # typing must not draw over the line; Ctrl+C stays a signal
+                t[6][termios.VMIN], t[6][termios.VTIME] = 1, 0
+                termios.tcsetattr(0, termios.TCSANOW, t)
+            if self.tty:
+                self.put('\x1b[?25l')
+            if not self.o['after']:
+                self.announce()
+            return self.loop(keyboard)
+        finally:
+            if self.tty:
+                self.erase()
+            self.close_log()
+            if self.tty:
+                self.put('\x1b[?25h')
+            if self.saved:
+                try:
+                    termios.tcsetattr(0, termios.TCSADRAIN, self.saved)
+                except termios.error:
+                    pass
+            if self.guard is not None:
+                write(self.guard, b'E')
+
+    def loop(self, keyboard):
+        checked = 0.0
+        while True:
+            fds = [f for f in (self.master, self.out) if f is not None and f not in self.eof]
+            if keyboard:
+                fds.append(0)
+            try:
+                ready = select.select(fds, [], [], 0.1)[0]
+            except InterruptedError:
+                ready = []
+            if 0 in ready and keyboard:
+                keyboard = self.keys()
+            self.pump(0)
+            now = time.monotonic()
+            while self.signals:
+                self.handle(self.signals.pop(0), now)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)          # the command is gone: never spin for a dead process
+            if pid:
+                until = now + 1
+                while self.pump(0) and time.monotonic() < until:
+                    pass
+                return self.end(status, now)
+            if self.o['limit'] is not None and not self.stopped_by and now - self.begin > self.o['limit']:
+                self.stopped_by = 'limit'
+                self.send(signal.SIGTERM)
+                self.kill_at = now + 2
+            if self.kill_at and now > self.kill_at:
+                self.send(signal.SIGKILL)
+                self.kill_at = now + 5
+            if now - self.begin < self.o['after']:
+                continue
+            if self.o['after']:
+                self.announce()
+            if self.asking:
+                if self.answer_over(now):
+                    self.resume()
+            elif now - checked > 0.25:
+                checked = now
+                if self.question(now):
+                    self.ask()
+            if self.tty and not self.asking:
+                if not self.o['verbose']:
+                    self.draw(now)
+                elif now - self.last_out > 1.5 and not self.partial:
+                    self.draw(now)
+
+    def end(self, status, now):
+        if self.partial.strip():
+            self.line(self.partial)
+        if self.asking and self.tty and plain(self.partial).strip():
+            self.put('\r\n')
+        self.partial = b''
+        sig = os.WTERMSIG(status) if os.WIFSIGNALED(status) else 0
+        code = 128 + sig if sig else os.WEXITSTATUS(status)
+        if self.stopped_by == 'limit':
+            self.finish(f'took too long, {self.o["on_limit"]}', 33, now)
+            code = 124
+        elif self.stopped_by == 'you':
+            self.finish('stopped', 33, now)
+            code = 128 + self.end_signal
+        elif code == 0 or code in self.o['ok']:
+            self.close_stage(now)
+            if self.trouble:
+                self.put(self.paint(31, self.trouble) + '\n')
+                self.say_log()
+                code = code or 1
+        else:
+            why = f'ended by signal {sig} ({signal.Signals(sig).name})' if sig else f'exit status {code}'
+            self.finish(f'failed, {why}', 31, now)
+            if not self.o['verbose']:
+                data = b''.join(self.captured).decode('utf-8', 'replace').splitlines()
+                for x in data + self.all:
+                    self.put('  ' + CTRL.sub('', x) + '\n')
+                if not data and not self.all:
+                    self.put('  (it printed nothing)\n')
+            self.say_log()
+            self.own_log = False
+        if self.hold and (code == 0 or code in self.o['ok']):
+            write(1, b''.join(self.captured))
+        for x in b''.join(self.captured).splitlines():
+            self.note(plain(x))
+        self.note(f'=== exit status {code} after {clock(now - self.begin)}')
+        if self.own_log and self.stopped_by != 'you' and now - self.begin >= self.o['after']:
+            self.say_log()
+        return code
+
+    def say_log(self):
+        home = os.path.expanduser('~')
+        p = self.log_path
+        self.put(self.paint(2, 'Full output: ' + ('~' + p[len(home):] if p.startswith(home + '/') else p)) + '\n')
+
+
+def main():
+    o, label, cmd = options(sys.argv[1:])
+    s = Step(o, label, cmd)
+    code = s.run()
+    sys.stdout.flush()
+    if s.stopped_by == 'you':              # end by the same signal, so that a calling script stops as well
+        signal.signal(s.end_signal, signal.SIG_DFL)
+        os.kill(os.getpid(), s.end_signal)
+    sys.exit(code)
+
+
+if __name__ == '__main__':
+    main()

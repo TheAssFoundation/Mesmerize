@@ -1,0 +1,55 @@
+#!/bin/bash
+# The part of an update that needs root: mirrors, snapshot, packages. Called by mesmerize-update through sudo.
+# Part of Mesmerize. GPL-3.0-only. Written with AI assistance (Claude).
+#   system-upgrade [--verbose] [--mirrors] [--mirrors-only] PACMAN-ARGUMENTS
+set -uo pipefail
+step=${MESMERIZE_STEP:-/usr/bin/mesmerize-step}      # sudo does not pass this variable on; only the tests set it
+[ -x "${step}" ] || exec pacman "$@"
+list=/etc/pacman.d/mirrorlist
+tried=/var/lib/mesmerize/mirrors-tried
+limit=15
+verbose=() force='' only=''
+while :; do
+  case ${1:-} in
+    --verbose) verbose=(--verbose) ;;
+    --mirrors) force=1 ;;
+    --mirrors-only) force=1 only=1 ;;
+    *) break ;;
+  esac
+  shift
+done
+MESMERIZE_STEP_LOG=$("${step}" --new-log update) || exit 1
+export MESMERIZE_STEP_LOG
+
+# The fastest mirrors, at most once a week (reflector.timer usually did it already). Whatever goes wrong here, the old
+# list stays and the update continues.
+mirrors() {
+  local conf=/etc/xdg/reflector/reflector.conf new
+  command -v reflector > /dev/null && [ -f "${conf}" ] || return 0
+  if [ -z "${force}" ] && [ -n "$(find "${list}" "${tried}" -mtime -7 2> /dev/null)" ]; then return 0; fi
+  mkdir -p "${tried%/*}" && touch "${tried}"
+  new=$(mktemp "${list}.new.XXXXXX") || return 0
+  if "${step}" --limit "${limit}" --usual 8 --on-limit 'keeping the old list' "${verbose[@]}" \
+      'Finding the fastest mirrors' -- reflector "@${conf}" --latest 10 --save "${new}"; then
+    if grep -q '^Server = http' "${new}"; then chmod 644 "${new}" && mv -f "${new}" "${list}"
+    else echo 'No usable mirrors were found, keeping the old list.'; fi
+  elif [ $? -ne 124 ]; then echo 'Keeping the old list of mirrors.'; fi
+  rm -f "${new}"
+}
+
+# A snapshot to go back to, unless a pacman hook (snap-pac) takes care of it. The boot menu entry for it is made by
+# snapper's own limine plugin inside the same step.
+snapshot() {
+  command -v snapper > /dev/null && [ -f /etc/snapper/configs/root ] || return 0
+  ! pacman -Qq snap-pac > /dev/null 2>&1 || return 0
+  "${step}" --protect --usual 15 "${verbose[@]}" 'Taking a snapshot to go back to' -- \
+    snapper -c root create -t single --cleanup-algorithm number --description 'before update' ||
+    echo 'The update goes on without a snapshot.'
+}
+
+mirrors
+[ -z "${only}" ] || exit 0
+snapshot
+# mesmerize-step tells pacman's phases apart by its English messages.
+unset LANGUAGE
+LC_ALL=C.UTF-8 "${step}" --stages pacman --usual 5 "${verbose[@]}" 'Starting the update' -- pacman "$@"
