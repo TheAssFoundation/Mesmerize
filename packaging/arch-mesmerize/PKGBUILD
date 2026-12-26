@@ -51,7 +51,7 @@ install=mesmerize-cosmic-hdr.install
 
 _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
 # cosmic-hdr mesmerize/main abcab22e7 (packaging, tools, docs; live VRR mode check, nested Settings test)
-_top=${COSMIC_HDR_TOP:-95f949d05ce3f2dc4c7d497938ef3a4ac24adac0}
+_top=${COSMIC_HDR_TOP:-6fe83384a8e7440cc0211726ad28f05bd6f91555}
 # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
 # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
 # + Automatic VRR policy f0d8a489a
