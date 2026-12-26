@@ -13,7 +13,7 @@ mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; find -L "$S" -maxdepth 1 -type f -exec
 cd "$w/pkgb"; start=$(date +%s)
 systemd-run --user --scope --unit="mz-pkg-$n-$$" -q -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=12G \
   env BUILDDIR="$w/build" SRCDEST="$w/src" PKGDEST="$D" LOGDEST="$D" CARGO_HOME="$w/cargo" TMPDIR="$w/tmp" \
-      CARGO_BUILD_JOBS=4 GIT_TERMINAL_PROMPT=0 ${MESMERIZE_PAINTINGS:+MESMERIZE_PAINTINGS="$MESMERIZE_PAINTINGS"} makepkg -f --noconfirm -L > "$D/makepkg-console.log" 2>&1 \
+      CARGO_BUILD_JOBS=4 GIT_TERMINAL_PROMPT=0 ${MESMERIZE_REPO:+MESMERIZE_REPO="$MESMERIZE_REPO"} ${MESMERIZE_PAINTINGS:+MESMERIZE_PAINTINGS="$MESMERIZE_PAINTINGS"} makepkg -f --noconfirm -L > "$D/makepkg-console.log" 2>&1 \
   || { echo "makepkg failed"; tail -40 "$D/makepkg-console.log"; exit 1; }
 echo "makepkg $(( $(date +%s) - start )) s"
 grep -hE 'test result' "$D"/*-check.log 2>/dev/null || true

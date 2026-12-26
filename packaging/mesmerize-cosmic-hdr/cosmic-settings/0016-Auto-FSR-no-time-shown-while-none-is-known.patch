@@ -1,0 +1,49 @@
+From 4cdccb4b7384b5474c83222df727fda60136f056 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:48:46 -0500
+Subject: [PATCH 16/16] Auto FSR: no time shown while none is known
+
+---
+ cosmic-settings/src/pages/display/mod.rs | 16 ++++++++--------
+ i18n/en/cosmic_settings.ftl              |  1 +
+ 2 files changed, 9 insertions(+), 8 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 462db5dff..556a781d0 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -2310,14 +2310,14 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+                 ));
+                 let size = |(w, h): (u32, u32)| format!("{w} × {h}");
+                 let numbers = || {
+-                    fl!(
+-                        "auto-fsr",
+-                        "numbers",
+-                        app = status.app.clone(),
+-                        source = size(status.source),
+-                        target = size(status.target),
+-                        ms = format!("{:.1}", status.gpu_ms)
+-                    )
++                    let (app, source, target) = (status.app.clone(), size(status.source), size(status.target));
++                    if status.gpu_ms > 0.0 {
++                        let ms = format!("{:.1}", status.gpu_ms);
++                        fl!("auto-fsr", "numbers", app = app, source = source, target = target, ms = ms)
++                    } else {
++                        // the time of a picture is known with the next one
++                        fl!("auto-fsr", "sizes", app = app, source = source, target = target)
++                    }
+                 };
+                 let now = match status.state.as_str() {
+                     "active" => format!("{}\n{}", fl!("auto-fsr", "active"), numbers()),
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index b44426121..191246644 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -729,6 +729,7 @@ auto-fsr = Auto FSR
+     .active = Active
+     .last = Not active. Last used for:
+     .numbers = { $app }: { $source } to { $target }, { $ms } ms per picture
++    .sizes = { $app }: { $source } to { $target }
+     .native = { $app } already runs at { $target }, so there is nothing to enlarge
+     .colour = { $app } uses a color format FSR cannot take
+     .failed = Unavailable for { $app }: { $reason }

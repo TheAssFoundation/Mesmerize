@@ -1,0 +1,1424 @@
+From 6b7a1a3cf4386871c699d345f2b98715479bef7e Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 02:38:41 -0500
+Subject: [PATCH 35/38] auto-fsr: fullscreen games and films smaller than the
+ screen are enlarged by FSR 4, in a process of its own
+
+---
+ src/backend/render/auto_fsr.rs                | 611 ++++++++++++++++++
+ src/backend/render/auto_fsr/protocol.rs       | 103 +++
+ src/backend/render/auto_fsr/stream.rs         | 489 ++++++++++++++
+ src/backend/render/mod.rs                     |   1 +
+ src/backend/render/wayland/clipped_surface.rs |  38 +-
+ src/backend/render/wayland/mod.rs             |  12 +-
+ src/backend/x11.rs                            |  10 +-
+ src/lib.rs                                    |   3 +
+ src/shell/element/surface.rs                  |   2 +
+ 9 files changed, 1265 insertions(+), 4 deletions(-)
+ create mode 100644 src/backend/render/auto_fsr.rs
+ create mode 100644 src/backend/render/auto_fsr/protocol.rs
+ create mode 100644 src/backend/render/auto_fsr/stream.rs
+
+diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
+new file mode 100644
+index 000000000..6098940c3
+--- /dev/null
++++ b/src/backend/render/auto_fsr.rs
+@@ -0,0 +1,611 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Mesmerize Auto FSR: fullscreen games and videos that are smaller than the screen are enlarged by AMD FSR 4
++//! instead of being stretched.
++//!
++//! FSR runs in a process of its own, `mesmerize-upscaler` (MIT, `auto-fsr/` in the Mesmerize repository), one per
++//! surface: AMD's library is closed, and whatever happens to it must not happen to the desktop. The two share GPU
++//! images. When the surface has a new picture it is copied into one of them on the GPU, the upscaler is told, and
++//! frames go on being drawn with the last finished picture; when the new one is finished the outputs are drawn
++//! again. No thread that draws ever waits, and nothing runs while the surface does not change.
++//!
++//! The upscaled picture takes the place of the surface's texture (`ClippedSurfaceRenderElement`), so colour
++//! management, Auto HDR and glass work on it as they do on the surface itself.
++//!
++//! Settings: the store `net.mesmerize.AutoFsr` (cosmic-config layout), written by Settings > Displays. What is
++//! being done is told in the state key `status` of the same name.
++
++use std::{
++    cell::RefCell,
++    collections::BTreeMap,
++    path::PathBuf,
++    sync::{
++        Arc, Mutex, OnceLock,
++        atomic::{AtomicUsize, Ordering},
++    },
++    time::{Duration, Instant},
++};
++
++use calloop::{LoopHandle, ping::Ping};
++use cosmic_comp_color::{pipeline::SurfaceDecode, tf::TransferFunction};
++use smithay::{
++    backend::{
++        allocator::{Fourcc, Modifier, dmabuf::Dmabuf},
++        egl::EGLDevice,
++        renderer::{
++            Bind, Frame, ImportAll, ImportDma, Renderer,
++            element::{
++                Element,
++                surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
++            },
++            gles::{GlesError, GlesRenderer, GlesTexture},
++            utils::CommitCounter,
++        },
++    },
++    reexports::wayland_protocols::wp::content_type::v1::server::wp_content_type_v1::Type as ContentType,
++    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform},
++    wayland::{compositor::SurfaceData, content_type::ContentTypeSurfaceCachedState},
++};
++use tracing::{debug, info, warn};
++
++use super::element::AsGlowRenderer;
++use crate::state::State;
++
++mod protocol;
++mod stream;
++use stream::Stream;
++
++const REFRESH: Duration = Duration::from_millis(200);
++/// A size has to stay this long before an upscaler is started for it: animations and resizing pass through many.
++const SETTLED: Duration = Duration::from_millis(250);
++/// After a pause this long the picture has nothing to do with the last one.
++const PAUSE: Duration = Duration::from_millis(400);
++/// An upscaler that failed this often for a surface is not started again for it.
++const ATTEMPTS: u32 = 2;
++/// Upscalers at the same time. Each holds about half a gigabyte of video memory at 4K.
++const STREAMS: usize = 2;
++/// Commit counters of upscaled pictures start here, far above any surface's, so that a change between the
++/// surface's own picture and an upscaled one is always seen as damage.
++const COMMITS: usize = 1 << 40;
++
++/// Programs that show films. Everything else that is fullscreen counts as a game, unless the surface says otherwise.
++const MEDIA_APPS: &[&str] = &[
++    "mpv", "io.mpv.mpv", "vlc", "org.videolan.vlc", "com.system76.cosmicplayer", "com.system76.cosmicplayer.*",
++    "io.github.celluloid_player.celluloid", "org.gnome.totem", "org.gnome.showtime", "org.kde.haruna",
++    "org.kde.dragonplayer", "info.smplayer.smplayer", "smplayer", "tv.kodi.kodi", "kodi",
++    "com.github.iwalton3.jellyfin-media-player", "org.jellyfin.jellyfindesktop", "tv.plex.plexdesktop", "plex",
++    "com.stremio.stremio", "org.kde.kdenlive", "com.obsproject.studio",
++    // browsers: what they show fullscreen is a film far more often than a game
++    "firefox", "org.mozilla.firefox", "librewolf", "zen", "app.zen_browser.zen", "waterfox", "floorp", "chromium",
++    "chromium-browser", "google-chrome", "brave-browser", "vivaldi-stable", "microsoft-edge", "opera", "helium",
++    "org.chromium.chromium", "com.google.chrome", "com.brave.browser",
++];
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Kind {
++    Game,
++    Media,
++}
++
++#[derive(Debug, Clone, PartialEq, Default)]
++pub struct Settings {
++    pub games: bool,
++    pub media: bool,
++    /// 0 to 1.
++    pub sharpness: f32,
++    /// Per application (app id or X11 class, lower case): `true` always, `false` never.
++    pub apps: BTreeMap<String, bool>,
++}
++
++fn matches(patterns: &[&str], app_id: &str) -> bool {
++    patterns.iter().any(|pattern| match pattern.strip_suffix('*') {
++        Some(start) => app_id.starts_with(start),
++        None => app_id == *pattern,
++    })
++}
++
++impl Settings {
++    fn parse(read: impl Fn(&str) -> Option<String>) -> Self {
++        let flag = |key: &str| read(key).is_some_and(|text| text.trim() == "true");
++        Settings {
++            games: flag("games"),
++            media: flag("media"),
++            // Settings writes percent
++            sharpness: read("sharpness")
++                .and_then(|text| text.trim().parse::<f32>().ok())
++                .filter(|v| v.is_finite())
++                .map_or(0.0, |v| (v / 100.0).clamp(0.0, 1.0)),
++            apps: read("apps")
++                .and_then(|text| ron::from_str::<BTreeMap<String, bool>>(&text).ok())
++                .map(|apps| apps.into_iter().map(|(app, on)| (app.to_lowercase(), on)).collect())
++                .unwrap_or_default(),
++        }
++    }
++
++    /// Whether a fullscreen surface of `app_id` that says it shows `content` is enlarged.
++    fn wants(&self, app_id: &str, content: ContentType) -> bool {
++        let app_id = app_id.to_lowercase();
++        if let Some(on) = self.apps.get(&app_id) {
++            return *on && (self.games || self.media);
++        }
++        let kind = match content {
++            ContentType::Game => Kind::Game,
++            ContentType::Video => Kind::Media,
++            _ if matches(MEDIA_APPS, &app_id) => Kind::Media,
++            _ => Kind::Game,
++        };
++        match kind {
++            Kind::Game => self.games,
++            Kind::Media => self.media,
++        }
++    }
++}
++
++fn folder(variable: &str, home: &str) -> Option<PathBuf> {
++    let base = std::env::var_os(variable)
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| std::env::var_os("HOME").map(|path| PathBuf::from(path).join(home)))?;
++    Some(base.join("cosmic/net.mesmerize.AutoFsr/v1"))
++}
++
++static CACHE: Mutex<Option<(Instant, Arc<Settings>)>> = Mutex::new(None);
++static WAKE: OnceLock<Ping> = OnceLock::new();
++
++fn current() -> Arc<Settings> {
++    let mut cache = CACHE.lock().unwrap();
++    if let Some((at, settings)) = cache.as_ref()
++        && at.elapsed() < REFRESH
++    {
++        return settings.clone();
++    }
++    let settings = Arc::new(match folder("XDG_CONFIG_HOME", ".config") {
++        Some(dir) => Settings::parse(|key| std::fs::read_to_string(dir.join(key)).ok()),
++        None => Settings::default(),
++    });
++    *cache = Some((Instant::now(), settings.clone()));
++    settings
++}
++
++/// Draw every output again when a picture is finished or the settings change.
++pub fn watch(handle: LoopHandle<'_, State>) -> anyhow::Result<()> {
++    fn redraw(state: &mut State) {
++        let outputs: Vec<_> = state.common.shell.read().outputs().cloned().collect();
++        for output in outputs {
++            state.backend.schedule_render(&output);
++        }
++    }
++    let (ping, source) = calloop::ping::make_ping()?;
++    let _ = WAKE.set(ping);
++    handle.insert_source(source, |_, (), state| redraw(state)).map_err(|err| anyhow::anyhow!("{err}"))?;
++    let config = cosmic_config::Config::new("net.mesmerize.AutoFsr", 1)?;
++    let source = cosmic_config::calloop::ConfigWatchSource::new(&config)?;
++    handle
++        .insert_source(source, |_, (), state| {
++            *CACHE.lock().unwrap() = None;
++            redraw(state);
++        })
++        .map_err(|err| anyhow::anyhow!("{err}"))?;
++    Ok(())
++}
++
++fn wake() {
++    if let Some(ping) = WAKE.get() {
++        ping.ping();
++    }
++}
++
++thread_local! {
++    static OWNER: RefCell<Option<String>> = const { RefCell::new(None) };
++}
++
++/// While this lives, the surfaces whose elements are made on this thread belong to a fullscreen window.
++#[must_use]
++pub struct OwnerGuard(Option<String>);
++
++impl OwnerGuard {
++    pub fn window(app_id: &str, fullscreen: bool) -> Self {
++        OwnerGuard(OWNER.replace(fullscreen.then(|| app_id.to_string())))
++    }
++}
++
++impl Drop for OwnerGuard {
++    fn drop(&mut self) {
++        OWNER.set(self.0.take());
++    }
++}
++
++/// The upscaled picture of a surface, for one element.
++#[derive(Debug)]
++pub struct Picture {
++    pub texture: GlesTexture,
++    pub commit: CommitCounter,
++}
++
++impl Picture {
++    /// The part of the picture that is where `src` is in a surface showing `whole`.
++    pub fn src(&self, src: Rectangle<f64, Buffer>, whole: Rectangle<f64, Buffer>) -> Rectangle<f64, Buffer> {
++        use smithay::backend::renderer::Texture;
++        let size = self.texture.size().to_f64();
++        let (x, y) = (size.w / whole.size.w, size.h / whole.size.h);
++        Rectangle::new(
++            ((src.loc.x - whole.loc.x) * x, (src.loc.y - whole.loc.y) * y).into(),
++            (src.size.w * x, src.size.h * y).into(),
++        )
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct Config {
++    source: (u32, u32),
++    target: (u32, u32),
++    pq: bool,
++}
++
++/// What a surface keeps: gone with the surface, and with it the upscaler.
++#[derive(Default)]
++struct Slot {
++    wanted: Option<(Config, Instant)>,
++    stream: Option<Stream>,
++    submitted: Option<(CommitCounter, Instant)>,
++    failures: u32,
++}
++
++/// Whether enlarging `source` to `target` is worth an upscaler and within what it can do.
++fn worth_it(source: (u32, u32), target: (u32, u32)) -> bool {
++    let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
++    let ((w, h), (tw, th)) = (source, target);
++    w >= 320 && h >= 180 && tw >= 1280 && th >= 720 && tw >= w && th >= h
++        && tw <= w * 4 && th <= h * 4 && tw <= 7680 && th <= 4320
++        && area(target) * 5 >= area(source) * 6
++}
++
++fn encoding(decode: Option<SurfaceDecode>) -> Option<bool> {
++    match decode.map(|decode| decode.tf) {
++        None => Some(false),
++        Some(TransferFunction::St2084Pq) => Some(true),
++        // light itself (scRGB) does not fit the shared images, and FSR does not know HLG
++        Some(TransferFunction::Linear | TransferFunction::Hlg) => None,
++        Some(_) => Some(false),
++    }
++}
++
++/// The upscaled picture to draw instead of `element`, when there is one. Also what keeps the upscaler of the
++/// surface going, and what ends it. `whole`: the element is drawn unclipped.
++pub fn picture<R>(
++    renderer: &mut R,
++    states: &SurfaceData,
++    element: &WaylandSurfaceRenderElement<R>,
++    scale: Scale<f64>,
++    decode: Option<SurfaceDecode>,
++) -> Option<Picture>
++where
++    R: Renderer + ImportAll + AsGlowRenderer,
++    R::TextureId: 'static,
++{
++    let slot = states.data_map.get::<Mutex<Slot>>();
++    let owner = OWNER.with_borrow(Clone::clone);
++    let settings = owner.is_some().then(current);
++    let wanted = owner.as_deref().zip(settings.as_deref()).is_some_and(|(app_id, settings)| {
++        let content = *states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type();
++        settings.wants(app_id, content)
++    });
++    let release = |slot: Option<&Mutex<Slot>>| {
++        if let Some(slot) = slot {
++            *slot.lock().unwrap() = Slot::default();
++        }
++    };
++    if !wanted {
++        release(slot);
++        return None;
++    }
++    let (app_id, settings) = (owner?, settings?);
++
++    let src = element.src();
++    let size: Size<i32, Physical> = element.geometry(scale).size;
++    let source = (src.size.w.round().max(0.0) as u32, src.size.h.round().max(0.0) as u32);
++    let target = (size.w.max(0) as u32, size.h.max(0) as u32);
++    if !worth_it(source, target) {
++        if target.0 >= 1280 && target.1 >= 720 && source.0 >= target.0 {
++            status::set(&app_id, status::Now::Native, source, target);
++        }
++        // an overview shows the window small for a moment: that alone ends nothing
++        if slot.is_some_and(|slot| slot.lock().unwrap().stream.as_ref().is_some_and(|s| s.config.source != source)) {
++            release(slot);
++        }
++        return None;
++    }
++    let Some(pq) = encoding(decode) else {
++        status::set(&app_id, status::Now::Colour, source, target);
++        release(slot);
++        return None;
++    };
++    // a surface one can see through is an overlay, and the upscaler has no alpha
++    if element.transform() != Transform::Normal
++        || !element.opaque_regions(scale).iter().any(|r| r.size.w >= size.w && r.size.h >= size.h)
++    {
++        return None;
++    }
++    let context = Renderer::context_id(renderer.glow_renderer());
++    let texture = match element.texture() {
++        WaylandSurfaceTexture::Texture(texture) => R::tex_to_gl(&context, texture)?,
++        WaylandSurfaceTexture::SolidColor(_) => return None,
++    };
++
++    let mut slot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(Slot::default())).lock().unwrap();
++    let slot = &mut *slot;
++    let config = Config { source, target, pq };
++    let now = Instant::now();
++    if slot.wanted.is_none_or(|(wanted, _)| wanted != config) {
++        slot.wanted = Some((config, now));
++    }
++    let gles: &mut GlesRenderer = std::borrow::BorrowMut::borrow_mut(renderer.glow_renderer_mut());
++
++    if let Some(stream) = &slot.stream
++        && let Some(reason) = stream.failure()
++    {
++        slot.stream = None;
++        slot.submitted = None;
++        slot.failures += 1;
++        warn!(app_id, reason, attempt = slot.failures, "Auto FSR: the upscaler stopped, the picture is stretched");
++        status::set(&app_id, status::Now::Failed(reason), source, target);
++    }
++    let settled = slot.wanted.is_some_and(|(_, since)| since.elapsed() >= SETTLED);
++    if slot.stream.as_ref().is_none_or(|stream| stream.config != config && settled) && slot.failures < ATTEMPTS {
++        slot.stream = None;
++        slot.submitted = None;
++        if !settled {
++            stream::wake_after(SETTLED);
++            return None;
++        }
++        match start(gles, config, &app_id) {
++            Ok(stream) => slot.stream = Some(stream),
++            Err(reason) => {
++                slot.failures = ATTEMPTS;
++                info!(app_id, reason, "Auto FSR is not possible");
++                status::set(&app_id, status::Now::Failed(reason), source, target);
++            }
++        }
++        return None;
++    }
++    let stream = slot.stream.as_mut()?;
++    if (stream.config.source, stream.config.pq) != (source, pq) {
++        return None;
++    }
++
++    let commit = element.current_commit();
++    if slot.submitted.is_none_or(|(submitted, _)| submitted != commit)
++        && let Some((input, output, dmabuf)) = stream.free_images()
++    {
++        let elapsed = slot.submitted.map(|(_, at)| now.duration_since(at)).filter(|elapsed| *elapsed < PAUSE);
++        match copy(gles, &texture, src, dmabuf, source) {
++            Ok(fence) => {
++                stream.submit(input, output, elapsed, settings.sharpness, fence);
++                slot.submitted = Some((commit, now));
++            }
++            Err(err) => stream.fail(format!("copying the picture: {err}")),
++        }
++    }
++
++    let (dmabuf, serial) = stream.latest()?;
++    status::active(&app_id, stream, source);
++    match gles.import_dmabuf(&dmabuf, None) {
++        Ok(texture) => Some(Picture { texture, commit: CommitCounter::from(COMMITS + serial) }),
++        Err(err) => {
++            stream.fail(format!("showing the picture: {err}"));
++            None
++        }
++    }
++}
++
++fn start(gles: &GlesRenderer, config: Config, app_id: &str) -> Result<Stream, String> {
++    let modifiers: Vec<u64> = gles
++        .egl_context()
++        .dmabuf_render_formats()
++        .iter()
++        .filter(|format| format.code == Fourcc::Abgr2101010 && format.modifier != Modifier::Invalid)
++        .map(|format| format.modifier.into())
++        .take(protocol::MAX_MODIFIERS)
++        .collect();
++    if modifiers.is_empty() {
++        return Err("the desktop's driver cannot share 10-bit images".into());
++    }
++    let node = EGLDevice::device_for_display(gles.egl_context().display())
++        .ok()
++        .and_then(|device| device.try_get_render_node().ok().flatten())
++        .ok_or("the desktop is not drawn by a GPU")?;
++    debug!(app_id, ?config, "Auto FSR: starting an upscaler");
++    Stream::start(config, modifiers, node)
++}
++
++/// The surface's picture into a shared image. Returns the fence it is finished with.
++fn copy(
++    gles: &mut GlesRenderer,
++    texture: &GlesTexture,
++    src: Rectangle<f64, Buffer>,
++    mut dmabuf: Dmabuf,
++    size: (u32, u32),
++) -> Result<smithay::backend::renderer::sync::SyncPoint, GlesError> {
++    let size = Size::<i32, Physical>::from((size.0 as i32, size.1 as i32));
++    let whole = Rectangle::from_size(size);
++    let mut target = gles.bind(&mut dmabuf)?;
++    let mut frame = gles.render(&mut target, size, Transform::Normal)?;
++    // opaque: written as it is, not blended
++    frame.render_texture_from_to(texture, src, whole, &[whole], &[whole], Transform::Normal, 1.0, None, &[])?;
++    frame.finish()
++}
++
++/// What is going on, for Settings: the state key `status`, written when it changes and every two seconds at most
++/// for the numbers.
++mod status {
++    use super::{Instant, Mutex, Stream, folder};
++    use std::time::Duration;
++
++    #[derive(Debug, Clone, PartialEq)]
++    pub enum Now {
++        /// The picture already has the size it is shown at.
++        Native,
++        /// A colour space FSR cannot take.
++        Colour,
++        Failed(String),
++        Active { gpu_ms: f32, memory_mib: u32 },
++        Idle,
++    }
++
++    #[derive(serde::Serialize)]
++    struct Text<'a> {
++        state: &'a str,
++        detail: &'a str,
++        app: &'a str,
++        source: (u32, u32),
++        target: (u32, u32),
++        gpu_ms: f32,
++        memory_mib: u32,
++    }
++
++    static LAST: Mutex<Option<(Instant, String, Now)>> = Mutex::new(None);
++
++    pub fn text(app: &str, now: &Now, source: (u32, u32), target: (u32, u32)) -> String {
++        let (state, detail, gpu_ms, memory_mib) = match now {
++            Now::Native => ("native", "", 0.0, 0),
++            Now::Colour => ("colour", "", 0.0, 0),
++            Now::Failed(reason) => ("failed", reason.as_str(), 0.0, 0),
++            Now::Active { gpu_ms, memory_mib } => ("active", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
++            Now::Idle => ("idle", "", 0.0, 0),
++        };
++        ron::to_string(&Text { state, detail, app, source, target, gpu_ms, memory_mib }).unwrap_or_default()
++    }
++
++    pub fn set(app: &str, now: Now, source: (u32, u32), target: (u32, u32)) {
++        let mut last = LAST.lock().unwrap();
++        if let Some((at, last_app, last_now)) = last.as_ref() {
++            let same = std::mem::discriminant(last_now) == std::mem::discriminant(&now) && last_app == app;
++            if same && (*last_now == now || at.elapsed() < Duration::from_secs(2)) {
++                return;
++            }
++            // a second fullscreen window at its own size does not hide that another one is being upscaled
++            if matches!((last_now, &now), (Now::Active { .. }, Now::Native | Now::Colour))
++                && at.elapsed() < Duration::from_secs(4)
++            {
++                return;
++            }
++        }
++        if let Some(dir) = folder("XDG_STATE_HOME", ".local/state") {
++            // through a temporary file: a reader never sees half of it
++            let temporary = dir.join(".status.new");
++            let _ = std::fs::create_dir_all(&dir)
++                .and_then(|()| std::fs::write(&temporary, text(app, &now, source, target)))
++                .and_then(|()| std::fs::rename(&temporary, dir.join("status")));
++        }
++        *last = Some((Instant::now(), app.to_string(), now));
++    }
++
++    pub fn active(app: &str, stream: &Stream, source: (u32, u32)) {
++        let (gpu_ms, memory_mib) = stream.numbers();
++        set(app, Now::Active { gpu_ms, memory_mib }, source, stream.config.target);
++    }
++
++    pub fn idle() {
++        let active = matches!(LAST.lock().unwrap().as_ref(), Some((_, _, Now::Active { .. })));
++        if active {
++            set("", Now::Idle, (0, 0), (0, 0));
++        }
++    }
++}
++
++/// Serial numbers of finished pictures, never the same twice.
++fn next_serial() -> usize {
++    static SERIAL: AtomicUsize = AtomicUsize::new(1);
++    SERIAL.fetch_add(1, Ordering::Relaxed)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn settings(pairs: &[(&str, &str)]) -> Settings {
++        let pairs: Vec<_> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
++        Settings::parse(move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
++    }
++
++    #[test]
++    fn off_until_switched_on() {
++        let s = settings(&[]);
++        for app in ["mpv", "steam_app_1", "firefox", ""] {
++            assert!(!s.wants(app, ContentType::None));
++            assert!(!s.wants(app, ContentType::Game));
++        }
++        // nor by an application's own entry
++        assert!(!settings(&[("apps", "{\"mpv\": true}")]).wants("mpv", ContentType::None));
++    }
++
++    #[test]
++    fn games_and_media_have_a_switch_each() {
++        let games = settings(&[("games", "true")]);
++        let media = settings(&[("media", "true")]);
++        for (app, content, game) in [
++            ("steam_app_1245620", ContentType::None, true),
++            ("some.unknown.game", ContentType::None, true),
++            ("mpv", ContentType::None, false),
++            ("org.videolan.VLC", ContentType::None, false),
++            ("firefox", ContentType::None, false),
++            ("firefox", ContentType::Game, true),
++            ("some.unknown.player", ContentType::Video, false),
++        ] {
++            assert_eq!(games.wants(app, content), game, "{app}");
++            assert_eq!(media.wants(app, content), !game, "{app}");
++        }
++    }
++
++    #[test]
++    fn an_application_can_be_left_out_or_put_in() {
++        let s = settings(&[("games", "true"), ("apps", "{\"Steam_app_1\": false, \"mpv\": true}")]);
++        assert!(!s.wants("steam_app_1", ContentType::Game));
++        assert!(s.wants("mpv", ContentType::Video));
++        assert!(!s.wants("vlc", ContentType::Video));
++    }
++
++    #[test]
++    fn nonsense_in_the_store_is_off() {
++        let s = settings(&[("games", "yes"), ("sharpness", "NaN"), ("apps", "{{")]);
++        assert_eq!(s, Settings::default());
++        assert_eq!(settings(&[("sharpness", "900")]).sharpness, 1.0);
++        assert_eq!(settings(&[("sharpness", "-4")]).sharpness, 0.0);
++    }
++
++    #[test]
++    fn only_what_is_enlarged() {
++        assert!(worth_it((1920, 1080), (3840, 2160)));
++        assert!(worth_it((2560, 1440), (3840, 2160)));
++        assert!(worth_it((1280, 800), (3840, 2160)));
++        assert!(!worth_it((3840, 2160), (3840, 2160)), "native");
++        assert!(!worth_it((3840, 2160), (1920, 1080)), "shown smaller");
++        assert!(!worth_it((3600, 2025), (3840, 2160)), "hardly larger");
++        assert!(!worth_it((640, 360), (3840, 2160)), "more than four times");
++        assert!(!worth_it((640, 360), (960, 540)), "a small window");
++        assert!(!worth_it((0, 0), (3840, 2160)));
++    }
++
++    #[test]
++    fn colours_fsr_knows() {
++        assert_eq!(encoding(None), Some(false));
++        let with = |tf| Some(SurfaceDecode { tf, ..SurfaceDecode::SRGB });
++        assert_eq!(encoding(with(TransferFunction::St2084Pq)), Some(true));
++        assert_eq!(encoding(with(TransferFunction::Bt1886)), Some(false));
++        assert_eq!(encoding(with(TransferFunction::Linear)), None);
++    }
++
++    #[test]
++    fn a_change_between_the_two_pictures_is_damage() {
++        let surface = CommitCounter::from(100_000);
++        let upscaled = CommitCounter::from(COMMITS + next_serial());
++        assert_eq!(surface.distance(Some(upscaled)), None);
++        assert!(upscaled.distance(Some(surface)).unwrap() > 1 << 30);
++        assert_ne!(next_serial(), next_serial());
++    }
++
++    #[test]
++    fn the_status_is_what_settings_reads() {
++        let text = status::text("a \"game\"", &status::Now::Active { gpu_ms: 6.04, memory_mib: 301 }, (1920, 1080), (3840, 2160));
++        assert_eq!(text, "(state:\"active\",detail:\"\",app:\"a \\\"game\\\"\",source:(1920,1080),target:(3840,2160),gpu_ms:6.0,memory_mib:301)");
++    }
++}
+diff --git a/src/backend/render/auto_fsr/protocol.rs b/src/backend/render/auto_fsr/protocol.rs
+new file mode 100644
+index 000000000..1f0f8c455
+--- /dev/null
++++ b/src/backend/render/auto_fsr/protocol.rs
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! The messages between the compositor and `mesmerize-upscaler`, one per packet of a SOCK_SEQPACKET socket, host byte
++//! order, file descriptors as SCM_RIGHTS. The other side is `auto-fsr/service/protocol.h`: change both together.
++
++pub const VERSION: u32 = 1;
++pub const INPUTS: usize = 2;
++pub const OUTPUTS: usize = 4;
++pub const MAX_MODIFIERS: usize = 32;
++
++const SETUP: u32 = 1;
++const READY: u32 = 2;
++const FRAME: u32 = 3;
++const QUEUED: u32 = 4;
++const FAILED: u32 = 5;
++
++fn bytes(words: &[u32]) -> Vec<u8> {
++    words.iter().flat_map(|word| word.to_ne_bytes()).collect()
++}
++
++pub fn setup(source: (u32, u32), target: (u32, u32), pq: bool, modifiers: &[u64]) -> Vec<u8> {
++    let count = modifiers.len().min(MAX_MODIFIERS);
++    let mut data =
++        bytes(&[SETUP, VERSION, source.0, source.1, target.0, target.1, u32::from(pq), count as u32]);
++    for i in 0..MAX_MODIFIERS {
++        data.extend(modifiers.get(i).copied().unwrap_or(0).to_ne_bytes());
++    }
++    data
++}
++
++pub fn frame(input: usize, output: usize, reset: bool, milliseconds: f32, sharpness: f32) -> Vec<u8> {
++    let words = [FRAME, input as u32, output as u32, u32::from(reset), milliseconds.to_bits(), sharpness.to_bits()];
++    bytes(&words)
++}
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct Plane {
++    pub stride: u32,
++    pub offset: u32,
++    pub modifier: u64,
++}
++
++#[derive(Debug, PartialEq)]
++pub enum Message {
++    Ready { memory_mib: u32, planes: Vec<Plane> },
++    Queued { input: usize, output: usize, gpu_ms: f32 },
++    Failed(String),
++}
++
++/// `None` for anything that is not exactly a message.
++pub fn read(data: &[u8]) -> Option<Message> {
++    let word = |at: usize| data.get(at..at + 4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()));
++    match word(0)? {
++        READY if data.len() == 8 + 16 * (INPUTS + OUTPUTS) => Some(Message::Ready {
++            memory_mib: word(4)?,
++            planes: (0..INPUTS + OUTPUTS)
++                .map(|i| 8 + 16 * i)
++                .map(|at| {
++                    let modifier = u64::from_ne_bytes(data.get(at + 8..at + 16)?.try_into().unwrap());
++                    Some(Plane { stride: word(at)?, offset: word(at + 4)?, modifier })
++                })
++                .collect::<Option<_>>()?,
++        }),
++        QUEUED if data.len() == 20 => {
++            let (input, output) = (word(4)? as usize, word(8)? as usize);
++            let gpu_ms = f32::from_bits(word(12)?);
++            (input < INPUTS && output < OUTPUTS && gpu_ms.is_finite())
++                .then_some(Message::Queued { input, output, gpu_ms })
++        }
++        FAILED if data.len() == 256 => {
++            let text = data[4..].split(|b| *b == 0).next().unwrap_or_default();
++            Some(Message::Failed(String::from_utf8_lossy(text).into_owned()))
++        }
++        _ => None,
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn sizes_are_those_of_the_c_header() {
++        assert_eq!(setup((1, 2), (3, 4), true, &[5; 40]).len(), 32 + 8 * MAX_MODIFIERS);
++        assert_eq!(frame(1, 2, false, 8.3, 0.5).len(), 24);
++    }
++
++    #[test]
++    fn nonsense_is_no_message() {
++        assert_eq!(read(&[]), None);
++        assert_eq!(read(&bytes(&[QUEUED, 0, 0])), None);
++        assert_eq!(read(&bytes(&[QUEUED, 9, 0, 0, 0])), None, "an image that does not exist");
++        assert_eq!(read(&bytes(&[QUEUED, 1, 3, f32::NAN.to_bits(), 0])), None);
++        assert_eq!(read(&bytes(&[77, 1, 3, 0, 0])), None);
++        assert_eq!(
++            read(&bytes(&[QUEUED, 1, 3, 2.5f32.to_bits(), 0])),
++            Some(Message::Queued { input: 1, output: 3, gpu_ms: 2.5 })
++        );
++        let mut failed = bytes(&[FAILED]);
++        failed.extend(b"no GPU\0");
++        failed.resize(256, 0);
++        assert_eq!(read(&failed), Some(Message::Failed("no GPU".into())));
++    }
++}
+diff --git a/src/backend/render/auto_fsr/stream.rs b/src/backend/render/auto_fsr/stream.rs
+new file mode 100644
+index 000000000..f5ca484b7
+--- /dev/null
++++ b/src/backend/render/auto_fsr/stream.rs
+@@ -0,0 +1,489 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! One upscaler process, the images shared with it, and the thread that listens to it.
++
++use std::{
++    io::{IoSlice, IoSliceMut},
++    mem::MaybeUninit,
++    os::{
++        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
++        unix::process::CommandExt,
++    },
++    process::{Child, Command, Stdio},
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicUsize, Ordering},
++    },
++    time::{Duration, Instant},
++};
++
++use rustix::net::{
++    AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage,
++    SendFlags, Shutdown, SocketFlags, SocketType, recvmsg, sendmsg, shutdown, socketpair,
++};
++use smithay::backend::{
++    allocator::{
++        Fourcc, Modifier,
++        dmabuf::{Dmabuf, DmabufFlags},
++    },
++    drm::DrmNode,
++    renderer::sync::SyncPoint,
++};
++use tracing::{debug, info};
++
++use super::{
++    Config, STREAMS, next_serial,
++    protocol::{self, INPUTS, Message, OUTPUTS, Plane},
++    status, wake,
++};
++
++/// Not drawn for this long (another workspace, minimized): the upscaler ends and its memory is free.
++const UNUSED: Duration = Duration::from_secs(5);
++/// How long it may take to start, and to finish a picture.
++const PATIENCE: Duration = Duration::from_secs(5);
++/// A picture that was replaced may still be read by a frame on its way to the screen.
++const READ_OUT: Duration = Duration::from_millis(12);
++
++static RUNNING: AtomicUsize = AtomicUsize::new(0);
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++enum Use {
++    /// Free from this moment.
++    Free(Instant),
++    /// The upscaler has it.
++    Busy,
++    /// The newest finished picture.
++    Shown,
++}
++
++#[derive(Debug)]
++struct Images {
++    dmabufs: Vec<Dmabuf>,
++    inputs: [bool; INPUTS],
++    outputs: [Use; OUTPUTS],
++    latest: Option<(usize, usize)>,
++    memory_mib: u32,
++    gpu_ms: f32,
++}
++
++impl Images {
++    /// An input the upscaler is done with and an output nothing reads any more, the one unused for longest.
++    fn free(&self, now: Instant) -> Option<(usize, usize)> {
++        let input = self.inputs.iter().position(|busy| !busy)?;
++        let (output, _) = self
++            .outputs
++            .iter()
++            .enumerate()
++            .filter_map(|(i, used)| match used {
++                Use::Free(since) if *since <= now => Some((i, *since)),
++                _ => None,
++            })
++            .min_by_key(|(_, since)| *since)?;
++        Some((input, output))
++    }
++
++    fn finished(&mut self, input: usize, output: usize, now: Instant) {
++        if let Some((old, _)) = self.latest
++            && old != output
++        {
++            self.outputs[old] = Use::Free(now + READ_OUT);
++        }
++        self.inputs[input] = false;
++        self.outputs[output] = Use::Shown;
++        self.latest = Some((output, next_serial()));
++    }
++}
++
++#[derive(Debug)]
++enum Phase {
++    Starting,
++    Running(Images),
++    Failed(String),
++}
++
++#[derive(Debug)]
++struct Shared {
++    socket: OwnedFd,
++    phase: Mutex<Phase>,
++    used: Mutex<Instant>,
++}
++
++impl Shared {
++    fn fail(&self, reason: String) {
++        let mut phase = self.phase.lock().unwrap();
++        if !matches!(*phase, Phase::Failed(_)) {
++            *phase = Phase::Failed(reason);
++        }
++        drop(phase);
++        let _ = shutdown(&self.socket, Shutdown::Both);
++    }
++}
++
++#[derive(Debug)]
++pub struct Stream {
++    pub config: Config,
++    shared: Arc<Shared>,
++}
++
++impl Drop for Stream {
++    fn drop(&mut self) {
++        // the thread and the process end by this
++        let _ = shutdown(&self.shared.socket, Shutdown::Both);
++    }
++}
++
++/// Draw again after `delay`, though nothing changes.
++pub fn wake_after(delay: Duration) {
++    let _ = std::thread::Builder::new().name("auto-fsr-wake".into()).spawn(move || {
++        std::thread::sleep(delay + Duration::from_millis(5));
++        wake();
++    });
++}
++
++fn program() -> (String, String) {
++    let of = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
++    (
++        of("MESMERIZE_UPSCALER", "/usr/lib/cosmic-hdr/mesmerize-upscaler"),
++        of("MESMERIZE_FSR_LIBRARY", "/usr/lib/cosmic-hdr/fsr"),
++    )
++}
++
++impl Stream {
++    pub fn start(config: Config, modifiers: Vec<u64>, node: DrmNode) -> Result<Stream, String> {
++        let (program, library) = program();
++        if !std::path::Path::new(&program).exists() {
++            return Err("the upscaler is not installed".into());
++        }
++        if RUNNING.fetch_add(1, Ordering::SeqCst) >= STREAMS {
++            RUNNING.fetch_sub(1, Ordering::SeqCst);
++            return Err("other windows are being upscaled already".into());
++        }
++        let run = || -> std::io::Result<Stream> {
++            let (ours, theirs) =
++                socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
++            let shared = Arc::new(Shared {
++                socket: ours,
++                phase: Mutex::new(Phase::Starting),
++                used: Mutex::new(Instant::now()),
++            });
++            let for_thread = shared.clone();
++            std::thread::Builder::new().name("auto-fsr".into()).spawn(move || {
++                let started = Instant::now();
++                match spawn(&program, &library, node.minor(), theirs) {
++                    Ok(child) => {
++                        let reason = match listen(&for_thread, config, &modifiers, node, started) {
++                            Ok(()) => String::from("not needed any more"),
++                            Err(reason) => reason,
++                        };
++                        debug!(reason, "Auto FSR: upscaler ends");
++                        for_thread.fail(reason);
++                        end(child);
++                    }
++                    Err(err) => for_thread.fail(format!("{program}: {err}")),
++                }
++                RUNNING.fetch_sub(1, Ordering::SeqCst);
++                status::idle();
++                wake();
++            })?;
++            Ok(Stream { config, shared })
++        };
++        run().map_err(|err| {
++            RUNNING.fetch_sub(1, Ordering::SeqCst);
++            err.to_string()
++        })
++    }
++
++    pub fn failure(&self) -> Option<String> {
++        *self.shared.used.lock().unwrap() = Instant::now();
++        match &*self.shared.phase.lock().unwrap() {
++            Phase::Failed(reason) => Some(reason.clone()),
++            _ => None,
++        }
++    }
++
++    pub fn fail(&self, reason: String) {
++        self.shared.fail(reason);
++    }
++
++    pub fn free_images(&self) -> Option<(usize, usize, Dmabuf)> {
++        match &*self.shared.phase.lock().unwrap() {
++            Phase::Running(images) => {
++                images.free(Instant::now()).map(|(input, output)| (input, output, images.dmabufs[input].clone()))
++            }
++            _ => None,
++        }
++    }
++
++    /// `elapsed`: since the last picture; `None`: it has nothing to do with this one.
++    pub fn submit(&self, input: usize, output: usize, elapsed: Option<Duration>, sharpness: f32, drawn: SyncPoint) {
++        let fence = drawn.export();
++        if fence.is_none() {
++            // no fence to hand over (not with Mesa): the picture has to be finished
++            let _ = drawn.wait();
++        }
++        if let Phase::Running(images) = &mut *self.shared.phase.lock().unwrap() {
++            images.inputs[input] = true;
++            images.outputs[output] = Use::Busy;
++        }
++        let milliseconds = elapsed.map_or(16.7, |elapsed| elapsed.as_secs_f32() * 1000.0);
++        let data = protocol::frame(input, output, elapsed.is_none(), milliseconds, sharpness);
++        // never waits: with two inputs there is always room for the message
++        if let Err(err) = send(self.shared.socket.as_fd(), &data, fence.as_ref()) {
++            self.fail(format!("the upscaler is gone: {err}"));
++        }
++    }
++
++    /// The newest finished picture and its serial number.
++    pub fn latest(&self) -> Option<(Dmabuf, usize)> {
++        match &*self.shared.phase.lock().unwrap() {
++            Phase::Running(images) => {
++                images.latest.map(|(output, serial)| (images.dmabufs[INPUTS + output].clone(), serial))
++            }
++            _ => None,
++        }
++    }
++
++    /// Milliseconds of GPU time per picture and megabytes FSR says it uses.
++    pub fn numbers(&self) -> (f32, u32) {
++        match &*self.shared.phase.lock().unwrap() {
++            Phase::Running(images) => (images.gpu_ms, images.memory_mib),
++            _ => (0.0, 0),
++        }
++    }
++}
++
++fn spawn(program: &str, library: &str, minor: u32, socket: OwnedFd) -> std::io::Result<Child> {
++    let mut command = Command::new(program);
++    command
++        .args(["--library", library, "--render-minor", &minor.to_string(), "--socket", "3"])
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        // nothing of the session it could use or be steered by
++        .env_clear();
++    for name in ["XDG_CACHE_HOME", "HOME", "LANG"] {
++        if let Some(value) = std::env::var_os(name) {
++            command.env(name, value);
++        }
++    }
++    let fd = socket.as_raw_fd();
++    // SAFETY: only async-signal-safe calls between fork and exec
++    unsafe {
++        command.pre_exec(move || {
++            let done = if fd == 3 { libc::fcntl(3, libc::F_SETFD, 0) } else { libc::dup2(fd, 3) };
++            if done < 0 || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
++                return Err(std::io::Error::last_os_error());
++            }
++            Ok(())
++        });
++    }
++    command.spawn()
++}
++
++/// The socket is shut: it ends by itself, unless something in it hangs.
++fn end(mut child: Child) {
++    let since = Instant::now();
++    while since.elapsed() < Duration::from_secs(3) {
++        if !matches!(child.try_wait(), Ok(None)) {
++            return;
++        }
++        std::thread::sleep(Duration::from_millis(20));
++    }
++    info!("Auto FSR: the upscaler hangs and is killed");
++    let _ = child.kill();
++    let _ = child.wait();
++}
++
++fn send(socket: BorrowedFd<'_>, data: &[u8], fd: Option<&OwnedFd>) -> rustix::io::Result<()> {
++    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
++    let mut control = SendAncillaryBuffer::new(&mut space);
++    let fds = fd.map(|fd| [fd.as_fd()]);
++    if let Some(fds) = &fds {
++        control.push(SendAncillaryMessage::ScmRights(fds));
++    }
++    sendmsg(socket, &[IoSlice::new(data)], &mut control, SendFlags::NOSIGNAL | SendFlags::DONTWAIT).map(|_| ())
++}
++
++/// `None`: the other side is gone.
++fn receive(socket: BorrowedFd<'_>) -> rustix::io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
++    let mut data = vec![0; 1024];
++    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(16))];
++    let mut control = RecvAncillaryBuffer::new(&mut space);
++    let got = rustix::io::retry_on_intr(|| {
++        recvmsg(socket, &mut [IoSliceMut::new(&mut data)], &mut control, RecvFlags::CMSG_CLOEXEC)
++    })?;
++    let fds = control
++        .drain()
++        .filter_map(|message| match message {
++            RecvAncillaryMessage::ScmRights(fds) => Some(fds),
++            _ => None,
++        })
++        .flatten()
++        .collect();
++    data.truncate(got.bytes);
++    Ok((got.bytes > 0).then_some((data, fds)))
++}
++
++/// Whether there is something to read (for a fence: it has signalled) within `patience`.
++fn readable(fd: BorrowedFd<'_>, patience: Duration) -> bool {
++    let until = Instant::now() + patience;
++    loop {
++        let left = until.saturating_duration_since(Instant::now()).as_millis() as i32;
++        let mut poll = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
++        // SAFETY: one valid pollfd
++        match unsafe { libc::poll(&mut poll, 1, left) } {
++            0 => return false,
++            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
++            -1 => return false,
++            _ => return true,
++        }
++    }
++}
++
++fn image(size: (u32, u32), plane: Plane, fd: OwnedFd, node: DrmNode) -> Option<Dmabuf> {
++    let size = (size.0 as i32, size.1 as i32);
++    let mut builder =
++        Dmabuf::builder(size, Fourcc::Abgr2101010, Modifier::from(plane.modifier), DmabufFlags::empty());
++    builder.add_plane(fd, plane.offset, plane.stride);
++    builder.set_node(node);
++    builder.build()
++}
++
++fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, started: Instant) -> Result<(), String> {
++    let socket = shared.socket.as_fd();
++    send(socket, &protocol::setup(config.source, config.target, config.pq, modifiers), None)
++        .map_err(|err| format!("the upscaler did not start: {err}"))?;
++    loop {
++        if !readable(socket, Duration::from_secs(1)) {
++            let starting = matches!(*shared.phase.lock().unwrap(), Phase::Starting);
++            if starting && started.elapsed() > PATIENCE {
++                return Err("the upscaler did not get ready".into());
++            }
++            if shared.used.lock().unwrap().elapsed() > UNUSED {
++                return Ok(());
++            }
++            continue;
++        }
++        let Some((data, fds)) = receive(socket).map_err(|err| err.to_string())? else {
++            return Err("the upscaler ended".into());
++        };
++        match protocol::read(&data).ok_or("the upscaler said something that makes no sense")? {
++            Message::Failed(reason) => return Err(reason),
++            Message::Ready { memory_mib, planes } => {
++                let dmabufs: Vec<Dmabuf> = planes
++                    .into_iter()
++                    .zip(fds)
++                    .enumerate()
++                    .filter_map(|(i, (plane, fd))| {
++                        image(if i < INPUTS { config.source } else { config.target }, plane, fd, node)
++                    })
++                    .collect();
++                if dmabufs.len() != INPUTS + OUTPUTS {
++                    return Err("the upscaler did not share its images".into());
++                }
++                info!(source = ?config.source, target = ?config.target, pq = config.pq, memory_mib,
++                    ms = started.elapsed().as_millis() as u64, "Auto FSR: FSR 4.1.2 is ready");
++                let mut phase = shared.phase.lock().unwrap();
++                if matches!(*phase, Phase::Starting) {
++                    *phase = Phase::Running(Images {
++                        dmabufs,
++                        inputs: [false; INPUTS],
++                        outputs: [Use::Free(started); OUTPUTS],
++                        latest: None,
++                        memory_mib,
++                        gpu_ms: 0.0,
++                    });
++                }
++            }
++            Message::Queued { input, output, gpu_ms } => {
++                if let Some(fence) = fds.first()
++                    && !readable(fence.as_fd(), PATIENCE)
++                {
++                    return Err("the GPU did not finish a picture".into());
++                }
++                if let Phase::Running(images) = &mut *shared.phase.lock().unwrap() {
++                    images.finished(input, output, Instant::now());
++                    if gpu_ms > 0.0 {
++                        images.gpu_ms = if images.gpu_ms > 0.0 { images.gpu_ms * 0.9 + gpu_ms * 0.1 } else { gpu_ms };
++                    }
++                }
++            }
++        }
++        wake();
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn images(now: Instant) -> Images {
++        Images {
++            dmabufs: Vec::new(),
++            inputs: [false; INPUTS],
++            outputs: [Use::Free(now); OUTPUTS],
++            latest: None,
++            memory_mib: 0,
++            gpu_ms: 0.0,
++        }
++    }
++
++    /// Whatever order pictures finish in, the one being shown and the one shown just before are never written to.
++    #[test]
++    fn a_picture_that_may_be_read_is_not_overwritten() {
++        let start = Instant::now();
++        let mut i = images(start);
++        let mut shown: Vec<(usize, Instant)> = Vec::new();
++        for frame in 0..200u64 {
++            let now = start + Duration::from_micros(8333 * frame);
++            let (input, output) = i.free(now).expect("an image is free at 120 pictures a second");
++            assert_ne!(i.latest.map(|(latest, _)| latest), Some(output));
++            for (old, replaced) in &shown {
++                assert!(*old != output || now >= *replaced + READ_OUT);
++            }
++            i.inputs[input] = true;
++            i.outputs[output] = Use::Busy;
++            let done = now + Duration::from_micros(7000);
++            if let Some((latest, _)) = i.latest {
++                shown.retain(|(old, _)| *old != latest);
++                shown.push((latest, done));
++            }
++            i.finished(input, output, done);
++        }
++    }
++
++    #[test]
++    fn nothing_is_handed_out_twice() {
++        let now = Instant::now();
++        let mut i = images(now);
++        for _ in 0..INPUTS {
++            let (input, output) = i.free(now).unwrap();
++            i.inputs[input] = true;
++            i.outputs[output] = Use::Busy;
++        }
++        assert_eq!(i.free(now), None);
++    }
++
++    #[test]
++    fn a_dead_upscaler_is_a_failure_and_not_a_hang() {
++        let node = DrmNode::from_dev_id(libc::makedev(226, 128));
++        let Ok(node) = node else { return };
++        // SAFETY: tests of this file that read these variables run in this one test
++        unsafe { std::env::set_var("MESMERIZE_UPSCALER", "/usr/bin/false") };
++        let config = Config { source: (1920, 1080), target: (3840, 2160), pq: false };
++        let stream = Stream::start(config, vec![0], node).unwrap();
++        let since = Instant::now();
++        while stream.failure().is_none() {
++            assert!(since.elapsed() < Duration::from_secs(4), "no answer");
++            std::thread::sleep(Duration::from_millis(10));
++        }
++        assert!(stream.latest().is_none() && stream.free_images().is_none());
++        drop(stream);
++        while RUNNING.load(Ordering::SeqCst) != 0 {
++            assert!(since.elapsed() < Duration::from_secs(8), "the thread stays");
++            std::thread::sleep(Duration::from_millis(10));
++        }
++        // SAFETY: as above
++        unsafe { std::env::set_var("MESMERIZE_UPSCALER", "/nonexistent") };
++        assert!(Stream::start(config, vec![0], node).is_err());
++        assert_eq!(RUNNING.load(Ordering::SeqCst), 0);
++    }
++}
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 296f50407..7fbbeb3ca 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -89,6 +89,7 @@ use smithay::{
+ use smithay_egui::EguiState;
+ 
+ pub mod animations;
++pub mod auto_fsr;
+ pub mod auto_hdr;
+ pub mod color;
+ pub mod cursor;
+diff --git a/src/backend/render/wayland/clipped_surface.rs b/src/backend/render/wayland/clipped_surface.rs
+index 69a987f4d..584647770 100644
+--- a/src/backend/render/wayland/clipped_surface.rs
++++ b/src/backend/render/wayland/clipped_surface.rs
+@@ -18,6 +18,7 @@ use smithay::{
+ };
+ 
+ use crate::backend::render::{
++    auto_fsr::Picture,
+     color::{self, SurfaceColor},
+     element::AsGlowRenderer,
+ };
+@@ -47,6 +48,8 @@ pub struct ClippedSurfaceRenderElement<R: Renderer> {
+     /// element can also exist for the colour stage alone.
+     clip: bool,
+     color: Option<SurfaceColor>,
++    /// Drawn in place of the surface's own picture.
++    picture: Option<Picture>,
+     uniforms: Vec<Uniform<'static>>,
+ }
+ 
+@@ -135,10 +138,17 @@ where
+             geometry,
+             clip,
+             color,
++            picture: None,
+             uniforms,
+         }
+     }
+ 
++    /// Draw `picture`, which shows what the surface shows, larger. Not for clipped elements.
++    pub fn with_picture(mut self, picture: Option<Picture>) -> Self {
++        self.picture = picture.filter(|_| !self.clip);
++        self
++    }
++
+     pub fn will_clip(
+         elem: &WaylandSurfaceRenderElement<R>,
+         scale: Scale<f64>,
+@@ -196,7 +206,10 @@ where
+     }
+ 
+     fn current_commit(&self) -> CommitCounter {
+-        let commit = self.inner.current_commit();
++        let commit = match &self.picture {
++            Some(picture) => picture.commit,
++            None => self.inner.current_commit(),
++        };
+         match &self.color {
+             Some(color) => color.commit(commit),
+             None => commit,
+@@ -220,6 +233,14 @@ where
+         scale: Scale<f64>,
+         commit: Option<CommitCounter>,
+     ) -> DamageSet<i32, Physical> {
++        if self.picture.is_some() {
++            // all of a new picture is new
++            return if commit == Some(self.current_commit()) {
++                DamageSet::default()
++            } else {
++                DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
++            };
++        }
+         // FIXME: radius changes need to cause damage.
+         let commit = match &self.color {
+             Some(color) => color.inner_commit(commit),
+@@ -292,6 +313,21 @@ where
+         // certain while drawing
+         let mut uniforms = self.uniforms.clone();
+         uniforms.extend(color::uniforms(self.color.as_ref()));
++        if let Some(picture) = &self.picture {
++            return BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
++                .render_texture_from_to(
++                    &picture.texture,
++                    picture.src(src, self.inner.src()),
++                    dst,
++                    damage,
++                    opaque_regions,
++                    Transform::Normal,
++                    self.inner.alpha(),
++                    Some(&self.program),
++                    &uniforms,
++                )
++                .map_err(R::from_gles_error);
++        }
+         BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+             .override_default_tex_program(self.program.clone(), uniforms);
+         self.inner
+diff --git a/src/backend/render/wayland/mod.rs b/src/backend/render/wayland/mod.rs
+index 2f547cb18..ee5dd2cf6 100644
+--- a/src/backend/render/wayland/mod.rs
++++ b/src/backend/render/wayland/mod.rs
+@@ -16,7 +16,7 @@ use tracing::warn;
+ 
+ use crate::{
+     backend::render::{
+-        color,
++        auto_fsr, color,
+         element::AsGlowRenderer,
+         shadow as shadows,
+         wayland::{blur_effect::BlurElement, clipped_surface::ClippedSurfaceRenderElement},
+@@ -153,11 +153,19 @@ pub fn push_render_elements_from_surface_tree<R>(
+                             // surfaces with an image description need the colour
+                             // stage of the clipping shader, on every kind of output
+                             let color = color::surface_color(states, surface.current_commit());
++                            // Mesmerize Auto FSR: a fullscreen game or video enlarged by FSR
++                            let upscaled = if clip {
++                                None
++                            } else {
++                                let decode = color.as_ref().and_then(|color| color.decode);
++                                auto_fsr::picture(renderer, states, &surface, scale, decode)
++                            };
+                             let elem: SurfaceRenderElement<R> =
+-                                if clip || color.is_some() || converted {
++                                if clip || color.is_some() || converted || upscaled.is_some() {
+                                     ClippedSurfaceRenderElement::new(
+                                         renderer, surface, scale, geometry, radii, clip, color,
+                                     )
++                                    .with_picture(upscaled)
+                                     .into()
+                                 } else {
+                                     surface.into()
+diff --git a/src/backend/x11.rs b/src/backend/x11.rs
+index 3e2690334..762877b05 100644
+--- a/src/backend/x11.rs
++++ b/src/backend/x11.rs
+@@ -65,7 +65,15 @@ pub struct X11State {
+ 
+ impl X11State {
+     pub fn add_window(&mut self, handle: LoopHandle<'_, State>) -> Result<Output> {
+-        let window = WindowBuilder::new()
++        let mut builder = WindowBuilder::new();
++        // Mesmerize test aid: COSMIC_X11_SIZE=3840x2160 is the size the output starts with
++        if let Some(size) = std::env::var("COSMIC_X11_SIZE").ok().and_then(|size| {
++            let (w, h) = size.split_once('x')?;
++            Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?))
++        }) {
++            builder = builder.size(size.into());
++        }
++        let window = builder
+             .title("COSMIC")
+             .build(&self.handle)
+             .with_context(|| "Failed to create window")?;
+diff --git a/src/lib.rs b/src/lib.rs
+index dc2a2b207..d5356abf8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -200,6 +200,9 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
+     if let Err(err) = backend::render::glass::watch(event_loop.handle()) {
+         warn!(?err, "Failed to watch the glass settings");
+     }
++    if let Err(err) = backend::render::auto_fsr::watch(event_loop.handle()) {
++        warn!(?err, "Failed to set up Auto FSR");
++    }
+     if let Err(err) = utils::term_signal::watch(&event_loop.handle()) {
+         warn!(?err, "Failed to watch termination signals");
+     }
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 8622b433a..6c7f023bf 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -965,6 +965,8 @@ impl CosmicSurface {
+         R::TextureId: Clone + 'static,
+     {
+         let _auto_hdr = self.auto_hdr_owner();
++        let _auto_fsr =
++            crate::backend::render::auto_fsr::OwnerGuard::window(&self.app_id(), self.is_fullscreen(false));
+         let mut geometry = self.0.geometry().to_f64();
+         geometry.loc += location.to_f64().to_logical(scale);
+ 

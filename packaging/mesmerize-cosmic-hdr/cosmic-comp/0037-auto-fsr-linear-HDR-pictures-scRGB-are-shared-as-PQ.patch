@@ -1,0 +1,215 @@
+From a4d42eaccc38fd6ef28e6f3fc182fb1ba5b0ccba Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:29:46 -0500
+Subject: [PATCH 37/38] auto-fsr: linear HDR pictures (scRGB) are shared as PQ
+
+---
+ src/backend/render/auto_fsr.rs                | 78 ++++++++++++++++---
+ src/backend/render/shaders/to_pq.frag         | 30 +++++++
+ src/backend/render/wayland/clipped_surface.rs |  5 ++
+ 3 files changed, 104 insertions(+), 9 deletions(-)
+ create mode 100644 src/backend/render/shaders/to_pq.frag
+
+diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
+index cb8ab5220..455bea234 100644
+--- a/src/backend/render/auto_fsr.rs
++++ b/src/backend/render/auto_fsr.rs
+@@ -26,7 +26,11 @@ use std::{
+ };
+ 
+ use calloop::{LoopHandle, ping::Ping};
+-use cosmic_comp_color::{pipeline::SurfaceDecode, tf::TransferFunction};
++use cosmic_comp_color::{
++    pipeline::SurfaceDecode,
++    primaries::{BT2020, rgb_to_rgb},
++    tf::TransferFunction,
++};
+ use smithay::{
+     backend::{
+         allocator::{Fourcc, Modifier, dmabuf::Dmabuf},
+@@ -37,7 +41,9 @@ use smithay::{
+                 Element,
+                 surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
+             },
+-            gles::{GlesError, GlesRenderer, GlesTexture},
++            gles::{
++                GlesError, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType, UniformValue,
++            },
+             utils::CommitCounter,
+         },
+     },
+@@ -219,6 +225,8 @@ impl Drop for OwnerGuard {
+ pub struct Picture {
+     pub texture: GlesTexture,
+     pub commit: CommitCounter,
++    /// The colour space the picture is in, where that is not the surface's.
++    pub decode: Option<SurfaceDecode>,
+ }
+ 
+ impl Picture {
+@@ -259,16 +267,39 @@ fn worth_it(source: (u32, u32), target: (u32, u32)) -> bool {
+         && area(target) * 5 >= area(source) * 6
+ }
+ 
++/// Whether FSR gets the picture as PQ; `None`: it cannot take it.
+ fn encoding(decode: Option<SurfaceDecode>) -> Option<bool> {
+     match decode.map(|decode| decode.tf) {
+         None => Some(false),
+-        Some(TransferFunction::St2084Pq) => Some(true),
+-        // light itself (scRGB) does not fit the shared images, and FSR does not know HLG
+-        Some(TransferFunction::Linear | TransferFunction::Hlg) => None,
++        // light itself (scRGB) does not fit the shared images: it is copied into them as PQ, see `as_pq`
++        Some(TransferFunction::St2084Pq | TransferFunction::Linear) => Some(true),
++        Some(TransferFunction::Hlg) => None,
+         Some(_) => Some(false),
+     }
+ }
+ 
++/// The colour space a surface in linear light is copied into.
++fn as_pq(decode: Option<SurfaceDecode>) -> Option<SurfaceDecode> {
++    decode
++        .filter(|decode| decode.tf == TransferFunction::Linear)
++        .map(|decode| SurfaceDecode { tf: TransferFunction::St2084Pq, primaries: BT2020, ..decode })
++}
++
++const PQ_SHADER: &str = include_str!("shaders/to_pq.frag");
++struct PqShader(GlesTexProgram);
++
++/// Compiled when the first such surface comes.
++fn pq_shader(gles: &mut GlesRenderer) -> Result<GlesTexProgram, GlesError> {
++    if gles.egl_context().user_data().get::<PqShader>().is_none() {
++        let program = gles.compile_custom_texture_shader(
++            PQ_SHADER,
++            &[UniformName::new("to_pq", UniformType::Matrix3x3)],
++        )?;
++        gles.egl_context().user_data().insert_if_missing(|| PqShader(program));
++    }
++    Ok(gles.egl_context().user_data().get::<PqShader>().expect("inserted above").0.clone())
++}
++
+ /// The upscaled picture to draw instead of `element`, when there is one. Also what keeps the upscaler of the
+ /// surface going, and what ends it. `whole`: the element is drawn unclipped.
+ pub fn picture<R>(
+@@ -381,7 +412,7 @@ where
+         && let Some((input, output, dmabuf)) = stream.free_images()
+     {
+         let elapsed = slot.submitted.map(|(_, at)| now.duration_since(at)).filter(|elapsed| *elapsed < PAUSE);
+-        match copy(gles, &texture, src, dmabuf, source) {
++        match copy(gles, &texture, src, dmabuf, source, decode) {
+             Ok(fence) => {
+                 stream.submit(input, output, elapsed, settings.sharpness, fence);
+                 slot.submitted = Some((commit, now));
+@@ -393,7 +424,9 @@ where
+     let (dmabuf, serial) = stream.latest()?;
+     status::active(&app_id, stream, source);
+     match gles.import_dmabuf(&dmabuf, None) {
+-        Ok(texture) => Some(Picture { texture, commit: CommitCounter::from(COMMITS + serial) }),
++        Ok(texture) => {
++            Some(Picture { texture, commit: CommitCounter::from(COMMITS + serial), decode: as_pq(decode) })
++        },
+         Err(err) => {
+             stream.fail(format!("showing the picture: {err}"));
+             None
+@@ -428,13 +461,32 @@ fn copy(
+     src: Rectangle<f64, Buffer>,
+     mut dmabuf: Dmabuf,
+     size: (u32, u32),
++    decode: Option<SurfaceDecode>,
+ ) -> Result<smithay::backend::renderer::sync::SyncPoint, GlesError> {
+     let size = Size::<i32, Physical>::from((size.0 as i32, size.1 as i32));
+     let whole = Rectangle::from_size(size);
++    let encode = match decode.filter(|decode| decode.tf == TransferFunction::Linear) {
++        Some(decode) => {
++            // to BT.2020, in units of PQ's 10000 cd/m²
++            let rows = rgb_to_rgb(&decode.primaries, &BT2020).0;
++            let scale = decode.max_nits / 10_000.0;
++            let mut matrix = [0.0; 9];
++            for (i, value) in matrix.iter_mut().enumerate() {
++                *value = (rows[i % 3][i / 3] * scale) as f32;
++            }
++            let uniform = Uniform::new("to_pq", UniformValue::Matrix3x3 { matrices: vec![matrix], transpose: false });
++            Some((pq_shader(gles)?, [uniform]))
++        }
++        None => None,
++    };
++    let (program, uniforms) = match &encode {
++        Some((program, uniforms)) => (Some(program), &uniforms[..]),
++        None => (None, &[][..]),
++    };
+     let mut target = gles.bind(&mut dmabuf)?;
+     let mut frame = gles.render(&mut target, size, Transform::Normal)?;
+     // opaque: written as it is, not blended
+-    frame.render_texture_from_to(texture, src, whole, &[whole], &[whole], Transform::Normal, 1.0, None, &[])?;
++    frame.render_texture_from_to(texture, src, whole, &[whole], &[whole], Transform::Normal, 1.0, program, uniforms)?;
+     frame.finish()
+ }
+ 
+@@ -613,7 +665,15 @@ mod tests {
+         let with = |tf| Some(SurfaceDecode { tf, ..SurfaceDecode::SRGB });
+         assert_eq!(encoding(with(TransferFunction::St2084Pq)), Some(true));
+         assert_eq!(encoding(with(TransferFunction::Bt1886)), Some(false));
+-        assert_eq!(encoding(with(TransferFunction::Linear)), None);
++        assert_eq!(encoding(with(TransferFunction::Linear)), Some(true));
++        assert_eq!(encoding(with(TransferFunction::Hlg)), None);
++        // light becomes PQ with the same luminances; what is encoded already stays
++        let light = with(TransferFunction::Linear).unwrap();
++        let pq = as_pq(Some(light)).unwrap();
++        assert_eq!((pq.tf, pq.primaries), (TransferFunction::St2084Pq, BT2020));
++        assert_eq!((pq.ref_nits, pq.peak_nits, pq.black_nits), (light.ref_nits, light.peak_nits, light.black_nits));
++        assert_eq!(as_pq(with(TransferFunction::St2084Pq)), None);
++        assert_eq!(as_pq(None), None);
+     }
+ 
+     #[test]
+diff --git a/src/backend/render/shaders/to_pq.frag b/src/backend/render/shaders/to_pq.frag
+new file mode 100644
+index 000000000..bb239c5c0
+--- /dev/null
++++ b/src/backend/render/shaders/to_pq.frag
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// Mesmerize Auto FSR: a surface in linear light, encoded as PQ (SMPTE ST 2084) in BT.2020 for the upscaler.
++
++#version 100
++
++//_DEFINES_
++
++#if defined(EXTERNAL)
++#extension GL_OES_EGL_image_external : require
++#endif
++
++precision highp float;
++#if defined(EXTERNAL)
++uniform samplerExternalOES tex;
++#else
++uniform sampler2D tex;
++#endif
++
++uniform float alpha;
++varying vec2 v_coords;
++#if defined(DEBUG_FLAGS)
++uniform float tint;
++#endif
++
++uniform mat3 to_pq; // the surface's primaries to BT.2020, and its unit to 10000 cd/m2
++
++void main() {
++    vec3 y = pow(clamp(to_pq * texture2D(tex, v_coords).rgb, 0.0, 1.0), vec3(0.1593017578125));
++    gl_FragColor = vec4(pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3(78.84375)), 1.0);
++}
+diff --git a/src/backend/render/wayland/clipped_surface.rs b/src/backend/render/wayland/clipped_surface.rs
+index 584647770..d98983f5e 100644
+--- a/src/backend/render/wayland/clipped_surface.rs
++++ b/src/backend/render/wayland/clipped_surface.rs
+@@ -146,6 +146,11 @@ where
+     /// Draw `picture`, which shows what the surface shows, larger. Not for clipped elements.
+     pub fn with_picture(mut self, picture: Option<Picture>) -> Self {
+         self.picture = picture.filter(|_| !self.clip);
++        if let Some(color) = &mut self.color
++            && let Some(decode) = self.picture.as_ref().and_then(|picture| picture.decode)
++        {
++            color.decode = Some(decode);
++        }
+         self
+     }
+ 

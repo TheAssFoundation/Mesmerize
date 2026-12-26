@@ -1,0 +1,443 @@
+From 927d6e6564dafa02712fd883154c64b4dd99ec0e Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:17:56 -0500
+Subject: [PATCH 13/16] Displays: Auto FSR, a switch for games and one for
+ video
+
+---
+ cosmic-settings/src/pages/display/auto_fsr.rs | 170 ++++++++++++++++++
+ cosmic-settings/src/pages/display/mod.rs      | 158 ++++++++++++++++
+ i18n/en/cosmic_settings.ftl                   |  17 ++
+ 3 files changed, 345 insertions(+)
+ create mode 100644 cosmic-settings/src/pages/display/auto_fsr.rs
+
+diff --git a/cosmic-settings/src/pages/display/auto_fsr.rs b/cosmic-settings/src/pages/display/auto_fsr.rs
+new file mode 100644
+index 000000000..5c4022bef
+--- /dev/null
++++ b/cosmic-settings/src/pages/display/auto_fsr.rs
+@@ -0,0 +1,170 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Mesmerize Auto FSR: fullscreen games and films smaller than the screen are enlarged by AMD FSR 4.
++//!
++//! The store is the cosmic-config entry `net.mesmerize.AutoFsr` (v1), read live by the compositor
++//! (`cosmic-comp/src/backend/render/auto_fsr.rs`), which tells what it is doing in the state key `status`.
++
++use std::{collections::BTreeMap, path::Path};
++
++use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
++use serde::Deserialize;
++
++pub use super::auto_hdr::Choice;
++
++pub const CONFIG_ID: &str = "net.mesmerize.AutoFsr";
++const VERSION: u64 = 1;
++/// The upscaler and AMD's library, as the package installs them.
++const PARTS: [&str; 2] = ["/usr/lib/cosmic-hdr/mesmerize-upscaler", "/usr/lib/cosmic-hdr/fsr"];
++
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct Settings {
++    pub games: bool,
++    pub media: bool,
++    /// Percent.
++    pub sharpness: u32,
++    /// app id (lower case) -> always (true) or never (false).
++    pub apps: BTreeMap<String, bool>,
++}
++
++impl Settings {
++    pub fn on(&self) -> bool {
++        self.games || self.media
++    }
++
++    /// The switches are the user's and stay.
++    pub fn recommended(&self) -> Settings {
++        Settings { games: self.games, media: self.media, ..Settings::default() }
++    }
++
++    pub fn is_recommended(&self) -> bool {
++        *self == self.recommended()
++    }
++
++    pub fn choose(&mut self, app_id: &str, choice: Choice) {
++        let key = app_id.to_lowercase();
++        match choice {
++            Choice::Automatic => self.apps.remove(&key),
++            Choice::Always => self.apps.insert(key, true),
++            Choice::Never => self.apps.insert(key, false),
++        };
++    }
++
++    /// The applications to list: those with a choice, and those with a window on screen.
++    pub fn rows(&self, open: &BTreeMap<String, bool>) -> Vec<(String, Choice)> {
++        let mut names: BTreeMap<String, String> =
++            self.apps.keys().map(|app_id| (app_id.clone(), app_id.clone())).collect();
++        names.extend(open.keys().map(|app_id| (app_id.to_lowercase(), app_id.clone())));
++        names
++            .into_iter()
++            .map(|(key, name)| {
++                let choice = match self.apps.get(&key) {
++                    None => Choice::Automatic,
++                    Some(true) => Choice::Always,
++                    Some(false) => Choice::Never,
++                };
++                (name, choice)
++            })
++            .collect()
++    }
++}
++
++fn config() -> Option<cosmic_config::Config> {
++    cosmic_config::Config::new(CONFIG_ID, VERSION).ok()
++}
++
++fn load_from(config: &cosmic_config::Config) -> Settings {
++    Settings {
++        games: config.get("games").unwrap_or_default(),
++        media: config.get("media").unwrap_or_default(),
++        sharpness: config.get::<u32>("sharpness").unwrap_or_default().min(100),
++        apps: config.get("apps").unwrap_or_default(),
++    }
++}
++
++fn save_to(config: &cosmic_config::Config, s: &Settings) -> Result<(), cosmic_config::Error> {
++    config.set("sharpness", s.sharpness)?;
++    config.set("apps", s.apps.clone())?;
++    config.set("games", s.games)?;
++    config.set("media", s.media)
++}
++
++pub fn load() -> Settings {
++    config().map(|config| load_from(&config)).unwrap_or_default()
++}
++
++pub fn save(settings: &Settings) {
++    if let Some(Err(why)) = config().map(|config| save_to(&config, settings)) {
++        tracing::error!(?why, "Auto FSR settings could not be saved");
++    }
++}
++
++/// Whether what does the work is there.
++pub fn installed() -> bool {
++    PARTS.iter().all(|part| Path::new(part).exists())
++}
++
++/// What the compositor says it is doing (`status::Text` there).
++#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
++#[serde(default)]
++pub struct Status {
++    /// `active`, `idle`, `native`, `colour` or `failed`; empty: nothing yet.
++    pub state: String,
++    pub detail: String,
++    pub app: String,
++    pub source: (u32, u32),
++    pub target: (u32, u32),
++    pub gpu_ms: f32,
++    pub memory_mib: u32,
++}
++
++pub fn status() -> Status {
++    cosmic_config::Config::new_state(CONFIG_ID, VERSION)
++        .and_then(|state| state.get("status"))
++        .unwrap_or_default()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn off_and_neutral_until_chosen() {
++        let s = Settings::default();
++        assert!(!s.on() && s.is_recommended());
++        assert!(Settings { games: true, ..Settings::default() }.is_recommended());
++        assert!(!Settings { sharpness: 20, ..Settings::default() }.is_recommended());
++    }
++
++    #[test]
++    fn choices_are_kept_in_lower_case_and_can_be_taken_back() {
++        let mut s = Settings::default();
++        s.choose("Steam_App_1", Choice::Never);
++        assert_eq!(s.apps, BTreeMap::from([("steam_app_1".into(), false)]));
++        let open = BTreeMap::from([("Steam_App_1".into(), true), ("mpv".into(), false)]);
++        assert_eq!(s.rows(&open), [("mpv".into(), Choice::Automatic), ("Steam_App_1".into(), Choice::Never)]);
++        s.choose("steam_app_1", Choice::Automatic);
++        assert!(s.apps.is_empty());
++    }
++
++    /// The text the compositor's test `the_status_is_what_settings_reads` produces.
++    #[test]
++    fn reads_what_the_compositor_writes() {
++        let text = "(state:\"active\",detail:\"\",app:\"a \\\"game\\\"\",source:(1920,1080),target:(3840,2160),gpu_ms:6.0,memory_mib:301)";
++        let status: Status = ron::from_str(text).unwrap();
++        assert_eq!((status.state.as_str(), status.app.as_str()), ("active", "a \"game\""));
++        assert_eq!((status.source, status.target, status.gpu_ms), ((1920, 1080), (3840, 2160), 6.0));
++    }
++
++    #[test]
++    fn what_is_saved_is_loaded() {
++        let dir = std::env::temp_dir().join(format!("auto-fsr-test-{}", std::process::id()));
++        let config = cosmic_config::Config::with_custom_path(CONFIG_ID, VERSION, dir.clone()).unwrap();
++        let s = Settings { games: true, media: false, sharpness: 30, apps: BTreeMap::from([("mpv".into(), true)]) };
++        save_to(&config, &s).unwrap();
++        assert_eq!(load_from(&config), s);
++        // plain values in the files, as the compositor reads them
++        let file = |key: &str| std::fs::read_to_string(dir.join(format!("cosmic/{CONFIG_ID}/v1/{key}"))).unwrap();
++        assert_eq!((file("games").trim(), file("sharpness").trim()), ("true", "30"));
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 64cf4e2ff..b3abbb63e 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
+ pub mod arrangement;
++mod auto_fsr;
+ mod auto_hdr;
+ mod hdr;
+ mod tearing;
+@@ -124,6 +125,8 @@ pub enum Message {
+     ScaleChoice(usize),
+     /// A change of the Auto HDR settings.
+     AutoHdr(AutoHdrMessage),
++    /// Mesmerize: a change in the Auto FSR section.
++    AutoFsr(AutoFsrMessage),
+     /// Let fullscreen games tear, or not.
+     Tearing(bool),
+     /// Turn HDR on or off for the active display.
+@@ -227,6 +230,9 @@ pub struct Page {
+     /// peak brightness row of that display.
+     calibrate_error: Option<(String, String)>,
+     /// The Auto HDR settings as stored.
++    auto_fsr: auto_fsr::Settings,
++    auto_fsr_status: auto_fsr::Status,
++    auto_fsr_installed: bool,
+     auto_hdr: auto_hdr::Settings,
+     /// The applications with windows on screen, as the compositor lists them.
+     auto_hdr_windows: BTreeMap<String, bool>,
+@@ -236,6 +242,16 @@ pub struct Page {
+     tearing: bool,
+ }
+ 
++#[derive(Clone, Debug)]
++pub enum AutoFsrMessage {
++    Games(bool),
++    Media(bool),
++    /// Percent.
++    Sharpness(u32),
++    App(String, auto_fsr::Choice),
++    Reset,
++}
++
+ /// A change in the Auto HDR section. Each is saved at once: the compositor follows the store.
+ #[derive(Clone, Debug)]
+ pub enum AutoHdrMessage {
+@@ -289,6 +305,9 @@ impl Default for Page {
+             icc_error: None,
+             calibration: None,
+             calibrate_error: None,
++            auto_fsr: auto_fsr::Settings::default(),
++            auto_fsr_status: auto_fsr::Status::default(),
++            auto_fsr_installed: false,
+             auto_hdr: auto_hdr::Settings::default(),
+             auto_hdr_windows: BTreeMap::new(),
+             auto_hdr_scopes: Vec::new(),
+@@ -348,6 +367,8 @@ impl page::Page<crate::pages::Message> for Page {
+             sections.insert(display_configuration()),
+             // Mesmerize: Auto HDR
+             sections.insert(auto_hdr_section()),
++            // Mesmerize: Auto FSR
++            sections.insert(auto_fsr_section()),
+             // Mesmerize: tearing
+             sections.insert(tearing_section()),
+         ])
+@@ -375,6 +396,9 @@ impl page::Page<crate::pages::Message> for Page {
+         self.hdr_state = hdr::load_state();
+         self.icc_profiles = hdr::load_icc();
+         self.tearing = tearing::load();
++        self.auto_fsr = auto_fsr::load();
++        self.auto_fsr_status = auto_fsr::status();
++        self.auto_fsr_installed = auto_fsr::installed();
+         self.auto_hdr = auto_hdr::load();
+         self.auto_hdr_windows = auto_hdr::open_windows();
+         self.auto_hdr_scopes = vec![fl!("auto-hdr", "scope-media"), fl!("auto-hdr", "scope-all")];
+@@ -820,7 +844,22 @@ impl Page {
+                 return refresh_hdr_state_later();
+             }
+ 
++            Message::AutoFsr(change) => {
++                let settings = &mut self.auto_fsr;
++                match change {
++                    AutoFsrMessage::Games(on) => settings.games = on,
++                    AutoFsrMessage::Media(on) => settings.media = on,
++                    AutoFsrMessage::Sharpness(percent) => settings.sharpness = percent.min(100),
++                    AutoFsrMessage::App(app_id, choice) => settings.choose(&app_id, choice),
++                    AutoFsrMessage::Reset => *settings = settings.recommended(),
++                }
++                auto_fsr::save(&self.auto_fsr);
++                self.auto_hdr_windows = auto_hdr::open_windows();
++                return refresh_hdr_state_later();
++            }
++
+             Message::HdrStateRefresh => {
++                self.auto_fsr_status = auto_fsr::status();
+                 self.hdr_state = hdr::load_state();
+                 self.auto_hdr_windows = auto_hdr::open_windows();
+                 self.reload_hdr();
+@@ -2215,6 +2254,125 @@ pub fn auto_hdr_section() -> Section<crate::pages::Message> {
+         })
+ }
+ 
++/// Mesmerize: the Auto FSR section. Two switches, games and media; every change is live.
++pub fn auto_fsr_section() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        games = fl!("auto-fsr", "games");
++        games_desc = fl!("auto-fsr", "games-desc");
++        media = fl!("auto-fsr", "media");
++        media_desc = fl!("auto-fsr", "media-desc");
++        sharpness = fl!("auto-fsr", "sharpness");
++        method = fl!("auto-fsr", "method");
++        apps = fl!("auto-hdr", "apps");
++        reset = fl!("auto-hdr", "reset");
++    });
++
++    Section::default()
++        .title(fl!("auto-fsr"))
++        .descriptions(descriptions)
++        .view::<Page>(move |_binder, page, section| {
++            let descriptions = &section.descriptions;
++            let settings = &page.auto_fsr;
++            let status = &page.auto_fsr_status;
++            let ready = page.auto_fsr_installed;
++            let spacing = cosmic::theme::spacing();
++            let switch = |on: bool, change: fn(bool) -> AutoFsrMessage| {
++                widget::toggler(on && ready)
++                    .on_toggle_maybe(ready.then_some(move |on| Message::AutoFsr(change(on))))
++            };
++
++            let mut items = list_column()
++                .add(
++                    widget::settings::item::builder(&descriptions[games])
++                        .description(&descriptions[games_desc])
++                        .control(switch(settings.games, AutoFsrMessage::Games)),
++                )
++                .add(
++                    widget::settings::item::builder(&descriptions[media])
++                        .description(&descriptions[media_desc])
++                        .control(switch(settings.media, AutoFsrMessage::Media)),
++                );
++
++            if !ready {
++                items = items.add(widget::settings::item_row(vec![
++                    text::caption(fl!("auto-fsr", "not-installed")).into(),
++                ]));
++            } else if settings.on() {
++                items = items.add(widget::settings::item(
++                    &descriptions[sharpness],
++                    auto_hdr_slider(
++                        0..=100,
++                        settings.sharpness,
++                        5,
++                        fl!("hdr", "percent", value = settings.sharpness),
++                        |percent| Message::AutoFsr(AutoFsrMessage::Sharpness(percent)),
++                    ),
++                ));
++                let size = |(w, h): (u32, u32)| format!("{w} × {h}");
++                let numbers = || {
++                    fl!(
++                        "auto-fsr",
++                        "numbers",
++                        app = status.app.clone(),
++                        source = size(status.source),
++                        target = size(status.target),
++                        ms = format!("{:.1}", status.gpu_ms)
++                    )
++                };
++                let now = match status.state.as_str() {
++                    "active" => format!("{}\n{}", fl!("auto-fsr", "active"), numbers()),
++                    "idle" => format!("{}\n{}", fl!("auto-fsr", "last"), numbers()),
++                    "native" => fl!("auto-fsr", "native", app = status.app.clone(), target = size(status.target)),
++                    "colour" => fl!("auto-fsr", "colour", app = status.app.clone()),
++                    "failed" => fl!("auto-fsr", "failed", app = status.app.clone(), reason = status.detail.clone()),
++                    _ => fl!("auto-fsr", "waiting"),
++                };
++                items = items.add(widget::settings::item(&descriptions[method], text::caption(now)));
++            }
++
++            let mut content = column::with_capacity(5).spacing(spacing.space_xs).push(items);
++            if ready && settings.on() {
++                let rows = settings.rows(&page.auto_hdr_windows);
++                let mut list = list_column();
++                if rows.is_empty() {
++                    list = list.add(widget::settings::item_row(vec![
++                        text::caption(fl!("auto-hdr", "apps-none")).into(),
++                    ]));
++                }
++                for (app_id, chosen) in rows {
++                    let buttons: [Element<'_, Message>; 3] = auto_fsr::Choice::ALL.map(|choice| {
++                        let label = match choice {
++                            auto_fsr::Choice::Automatic => fl!("auto-hdr", "app-automatic"),
++                            auto_fsr::Choice::Always => fl!("auto-hdr", "app-always"),
++                            auto_fsr::Choice::Never => fl!("auto-hdr", "app-never"),
++                        };
++                        let press = Message::AutoFsr(AutoFsrMessage::App(app_id.clone(), choice));
++                        if choice == chosen {
++                            widget::button::suggested(label).on_press(press).into()
++                        } else {
++                            widget::button::standard(label).on_press(press).into()
++                        }
++                    });
++                    list = list.add(
++                        widget::settings::item::builder(app_id)
++                            .control(widget::row::with_children(Vec::from(buttons)).spacing(spacing.space_xxs)),
++                    );
++                }
++                content = content
++                    .push(text::heading(&descriptions[apps]))
++                    .push(text::caption(fl!("auto-fsr", "apps-desc")))
++                    .push(list)
++                    .push(
++                        widget::button::standard(&descriptions[reset]).on_press_maybe(
++                            (!settings.is_recommended()).then_some(Message::AutoFsr(AutoFsrMessage::Reset)),
++                        ),
++                    );
++            }
++
++            content.apply(Element::from).map(pages::Message::Displays)
++        })
++}
++
+ /// A slider of the Auto HDR section: saved as it moves, so the picture follows the hand.
+ fn auto_hdr_slider<'a>(
+     range: std::ops::RangeInclusive<u32>,
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 90ca05dbd..5aae691b9 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -718,6 +718,23 @@ auto-hdr = Auto HDR
+     .app-closed = Not open
+     .reset = Reset to recommended
+ 
++auto-fsr = Auto FSR
++    .games = Games
++    .games-desc = Enlarges fullscreen games that run below the screen’s resolution with AMD FSR 4. Pick a lower resolution in the game to use it.
++    .media = Video
++    .media-desc = Enlarges fullscreen video with AMD FSR 4, where the player hands its picture over at the video’s own size.
++    .sharpness = Extra sharpness
++    .method = FSR 4.1.2 (machine learning)
++    .waiting = Waiting for a fullscreen game or video
++    .active = Active
++    .last = Not active. Last used for:
++    .numbers = { $app }: { $source } to { $target }, { $ms } ms per picture
++    .native = { $app } already runs at { $target }, so there is nothing to enlarge
++    .colour = { $app } uses a color format FSR cannot take
++    .failed = Unavailable for { $app }: { $reason }
++    .not-installed = The FSR component is not installed.
++    .apps-desc = Automatic goes by what is fullscreen. Choose Never for a game that looks better without it.
++
+ tearing = Fullscreen games
+     .enable = Allow tearing
+     .enable-desc = Shows frames at once, for the quickest response in games that turn vertical sync off. The picture can split into bands while it moves. Not used on the desktop, or while variable refresh rate is on.

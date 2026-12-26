@@ -1,0 +1,264 @@
+From 5d801cc9ee4a0cc826c2f3e0b102d15fcfd539dc Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:17:56 -0500
+Subject: [PATCH 36/38] auto-fsr: a stuck upscaler is noticed, a hidden window
+ is no failure, the status keeps what was last done
+
+---
+ src/backend/render/auto_fsr.rs        | 38 +++++++++++++++----
+ src/backend/render/auto_fsr/stream.rs | 53 +++++++++++++++++----------
+ 2 files changed, 64 insertions(+), 27 deletions(-)
+
+diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
+index 6098940c3..cb8ab5220 100644
+--- a/src/backend/render/auto_fsr.rs
++++ b/src/backend/render/auto_fsr.rs
+@@ -340,6 +340,10 @@ where
+     }
+     let gles: &mut GlesRenderer = std::borrow::BorrowMut::borrow_mut(renderer.glow_renderer_mut());
+ 
++    if slot.stream.as_ref().is_some_and(Stream::ended) {
++        slot.stream = None;
++        slot.submitted = None;
++    }
+     if let Some(stream) = &slot.stream
+         && let Some(reason) = stream.failure()
+     {
+@@ -448,7 +452,7 @@ mod status {
+         Colour,
+         Failed(String),
+         Active { gpu_ms: f32, memory_mib: u32 },
+-        Idle,
++        Idle { gpu_ms: f32, memory_mib: u32 },
+     }
+ 
+     #[derive(serde::Serialize)]
+@@ -462,7 +466,14 @@ mod status {
+         memory_mib: u32,
+     }
+ 
+-    static LAST: Mutex<Option<(Instant, String, Now)>> = Mutex::new(None);
++    struct Last {
++        at: Instant,
++        app: String,
++        now: Now,
++        source: (u32, u32),
++        target: (u32, u32),
++    }
++    static LAST: Mutex<Option<Last>> = Mutex::new(None);
+ 
+     pub fn text(app: &str, now: &Now, source: (u32, u32), target: (u32, u32)) -> String {
+         let (state, detail, gpu_ms, memory_mib) = match now {
+@@ -470,14 +481,14 @@ mod status {
+             Now::Colour => ("colour", "", 0.0, 0),
+             Now::Failed(reason) => ("failed", reason.as_str(), 0.0, 0),
+             Now::Active { gpu_ms, memory_mib } => ("active", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
+-            Now::Idle => ("idle", "", 0.0, 0),
++            Now::Idle { gpu_ms, memory_mib } => ("idle", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
+         };
+         ron::to_string(&Text { state, detail, app, source, target, gpu_ms, memory_mib }).unwrap_or_default()
+     }
+ 
+     pub fn set(app: &str, now: Now, source: (u32, u32), target: (u32, u32)) {
+         let mut last = LAST.lock().unwrap();
+-        if let Some((at, last_app, last_now)) = last.as_ref() {
++        if let Some(Last { at, app: last_app, now: last_now, .. }) = last.as_ref() {
+             let same = std::mem::discriminant(last_now) == std::mem::discriminant(&now) && last_app == app;
+             if same && (*last_now == now || at.elapsed() < Duration::from_secs(2)) {
+                 return;
+@@ -496,7 +507,7 @@ mod status {
+                 .and_then(|()| std::fs::write(&temporary, text(app, &now, source, target)))
+                 .and_then(|()| std::fs::rename(&temporary, dir.join("status")));
+         }
+-        *last = Some((Instant::now(), app.to_string(), now));
++        *last = Some(Last { at: Instant::now(), app: app.to_string(), now, source, target });
+     }
+ 
+     pub fn active(app: &str, stream: &Stream, source: (u32, u32)) {
+@@ -504,10 +515,21 @@ mod status {
+         set(app, Now::Active { gpu_ms, memory_mib }, source, stream.config.target);
+     }
+ 
++    /// The upscaler ended. What it last did stays told.
+     pub fn idle() {
+-        let active = matches!(LAST.lock().unwrap().as_ref(), Some((_, _, Now::Active { .. })));
+-        if active {
+-            set("", Now::Idle, (0, 0), (0, 0));
++        let mut last = LAST.lock().unwrap();
++        let ended = match last.take() {
++            Some(Last { app, now: Now::Active { gpu_ms, memory_mib }, source, target, .. }) => {
++                Some((app, Now::Idle { gpu_ms, memory_mib }, source, target))
++            }
++            other => {
++                *last = other;
++                None
++            }
++        };
++        drop(last);
++        if let Some((app, now, source, target)) = ended {
++            set(&app, now, source, target);
+         }
+     }
+ }
+diff --git a/src/backend/render/auto_fsr/stream.rs b/src/backend/render/auto_fsr/stream.rs
+index f5ca484b7..dbe891d1c 100644
+--- a/src/backend/render/auto_fsr/stream.rs
++++ b/src/backend/render/auto_fsr/stream.rs
+@@ -38,8 +38,10 @@ use super::{
+ 
+ /// Not drawn for this long (another workspace, minimized): the upscaler ends and its memory is free.
+ const UNUSED: Duration = Duration::from_secs(5);
+-/// How long it may take to start, and to finish a picture.
+-const PATIENCE: Duration = Duration::from_secs(5);
++/// How long it may take to start. The first time the driver compiles FSR's shaders, about a second here.
++const PATIENCE: Duration = Duration::from_secs(30);
++/// How long it may take to finish a picture. The last one stands on the screen meanwhile.
++const STUCK: Duration = Duration::from_millis(750);
+ /// A picture that was replaced may still be read by a frame on its way to the screen.
+ const READ_OUT: Duration = Duration::from_millis(12);
+ 
+@@ -58,7 +60,8 @@ enum Use {
+ #[derive(Debug)]
+ struct Images {
+     dmabufs: Vec<Dmabuf>,
+-    inputs: [bool; INPUTS],
++    /// The upscaler has it since.
++    inputs: [Option<Instant>; INPUTS],
+     outputs: [Use; OUTPUTS],
+     latest: Option<(usize, usize)>,
+     memory_mib: u32,
+@@ -68,7 +71,7 @@ struct Images {
+ impl Images {
+     /// An input the upscaler is done with and an output nothing reads any more, the one unused for longest.
+     fn free(&self, now: Instant) -> Option<(usize, usize)> {
+-        let input = self.inputs.iter().position(|busy| !busy)?;
++        let input = self.inputs.iter().position(Option::is_none)?;
+         let (output, _) = self
+             .outputs
+             .iter()
+@@ -87,7 +90,7 @@ impl Images {
+         {
+             self.outputs[old] = Use::Free(now + READ_OUT);
+         }
+-        self.inputs[input] = false;
++        self.inputs[input] = None;
+         self.outputs[output] = Use::Shown;
+         self.latest = Some((output, next_serial()));
+     }
+@@ -97,6 +100,8 @@ impl Images {
+ enum Phase {
+     Starting,
+     Running(Images),
++    /// Ended because nothing was drawn with it.
++    Ended,
+     Failed(String),
+ }
+ 
+@@ -110,7 +115,7 @@ struct Shared {
+ impl Shared {
+     fn fail(&self, reason: String) {
+         let mut phase = self.phase.lock().unwrap();
+-        if !matches!(*phase, Phase::Failed(_)) {
++        if !matches!(*phase, Phase::Failed(_) | Phase::Ended) {
+             *phase = Phase::Failed(reason);
+         }
+         drop(phase);
+@@ -170,12 +175,12 @@ impl Stream {
+                 let started = Instant::now();
+                 match spawn(&program, &library, node.minor(), theirs) {
+                     Ok(child) => {
+-                        let reason = match listen(&for_thread, config, &modifiers, node, started) {
+-                            Ok(()) => String::from("not needed any more"),
+-                            Err(reason) => reason,
+-                        };
+-                        debug!(reason, "Auto FSR: upscaler ends");
+-                        for_thread.fail(reason);
++                        let result = listen(&for_thread, config, &modifiers, node, started);
++                        debug!(?result, "Auto FSR: upscaler ends");
++                        if result.is_ok() {
++                            *for_thread.phase.lock().unwrap() = Phase::Ended;
++                        }
++                        for_thread.fail(result.err().unwrap_or_default());
+                         end(child);
+                     }
+                     Err(err) => for_thread.fail(format!("{program}: {err}")),
+@@ -200,6 +205,11 @@ impl Stream {
+         }
+     }
+ 
++    /// It ended because the surface was not drawn for a while.
++    pub fn ended(&self) -> bool {
++        matches!(*self.shared.phase.lock().unwrap(), Phase::Ended)
++    }
++
+     pub fn fail(&self, reason: String) {
+         self.shared.fail(reason);
+     }
+@@ -221,7 +231,7 @@ impl Stream {
+             let _ = drawn.wait();
+         }
+         if let Phase::Running(images) = &mut *self.shared.phase.lock().unwrap() {
+-            images.inputs[input] = true;
++            images.inputs[input] = Some(Instant::now());
+             images.outputs[output] = Use::Busy;
+         }
+         let milliseconds = elapsed.map_or(16.7, |elapsed| elapsed.as_secs_f32() * 1000.0);
+@@ -352,7 +362,12 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+     send(socket, &protocol::setup(config.source, config.target, config.pq, modifiers), None)
+         .map_err(|err| format!("the upscaler did not start: {err}"))?;
+     loop {
+-        if !readable(socket, Duration::from_secs(1)) {
++        if !readable(socket, Duration::from_millis(250)) {
++            if let Phase::Running(images) = &*shared.phase.lock().unwrap()
++                && images.inputs.iter().flatten().any(|since| since.elapsed() > STUCK)
++            {
++                return Err("the upscaler does not answer".into());
++            }
+             let starting = matches!(*shared.phase.lock().unwrap(), Phase::Starting);
+             if starting && started.elapsed() > PATIENCE {
+                 return Err("the upscaler did not get ready".into());
+@@ -385,7 +400,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+                 if matches!(*phase, Phase::Starting) {
+                     *phase = Phase::Running(Images {
+                         dmabufs,
+-                        inputs: [false; INPUTS],
++                        inputs: [None; INPUTS],
+                         outputs: [Use::Free(started); OUTPUTS],
+                         latest: None,
+                         memory_mib,
+@@ -395,7 +410,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+             }
+             Message::Queued { input, output, gpu_ms } => {
+                 if let Some(fence) = fds.first()
+-                    && !readable(fence.as_fd(), PATIENCE)
++                    && !readable(fence.as_fd(), STUCK)
+                 {
+                     return Err("the GPU did not finish a picture".into());
+                 }
+@@ -418,7 +433,7 @@ mod tests {
+     fn images(now: Instant) -> Images {
+         Images {
+             dmabufs: Vec::new(),
+-            inputs: [false; INPUTS],
++            inputs: [None; INPUTS],
+             outputs: [Use::Free(now); OUTPUTS],
+             latest: None,
+             memory_mib: 0,
+@@ -439,7 +454,7 @@ mod tests {
+             for (old, replaced) in &shown {
+                 assert!(*old != output || now >= *replaced + READ_OUT);
+             }
+-            i.inputs[input] = true;
++            i.inputs[input] = Some(now);
+             i.outputs[output] = Use::Busy;
+             let done = now + Duration::from_micros(7000);
+             if let Some((latest, _)) = i.latest {
+@@ -456,7 +471,7 @@ mod tests {
+         let mut i = images(now);
+         for _ in 0..INPUTS {
+             let (input, output) = i.free(now).unwrap();
+-            i.inputs[input] = true;
++            i.inputs[input] = Some(now);
+             i.outputs[output] = Use::Busy;
+         }
+         assert_eq!(i.free(now), None);

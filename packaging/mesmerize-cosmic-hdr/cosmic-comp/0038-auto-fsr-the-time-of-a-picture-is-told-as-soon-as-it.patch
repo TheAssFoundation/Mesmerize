@@ -1,0 +1,24 @@
+From 0a8ade9f6bddd20e01ab8737152ce7bdaff4b051 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:48:46 -0500
+Subject: [PATCH 38/38] auto-fsr: the time of a picture is told as soon as it
+ is known
+
+---
+ src/backend/render/auto_fsr.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
+index 455bea234..736290f31 100644
+--- a/src/backend/render/auto_fsr.rs
++++ b/src/backend/render/auto_fsr.rs
+@@ -542,7 +542,8 @@ mod status {
+         let mut last = LAST.lock().unwrap();
+         if let Some(Last { at, app: last_app, now: last_now, .. }) = last.as_ref() {
+             let same = std::mem::discriminant(last_now) == std::mem::discriminant(&now) && last_app == app;
+-            if same && (*last_now == now || at.elapsed() < Duration::from_secs(2)) {
++            let first_time = matches!(last_now, Now::Active { gpu_ms, .. } if *gpu_ms <= 0.0);
++            if same && (*last_now == now || !first_time && at.elapsed() < Duration::from_secs(2)) {
+                 return;
+             }
+             // a second fullscreen window at its own size does not hide that another one is being upscaled
