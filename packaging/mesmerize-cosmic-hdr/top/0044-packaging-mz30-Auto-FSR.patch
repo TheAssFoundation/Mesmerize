@@ -1,0 +1,51 @@
+From 250cb37795f25f09841d60e9dee32dbedf835de0 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 03:52:02 -0500
+Subject: [PATCH] packaging: mz30 (Auto FSR)
+
+---
+ packaging/arch-mesmerize/PKGBUILD | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 6195b89c3..f7d0592e3 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz29
++pkgver=1.12.0+hdr1.mz30
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -41,7 +41,8 @@ depends=(
+   'systemd-libs'
+ )
+ makedepends=('cargo' 'git' 'meson' 'ninja' 'hwdata' 'python')
+-optdepends=('mpv: cosmic-hdr calibrate (finding the display'"'"'s peak brightness)')
++optdepends=('mpv: cosmic-hdr calibrate (finding the display'"'"'s peak brightness)'
++            'mesmerize-auto-fsr: Auto FSR, fullscreen games and video enlarged by AMD FSR 4')
+ provides=("cosmic-hdr=$pkgver")
+ conflicts=('cosmic-hdr')
+ # Same reasons as upstream: no GCC LTO objects in a Rust link, no debug package.
+@@ -54,12 +55,12 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-76c3c669eb8340b54160149715fa829ac43c6619}
++_comp=${COSMIC_HDR_COMP:-0a8ade9f6bddd20e01ab8737152ce7bdaff4b051}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+-_smithay=${COSMIC_HDR_SMITHAY:-3625b8d537a7dd569e9ed18f613942bfa52f7906}
++_smithay=${COSMIC_HDR_SMITHAY:-9773b5c7666b28c39195cc29b50acb775d114ce0}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+ # + one fractional scale control a7efac907 + compact Application appearance section + Mesmerize's name (81afbf6dc)
+-_settings=${COSMIC_HDR_SETTINGS:-340728a7016065b1293e0ff7bed6dc2990420144}
++_settings=${COSMIC_HDR_SETTINGS:-4cdccb4b7384b5474c83222df727fda60136f056}
+ _ldi_repo=${MZ_LIBDISPLAY_INFO_REPO:-https://gitlab.freedesktop.org/emersion/libdisplay-info.git}
+ # libdisplay-info tag 0.3.0; cosmic-comp pins libdisplay-info = "0.3.0"
+ _ldi=47a5590e9c4eb35d67651b8c05a55f1a48259329
+-- 
+2.98.0
+

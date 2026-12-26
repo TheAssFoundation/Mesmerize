@@ -1,8 +1,8 @@
 diff --git a/src/input/mod.rs b/src/input/mod.rs
-index d6c4c30c2..bf1b2aecc 100644
+index d6c4c30c2..ff87affaf 100644
 --- a/src/input/mod.rs
 +++ b/src/input/mod.rs
-@@ -110,6 +110,32 @@ pub enum InputBackendId {
+@@ -110,6 +110,34 @@ pub enum InputBackendId {
      VirtualKeyboard,
  }
  
@@ -22,7 +22,9 @@ index d6c4c30c2..bf1b2aecc 100644
 +}
 +
 +/// The press target while at least one button is held, if any.
-+pub(crate) fn held_pointer_focus(seat: &Seat<State>) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
++pub(crate) fn held_pointer_focus(
++    seat: &Seat<State>,
++) -> Option<(PointerFocusTarget, Point<f64, Logical>)> {
 +    let held = seat.user_data().get::<HeldPointerFocus>()?;
 +    let state = held.0.lock().ok()?;
 +    if !state.buttons.is_empty() {
@@ -35,7 +37,7 @@ index d6c4c30c2..bf1b2aecc 100644
  /// Used for debouncing focus updates due to pointer motion, if after the focus change is
  /// triggered the event will cancel if the pointer moves to the original target
  #[derive(Debug)]
-@@ -690,6 +716,8 @@ impl State {
+@@ -690,6 +718,8 @@ impl State {
                              .map(|(target, pos)| (target, pos.as_logical()))
                      };
  
@@ -44,7 +46,7 @@ index d6c4c30c2..bf1b2aecc 100644
                      drop(shell);
                      if pointer_confined && new_under.is_none() {
                          ptr.relative_motion(self, under, &rel_event);
-@@ -814,6 +842,8 @@ impl State {
+@@ -814,6 +844,8 @@ impl State {
                      let serial = SERIAL_COUNTER.next_serial();
                      let under = State::surface_under(position, &output, &self.common.shell.write())
                          .map(|(target, pos)| (target, pos.as_logical()));
@@ -53,7 +55,7 @@ index d6c4c30c2..bf1b2aecc 100644
  
                      let ptr = seat.get_pointer().unwrap();
                      ptr.motion(
-@@ -1107,6 +1137,55 @@ impl State {
+@@ -1107,6 +1139,56 @@ impl State {
                  }
  
                  let ptr = seat.get_pointer().unwrap();
@@ -64,7 +66,8 @@ index d6c4c30c2..bf1b2aecc 100644
 +                    None
 +                };
 +                // Implicit grab bookkeeping: remember where the first press landed, track held buttons.
-+                seat.user_data().insert_if_missing(HeldPointerFocus::default);
++                seat.user_data()
++                    .insert_if_missing(HeldPointerFocus::default);
 +                if let Some(held) = seat.user_data().get::<HeldPointerFocus>()
 +                    && let Ok(mut held) = held.0.lock()
 +                {

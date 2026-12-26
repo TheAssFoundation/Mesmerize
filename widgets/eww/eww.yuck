@@ -1,0 +1,152 @@
+(defpoll clock :interval "1s"
+  "date '+%H:%M'")
+
+(defpoll day :interval "60s"
+  "date '+%A, %B %d'")
+
+(defwindow mesmer-clock
+  :monitor 0
+  :geometry (geometry
+    :x "40px"
+    :y "80px"
+    :width "300px"
+    :height "140px"
+    :anchor "top right")
+  :stacking "bottom"
+  :exclusive false
+  :focusable false
+  (box :class "clock-card"
+       :orientation "v"
+       :valign "center"
+    (label :class "clock-time" :text clock)
+    (label :class "clock-date" :text day)))
+
+(defpoll calendar-text :interval "60s"
+  "python3 ~/.config/eww/mesmerize-test/month_grid.py")
+
+(defpoll weather-text :interval "15m"
+  "bash ~/.config/eww/mesmerize-test/weather.sh")
+
+(defwindow mesmer-calendar
+  :monitor 0
+  :geometry (geometry
+    :x "40px"
+    :y "240px"
+    :width "300px"
+    :height "250px"
+    :anchor "top right")
+  :stacking "bottom"
+  :exclusive false
+  :focusable false
+  (box :class "clock-card"
+       :orientation "v"
+       :valign "center"
+    (label :class "widget-heading" :text "Calendar")
+    (label :class "calendar-text" :text calendar-text)))
+
+(defwindow mesmer-weather
+  :monitor 0
+  :geometry (geometry
+    :x "40px"
+    :y "510px"
+    :width "300px"
+    :height "180px"
+    :anchor "top right")
+  :stacking "bottom"
+  :exclusive false
+  :focusable false
+  (box :class "clock-card"
+       :orientation "v"
+       :valign "center"
+    (label :class "widget-heading" :text "Weather")
+    (label :class "weather-text" :text weather-text)))
+
+(defwindow mesmer-stack
+  :monitor 0
+  :geometry (geometry
+    :x "40px"
+    :y "40px"
+    :width "300px"
+    :height "1px"
+    :anchor "top right")
+  :stacking "bottom"
+  :exclusive false
+  :focusable false
+  (box :class "clock-card unified-card" :orientation "v"
+       :space-evenly false
+       :spacing 0
+    (box :class "widget-section"
+         :orientation "v"
+         :space-evenly false
+         :spacing 8
+      (label :class "clock-time" :text clock)
+      (label :class "clock-date" :text day))
+    (box :class "widget-divider" :height 1)
+    (box :class "widget-section"
+         :orientation "v"
+         :space-evenly false
+         :spacing 8
+      
+      (label :class "calendar-text" :text calendar-text))
+    (box :class "widget-divider" :height 1)
+    (box :class "widget-section"
+         :orientation "v"
+         :space-evenly false
+         :spacing 8
+      
+      (label :class "slab-temperature" :text {replace(weather-text, "\\n[\\s\\S]*$", "")})
+      (label :class "slab-weather-details"
+             :text {replace(weather-text, "^[^\\n]+\\n?", "")}))))
+
+; Quick controls: one glass card under the clock. controls.py reports the state and does the work.
+(deflisten controls
+  :initial '{"volume":0,"muted":false,"output":"","volume_icon":"audio-volume-muted-symbolic","bluetooth":false,"bluetooth_name":"","bluetooth_icon":"bluetooth-disabled-symbolic","network":false,"network_name":"","network_icon":"network-wired-symbolic","dnd":false,"hdr":false,"wallpaper":false,"wallpaper_name":"","wallpaper_icon":"media-playback-start-symbolic"}'
+  "python3 ~/.config/eww/mesmerize-test/controls.py watch")
+
+(defwidget control [icon name detail on click ?tip]
+  (button :class {on ? "control on" : "control"}
+          :onclick click
+          :timeout "5s"
+          :tooltip {tip ?: name}
+    (box :orientation "v" :space-evenly false :spacing 4
+      (image :class "control-icon" :icon icon :icon-size "large-toolbar")
+      (label :class "control-name" :text name)
+      (label :class "control-detail" :text detail :limit-width 13))))
+
+(defwindow mesmer-controls
+  :monitor 0
+  :geometry (geometry
+    :x "40px"
+    :y "567px"
+    :width "300px"
+    :height "1px"
+    :anchor "top right")
+  :stacking "bottom"
+  :exclusive false
+  :focusable false
+  (box :class "clock-card controls-card" :orientation "v" :space-evenly false :spacing 12
+    (box :orientation "h" :spacing 8
+      (control :icon {controls.network_icon} :name "Network" :detail {controls.network_name} :on {controls.network}
+               :tip "Open the network settings" :click "cosmic-settings network &")
+      (control :icon {controls.bluetooth_icon} :name "Bluetooth" :detail {controls.bluetooth_name} :on {controls.bluetooth}
+               :tip "Bluetooth on or off" :click "python3 ~/.config/eww/mesmerize-test/controls.py bluetooth &")
+      (control :icon "video-display-symbolic" :name "HDR" :detail {controls.hdr ? "On" : "Off"} :on {controls.hdr}
+               :tip "HDR on or off" :click "python3 ~/.config/eww/mesmerize-test/controls.py hdr &"))
+    (box :orientation "h" :spacing 8
+      (control :icon {controls.dnd ? "notification-disabled-symbolic" : "notification-symbolic"} :name "Quiet"
+               :detail {controls.dnd ? "On" : "Off"} :on {controls.dnd}
+               :tip "Do not disturb on or off" :click "python3 ~/.config/eww/mesmerize-test/controls.py dnd &")
+      (control :icon {controls.wallpaper_icon} :name "Wallpaper" :detail {controls.wallpaper_name} :on {controls.wallpaper}
+               :tip "Pause or play the moving wallpaper" :click "python3 ~/.config/eww/mesmerize-test/controls.py wallpaper &")
+      (control :icon "preferences-system-symbolic" :name "Settings" :detail "Open" :on false
+               :tip "Open Settings" :click "cosmic-settings &"))
+    (box :class "volume-row" :orientation "h" :space-evenly false :spacing 10
+      (button :class "volume-mute" :tooltip "Mute" :onclick "python3 ~/.config/eww/mesmerize-test/controls.py mute &"
+        (image :class "control-icon" :icon {controls.volume_icon} :icon-size "large-toolbar"))
+      (scale :class {controls.muted ? "volume muted" : "volume"} :hexpand true :min 0 :max 101 :value {controls.volume}
+             :onchange "python3 ~/.config/eww/mesmerize-test/controls.py vol {} &")
+      (label :class "volume-number" :width 34 :xalign 1 :text "${controls.volume}"))
+    (button :class "volume-output" :tooltip "Choose the output in the sound settings" :onclick "cosmic-settings sound &"
+      (label :text {controls.output} :limit-width 34))
+    (systray :class "tray" :orientation "h" :space-evenly false :spacing 10 :halign "center"
+             :icon-size 22 :prepend-new false)))

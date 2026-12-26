@@ -43,6 +43,18 @@ index 000000000..b43164eb1
 +' \
 +    | tee "$LOG" \
 +    | grep --line-buffered -E 'wl_pointer|wl_seat|xdg_popup|button'
+diff --git a/packaging/mesmerize.desktop b/packaging/mesmerize.desktop
+new file mode 100644
+index 000000000..6a5b76075
+--- /dev/null
++++ b/packaging/mesmerize.desktop
+@@ -0,0 +1,6 @@
++[Desktop Entry]
++Name=Mesmerize
++Comment=COSMIC desktop with the Mesmerize settings and theme (HDR off)
++Exec=@BINDIR@/start-mesmerize
++Type=Application
++DesktopNames=COSMIC
 diff --git a/packaging/install-files.sh b/packaging/install-files.sh
 index 5a3d92c1e..bc332935f 100755
 --- a/packaging/install-files.sh
@@ -125,18 +137,6 @@ index 6a8140daa..45cad4bdd 100644
 +Exec=@BINDIR@/start-mesmerize --hdr
  Type=Application
  DesktopNames=COSMIC
-diff --git a/packaging/mesmerize.desktop b/packaging/mesmerize.desktop
-new file mode 100644
-index 000000000..6a5b76075
---- /dev/null
-+++ b/packaging/mesmerize.desktop
-@@ -0,0 +1,6 @@
-+[Desktop Entry]
-+Name=Mesmerize
-+Comment=COSMIC desktop with the Mesmerize settings and theme (HDR off)
-+Exec=@BINDIR@/start-mesmerize
-+Type=Application
-+DesktopNames=COSMIC
 diff --git a/packaging/start-mesmerize b/packaging/start-mesmerize
 index aa0be21a8..04bf45ff9 100755
 --- a/packaging/start-mesmerize

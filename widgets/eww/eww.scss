@@ -1,0 +1,166 @@
+* {
+  all: unset;
+}
+
+.clock-card {
+  /* No colour of its own: the desktop draws the glass behind it, so Glass opacity counts here too. */
+  background-color: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 24px;
+  padding: 20px;
+  color: white;
+}
+
+.clock-time {
+  font-size: 52px;
+  font-weight: 300;
+}
+
+.clock-date {
+  font-size: 16px;
+}
+
+.widget-heading {
+  font-size: 21px;
+  font-weight: 500;
+  margin-bottom: 12px;
+}
+
+.calendar-text {
+  font-family: monospace;
+  font-size: 17px;
+}
+
+.weather-text {
+  font-size: 21px;
+}
+
+
+.unified-card {
+    padding: 16px;
+}
+
+.widget-section {
+    padding: 16px 0;
+    background: transparent;
+    border: none;
+}
+
+.widget-divider {
+    background-color: rgba(255, 255, 255, 0.18);
+    min-height: 1px;
+}
+
+.slab-temperature {
+    font-size: 42px;
+    font-weight: 300;
+}
+
+.slab-weather-details {
+    font-size: 14px;
+}
+
+/* Quick controls */
+.controls-card {
+  padding: 14px;
+}
+
+.control {
+  padding: 10px 4px 8px 4px;
+  border-radius: 16px;
+  background-color: rgba(255, 255, 255, 0.08);
+  transition: background-color 150ms;
+}
+
+.control:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.control.on {
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+.control.on:hover {
+  background-color: rgba(255, 255, 255, 0.36);
+}
+
+.control-icon {
+  color: white;
+}
+
+.control-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.control-detail,
+.volume-output {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.volume-number {
+  font-size: 13px;
+}
+
+.volume-mute {
+  padding: 4px;
+  border-radius: 12px;
+}
+
+.volume-mute:hover,
+.volume-output:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.volume-output {
+  padding: 2px 8px;
+  border-radius: 8px;
+}
+
+.volume trough {
+  min-height: 8px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.2);
+}
+
+.volume highlight {
+  border-radius: 4px;
+  background-color: white;
+}
+
+.volume.muted highlight {
+  background-color: rgba(255, 255, 255, 0.4);
+}
+
+.volume slider {
+  min-width: 18px;
+  min-height: 18px;
+  margin: -5px 0;
+  border-radius: 9px;
+  background-color: white;
+}
+
+.tray menu {
+  padding: 6px;
+  border-radius: 12px;
+  background-color: #26282c;
+}
+
+.tray menuitem {
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.tray menuitem:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+/* The glass is as clear as the panel's: a soft dark edge keeps the text readable on light pictures. */
+.clock-card label {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.control-icon {
+  -gtk-icon-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
