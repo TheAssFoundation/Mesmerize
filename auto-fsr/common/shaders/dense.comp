@@ -6,7 +6,7 @@ layout(binding=3,rg16f) uniform writeonly image2D oMotion; layout(binding=4,r8) 
 layout(push_constant) uniform P { float react; int depthFromMotion; float badLimit; float stillLimit; } p;
 void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy); ivec2 n=imageSize(oMotion); if(any(greaterThanEqual(px,n))) return; vec2 inv=1./vec2(n),q=vec2(px)+.5; ivec2 bn=textureSize(blocks,0),b=px/4;
   float L[25]; float lo=9.,hi=0.; for(int i=0;i<25;i++){ L[i]=textureLod(cur,(q+vec2(i%5-2,i/5-2))*inv,0.).r; lo=min(lo,L[i]); hi=max(hi,L[i]); }
-  vec2 best=vec2(0); float bs=1e9; for(int k=0;k<10;k++){ vec2 v=k==9?vec2(0):texelFetch(blocks,clamp(b+ivec2(k%3-1,k/3-1),ivec2(0),bn-1),0).xy; float s=k==4?0.:k==9?.05:.02; for(int i=0;i<25;i++) s+=abs(L[i]-textureLod(prv,(q+v+vec2(i%5-2,i/5-2))*inv,0.).r); if(s<bs){ bs=s; best=v; } }
+  vec2 best=vec2(0); float bs=1e9; vec2 seen[10]; int m=0; for(int o=0;o<10;o++){ int k=o==0?4:o<=4?o-1:o; vec2 v=k==9?vec2(0):texelFetch(blocks,clamp(b+ivec2(k%3-1,k/3-1),ivec2(0),bn-1),0).xy; bool dup=false; for(int j=0;j<m;j++) dup=dup||distance(v,seen[j])<.08; if(dup) continue; seen[m++]=v; float s=k==4?0.:k==9?.05:.02; for(int i=0;i<25;i+=2) s+=2.*abs(L[i]-textureLod(prv,(q+v+vec2(i%5-2,i/5-2))*inv,0.).r); if(s<bs){ bs=s; best=v; } }
   vec2 r=(q+best)*inv; float bad=bs/25./(.03+.35*(hi-lo)); float re=smoothstep(.35,1.,bad); if(any(lessThan(r,vec2(0)))||any(greaterThan(r,vec2(1)))) re=1.;
   // FSR 4 has no use for a distrust mask, but it drops the history of what comes from outside the picture
   if(bad>p.badLimit||length(best)<p.stillLimit) best=vec2(30000.);

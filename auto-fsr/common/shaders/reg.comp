@@ -8,7 +8,7 @@ vec2 inv; ivec2 base;
 float sad(vec2 v){ float s=0.; for(int y=-2;y<6;y+=1) for(int x=-2+(y&1);x<6;x+=2) { vec2 q=vec2(base+ivec2(x,y))+.5; s+=min(abs(textureLod(cur,q*inv,0.).r-textureLod(prv,(q+v)*inv,0.).r),.25); } return 2.*s; }
 void main(){ ivec2 b=ivec2(gl_GlobalInvocationID.xy),n=imageSize(dst); if(any(greaterThanEqual(b,n))) return; inv=1./vec2(textureSize(cur,0)); base=b*4; vec4 me=texelFetch(src,b,0);
   if(p.mode==0){ vec2 nb[9]; for(int k=0;k<9;k++) nb[k]=texelFetch(src,clamp(b+p.stride*ivec2(k%3-1,k/3-1),ivec2(0),n-1),0).xy; vec2 best=me.xy; float bs=1e9;
-    for(int k=0;k<9;k++){ int o=(k+4)%9; vec2 v=nb[o]; bool dup=false; for(int j=0;j<k;j++) dup=dup||distance(v,nb[(j+4)%9])<.03; if(dup) continue; float s=sad(v),e=s; for(int j=0;j<9;j++) if(j!=4) e+=p.smoothness*min(distance(v,nb[j]),3.); if(e<bs){ bs=e; best=v; me.z=s/64.; } }
+    for(int k=0;k<9;k++){ int o=(k+4)%9; vec2 v=nb[o]; bool dup=false; for(int j=0;j<k;j++) dup=dup||distance(v,nb[(j+4)%9])<.08; if(dup) continue; float s=sad(v),e=s; for(int j=0;j<9;j++) if(j!=4) e+=p.smoothness*min(distance(v,nb[j]),3.); if(e<bs){ bs=e; best=v; me.z=s/64.; } }
     imageStore(dst,b,vec4(best,me.zw)); return; }
   vec2 v=me.xy; float xx=0.,yy=0.,xy=0.; vec2 r=vec2(0);
   for(int y=-3;y<7;y++) for(int x=-3+(y&1);x<7;x+=2){ vec2 q=vec2(base+ivec2(x,y))+.5,u=q+v; float a=textureLod(prv,(u+vec2(1,0))*inv,0.).r,c=textureLod(prv,(u-vec2(1,0))*inv,0.).r,d=textureLod(prv,(u+vec2(0,1))*inv,0.).r,e=textureLod(prv,(u-vec2(0,1))*inv,0.).r; vec2 g=.5*vec2(a-c,d-e); float t=textureLod(cur,q*inv,0.).r-textureLod(prv,u*inv,0.).r; float w=1./(1.+t*t*400.); xx+=w*g.x*g.x; yy+=w*g.y*g.y; xy+=w*g.x*g.y; r+=w*g*t; }
