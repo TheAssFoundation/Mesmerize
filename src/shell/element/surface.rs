@@ -48,7 +48,7 @@ use smithay::{
             },
         },
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode as KdeMode,
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
     },
     utils::{
         IsAlive, Logical, Physical, Point, Rectangle, Scale, Serial, Size, user_data::UserDataMap,
@@ -893,6 +893,18 @@ impl CosmicSurface {
         self.0.user_data()
     }
 
+    /// The process the window belongs to.
+    fn pid(&self) -> Option<u32> {
+        match self.0.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                let surface = toplevel.wl_surface();
+                let display = DisplayHandle::from(surface.handle().upgrade()?);
+                u32::try_from(surface.client()?.get_credentials(&display).ok()?.pid).ok()
+            }
+            WindowSurface::X11(surface) => surface.pid(),
+        }
+    }
+
     /// Mesmerize Auto HDR: the surfaces made while this lives are this window's.
     fn auto_hdr_owner(&self) -> crate::backend::render::auto_hdr::OwnerGuard {
         let app_id = self.app_id();
@@ -966,7 +978,7 @@ impl CosmicSurface {
     {
         let _auto_hdr = self.auto_hdr_owner();
         let _auto_fsr =
-            crate::backend::render::auto_fsr::OwnerGuard::window(&self.app_id(), self.is_fullscreen(false));
+            crate::backend::render::auto_fsr::OwnerGuard::window(&self.app_id(), self.is_fullscreen(false), || self.pid());
         let mut geometry = self.0.geometry().to_f64();
         geometry.loc += location.to_f64().to_logical(scale);
 
