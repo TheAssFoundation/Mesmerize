@@ -1,0 +1,230 @@
+From 1b64534d260183afc43be615552b1bd3982f6ffd Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:52:45 -0500
+Subject: [PATCH] auto-fsr: the Unreal editor and Unreal games built here are
+ left alone
+
+---
+ src/backend/render/auto_fsr.rs | 90 ++++++++++++++++++++++++++++------
+ src/shell/element/surface.rs   | 16 +++++-
+ 2 files changed, 88 insertions(+), 18 deletions(-)
+
+diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
+index 736290f31..9cd4c0f8f 100644
+--- a/src/backend/render/auto_fsr.rs
++++ b/src/backend/render/auto_fsr.rs
+@@ -109,6 +109,16 @@ fn matches(patterns: &[&str], app_id: &str) -> bool {
+     })
+ }
+ 
++/// Folders of games that were bought or downloaded from a store.
++const STORES: &[&str] = &["/steamapps/", "/heroic/", "/gog games/", "/lutris/", "/itch/"];
++
++/// Whether the program at `path` is the Unreal editor, or an Unreal game that was built here rather than bought. Those
++/// have FSR of their own, or are being worked on, and must be seen as they are.
++fn is_own_unreal(path: &str) -> bool {
++    let path = path.to_lowercase();
++    path.contains("/binaries/linux/") && !STORES.iter().any(|store| path.contains(store))
++}
++
+ impl Settings {
+     fn parse(read: impl Fn(&str) -> Option<String>) -> Self {
+         let flag = |key: &str| read(key).is_some_and(|text| text.trim() == "true");
+@@ -128,11 +138,14 @@ impl Settings {
+     }
+ 
+     /// Whether a fullscreen surface of `app_id` that says it shows `content` is enlarged.
+-    fn wants(&self, app_id: &str, content: ContentType) -> bool {
++    fn wants(&self, app_id: &str, own_unreal: bool, content: ContentType) -> bool {
+         let app_id = app_id.to_lowercase();
+         if let Some(on) = self.apps.get(&app_id) {
+             return *on && (self.games || self.media);
+         }
++        if own_unreal {
++            return false;
++        }
+         let kind = match content {
+             ContentType::Game => Kind::Game,
+             ContentType::Video => Kind::Media,
+@@ -201,16 +214,31 @@ fn wake() {
+ }
+ 
+ thread_local! {
+-    static OWNER: RefCell<Option<String>> = const { RefCell::new(None) };
++    static OWNER: RefCell<Option<Owner>> = const { RefCell::new(None) };
++}
++
++#[derive(Debug, Clone)]
++struct Owner {
++    app_id: String,
++    own_unreal: bool,
+ }
+ 
+ /// While this lives, the surfaces whose elements are made on this thread belong to a fullscreen window.
+ #[must_use]
+-pub struct OwnerGuard(Option<String>);
++pub struct OwnerGuard(Option<Owner>);
+ 
+ impl OwnerGuard {
+-    pub fn window(app_id: &str, fullscreen: bool) -> Self {
+-        OwnerGuard(OWNER.replace(fullscreen.then(|| app_id.to_string())))
++    /// `pid`: the process the window belongs to, asked only when it matters.
++    pub fn window(app_id: &str, fullscreen: bool, pid: impl FnOnce() -> Option<u32>) -> Self {
++        let owner = fullscreen.then(|| {
++            let settings = current();
++            let own_unreal = (settings.games || settings.media)
++                && pid()
++                    .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
++                    .is_some_and(|path| is_own_unreal(&path.to_string_lossy()));
++            Owner { app_id: app_id.to_string(), own_unreal }
++        });
++        OwnerGuard(OWNER.replace(owner))
+     }
+ }
+ 
+@@ -316,9 +344,9 @@ where
+     let slot = states.data_map.get::<Mutex<Slot>>();
+     let owner = OWNER.with_borrow(Clone::clone);
+     let settings = owner.is_some().then(current);
+-    let wanted = owner.as_deref().zip(settings.as_deref()).is_some_and(|(app_id, settings)| {
++    let wanted = owner.as_ref().zip(settings.as_deref()).is_some_and(|(owner, settings)| {
+         let content = *states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type();
+-        settings.wants(app_id, content)
++        settings.wants(&owner.app_id, owner.own_unreal, content)
+     });
+     let release = |slot: Option<&Mutex<Slot>>| {
+         if let Some(slot) = slot {
+@@ -327,9 +355,12 @@ where
+     };
+     if !wanted {
+         release(slot);
++        if let Some(owner) = owner.filter(|owner| owner.own_unreal) {
++            status::set(&owner.app_id, status::Now::Own, (0, 0), (0, 0));
++        }
+         return None;
+     }
+-    let (app_id, settings) = (owner?, settings?);
++    let (app_id, settings) = (owner?.app_id, settings?);
+ 
+     let src = element.src();
+     let size: Size<i32, Physical> = element.geometry(scale).size;
+@@ -502,6 +533,8 @@ mod status {
+         Native,
+         /// A colour space FSR cannot take.
+         Colour,
++        /// The Unreal editor or a game built here.
++        Own,
+         Failed(String),
+         Active { gpu_ms: f32, memory_mib: u32 },
+         Idle { gpu_ms: f32, memory_mib: u32 },
+@@ -531,6 +564,7 @@ mod status {
+         let (state, detail, gpu_ms, memory_mib) = match now {
+             Now::Native => ("native", "", 0.0, 0),
+             Now::Colour => ("colour", "", 0.0, 0),
++            Now::Own => ("own", "", 0.0, 0),
+             Now::Failed(reason) => ("failed", reason.as_str(), 0.0, 0),
+             Now::Active { gpu_ms, memory_mib } => ("active", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
+             Now::Idle { gpu_ms, memory_mib } => ("idle", "", (gpu_ms * 10.0).round() / 10.0, *memory_mib),
+@@ -606,11 +640,11 @@ mod tests {
+     fn off_until_switched_on() {
+         let s = settings(&[]);
+         for app in ["mpv", "steam_app_1", "firefox", ""] {
+-            assert!(!s.wants(app, ContentType::None));
+-            assert!(!s.wants(app, ContentType::Game));
++            assert!(!s.wants(app, false, ContentType::None));
++            assert!(!s.wants(app, false, ContentType::Game));
+         }
+         // nor by an application's own entry
+-        assert!(!settings(&[("apps", "{\"mpv\": true}")]).wants("mpv", ContentType::None));
++        assert!(!settings(&[("apps", "{\"mpv\": true}")]).wants("mpv", false, ContentType::None));
+     }
+ 
+     #[test]
+@@ -626,17 +660,41 @@ mod tests {
+             ("firefox", ContentType::Game, true),
+             ("some.unknown.player", ContentType::Video, false),
+         ] {
+-            assert_eq!(games.wants(app, content), game, "{app}");
+-            assert_eq!(media.wants(app, content), !game, "{app}");
++            assert_eq!(games.wants(app, false, content), game, "{app}");
++            assert_eq!(media.wants(app, false, content), !game, "{app}");
+         }
+     }
+ 
+     #[test]
+     fn an_application_can_be_left_out_or_put_in() {
+         let s = settings(&[("games", "true"), ("apps", "{\"Steam_app_1\": false, \"mpv\": true}")]);
+-        assert!(!s.wants("steam_app_1", ContentType::Game));
+-        assert!(s.wants("mpv", ContentType::Video));
+-        assert!(!s.wants("vlc", ContentType::Video));
++        assert!(!s.wants("steam_app_1", false, ContentType::Game));
++        assert!(s.wants("mpv", false, ContentType::Video));
++        assert!(!s.wants("vlc", false, ContentType::Video));
++    }
++
++    #[test]
++    fn the_owners_own_unreal_work_is_left_alone() {
++        for path in [
++            "/home/a/UE_5.8/Engine/Binaries/Linux/UnrealEditor",
++            "/opt/UnrealEngine/Engine/Binaries/Linux/UE4Editor",
++            "/home/a/Unreal Projects/Mine/Binaries/Linux/Mine",
++            "/mnt/x/Mars/Binaries/Linux/Mars-Linux-Shipping (deleted)",
++        ] {
++            assert!(is_own_unreal(path), "{path}");
++        }
++        for path in [
++            "/home/a/.local/share/Steam/steamapps/common/Bought/Bought/Binaries/Linux/Bought-Linux-Shipping",
++            "/mnt/x/SteamLibrary/steamapps/common/Bought/Engine/Binaries/Linux/Bought",
++            "/home/a/Games/Heroic/Bought/Bought/Binaries/Linux/Bought",
++            "/home/a/.local/share/Steam/compatibilitytools.d/GE/files/bin/wine64",
++            "/usr/bin/mpv",
++        ] {
++            assert!(!is_own_unreal(path), "{path}");
++        }
++        let s = settings(&[("games", "true"), ("media", "true"), ("apps", "{\"mine\": true}")]);
++        assert!(!s.wants("UnrealEditor", true, ContentType::None) && !s.wants("other", true, ContentType::Game));
++        assert!(s.wants("Mine", true, ContentType::None), "chosen by the user");
+     }
+ 
+     #[test]
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 6c7f023bf..15531dbc5 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -48,7 +48,7 @@ use smithay::{
+             },
+         },
+         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode as KdeMode,
+-        wayland_server::protocol::wl_surface::WlSurface,
++        wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
+     },
+     utils::{
+         IsAlive, Logical, Physical, Point, Rectangle, Scale, Serial, Size, user_data::UserDataMap,
+@@ -893,6 +893,18 @@ impl CosmicSurface {
+         self.0.user_data()
+     }
+ 
++    /// The process the window belongs to.
++    fn pid(&self) -> Option<u32> {
++        match self.0.underlying_surface() {
++            WindowSurface::Wayland(toplevel) => {
++                let surface = toplevel.wl_surface();
++                let display = DisplayHandle::from(surface.handle().upgrade()?);
++                u32::try_from(surface.client()?.get_credentials(&display).ok()?.pid).ok()
++            }
++            WindowSurface::X11(surface) => surface.pid(),
++        }
++    }
++
+     /// Mesmerize Auto HDR: the surfaces made while this lives are this window's.
+     fn auto_hdr_owner(&self) -> crate::backend::render::auto_hdr::OwnerGuard {
+         let app_id = self.app_id();
+@@ -966,7 +978,7 @@ impl CosmicSurface {
+     {
+         let _auto_hdr = self.auto_hdr_owner();
+         let _auto_fsr =
+-            crate::backend::render::auto_fsr::OwnerGuard::window(&self.app_id(), self.is_fullscreen(false));
++            crate::backend::render::auto_fsr::OwnerGuard::window(&self.app_id(), self.is_fullscreen(false), || self.pid());
+         let mut geometry = self.0.geometry().to_f64();
+         geometry.loc += location.to_f64().to_logical(scale);
+ 

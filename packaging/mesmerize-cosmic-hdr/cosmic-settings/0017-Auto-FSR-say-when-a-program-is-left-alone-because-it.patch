@@ -1,0 +1,49 @@
+From cebe6c6f15ce2325d3eeb6cd2ef1e33c29dc92a4 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:52:46 -0500
+Subject: [PATCH] Auto FSR: say when a program is left alone because it is the
+ user's own Unreal work
+
+---
+ cosmic-settings/src/pages/display/auto_fsr.rs | 2 +-
+ cosmic-settings/src/pages/display/mod.rs      | 1 +
+ i18n/en/cosmic_settings.ftl                   | 1 +
+ 3 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/cosmic-settings/src/pages/display/auto_fsr.rs b/cosmic-settings/src/pages/display/auto_fsr.rs
+index a83f51fc2..1505920ad 100644
+--- a/cosmic-settings/src/pages/display/auto_fsr.rs
++++ b/cosmic-settings/src/pages/display/auto_fsr.rs
+@@ -113,7 +113,7 @@ pub fn installed() -> bool {
+ #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+ #[serde(default)]
+ pub struct Status {
+-    /// `active`, `idle`, `native`, `colour` or `failed`; empty: nothing yet.
++    /// `active`, `idle`, `native`, `colour`, `own` or `failed`; empty: nothing yet.
+     pub state: String,
+     pub detail: String,
+     pub app: String,
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 556a781d0..4bc6bc1d7 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -2324,6 +2324,7 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+                     "idle" => format!("{}\n{}", fl!("auto-fsr", "last"), numbers()),
+                     "native" => fl!("auto-fsr", "native", app = status.app.clone(), target = size(status.target)),
+                     "colour" => fl!("auto-fsr", "colour", app = status.app.clone()),
++                    "own" => fl!("auto-fsr", "own", app = status.app.clone()),
+                     "failed" => fl!("auto-fsr", "failed", app = status.app.clone(), reason = status.detail.clone()),
+                     _ => fl!("auto-fsr", "waiting"),
+                 };
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 191246644..938f44a0f 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -732,6 +732,7 @@ auto-fsr = Auto FSR
+     .sizes = { $app }: { $source } to { $target }
+     .native = { $app } already runs at { $target }, so there is nothing to enlarge
+     .colour = { $app } uses a color format FSR cannot take
++    .own = { $app } is the Unreal editor or a game built on this computer, which are left as they are. Choose Always below to change that.
+     .failed = Unavailable for { $app }: { $reason }
+     .not-installed = The FSR component is not installed.
+     .apps-desc = Automatic goes by what is fullscreen. Choose Never for a game that looks better without it.

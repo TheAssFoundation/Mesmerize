@@ -11,6 +11,7 @@ per application are below. Off is the default; off means no process, no memory, 
 | Native X11 games that change the resolution | yes: the desktop gives their window the size of the mode they chose |
 | Windows games over X11 | no: Wine enlarges the picture itself before the desktop sees it. Therefore the Games switch starts Proton on Wayland |
 | Valve's own Proton | no: it has no Wayland support. GE-Proton and Proton-CachyOS have |
+| The Unreal editor, and Unreal games built on this computer | no, on purpose: they have FSR of their own or are being worked on. Recognised by their folder (`Binaries/Linux`, not in a store's library). "Always" for the application overrides it |
 | mpv with `--vo=dmabuf-wayland` | yes |
 | mpv with its default output, most browsers and players | no: they scale the film themselves and hand over a full-size picture |
 
