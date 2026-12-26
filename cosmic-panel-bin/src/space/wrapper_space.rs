@@ -661,14 +661,20 @@ impl WrapperSpace for PanelSpace {
                     .with_on_exit(move |mut pman, key, err_code, is_restarting| {
                         let id_clone = id_clone.clone();
 
-                        if let Some(err_code) = err_code {
-                            error_span!("stderr", client = ?client_id).in_scope(|| {
-                                error!("{}: exited with code {}", id_clone, err_code);
-                            });
-                        } else {
-                            info_span!("stderr", client = ?client_id).in_scope(|| {
-                                error!("{}: exited without error", id_clone);
-                            });
+                        // Mesmerize: only an applet that failed is an error. launch-pad reports 137
+                        // with `is_restarting` unset for a process it ended on the panel's own
+                        // request (the output went away, the applet list changed), and an applet
+                        // may leave by itself with 0; both are normal. No code at all means the
+                        // applet was ended by a signal, which upstream called "without error".
+                        match applet_exit(err_code, is_restarting) {
+                            AppletExit::Stopped => info_span!("stderr", client = ?client_id)
+                                .in_scope(|| info!("{}: stopped by the panel", id_clone)),
+                            AppletExit::Left => info_span!("stderr", client = ?client_id)
+                                .in_scope(|| info!("{}: exited", id_clone)),
+                            AppletExit::Failed(code) => error_span!("stderr", client = ?client_id)
+                                .in_scope(|| error!("{}: exited with code {}", id_clone, code)),
+                            AppletExit::Signal => error_span!("stderr", client = ?client_id)
+                                .in_scope(|| error!("{}: ended by a signal", id_clone)),
                         }
                         let my_list = my_list.clone();
                         let mut display_handle = display_handle.clone();
@@ -1851,5 +1857,50 @@ impl WrapperSpace for PanelSpace {
         _new_transform: cctk::sctk::reexports::client::protocol::wl_output::Transform,
     ) {
         // TODO handle the preferred transform
+    }
+}
+
+/// How an applet's process ended, as far as the log is concerned.
+#[derive(Debug, PartialEq, Eq)]
+enum AppletExit {
+    /// The panel asked for it.
+    Stopped,
+    /// It left by itself without an error.
+    Left,
+    Failed(i32),
+    Signal,
+}
+
+/// `code` and `is_restarting` as launch-pad hands them to `on_exit`.
+fn applet_exit(code: Option<i32>, is_restarting: bool) -> AppletExit {
+    match code {
+        Some(137) if !is_restarting => AppletExit::Stopped,
+        Some(0) => AppletExit::Left,
+        Some(code) => AppletExit::Failed(code),
+        None => AppletExit::Signal,
+    }
+}
+
+#[cfg(test)]
+mod applet_exit_tests {
+    use super::{AppletExit, applet_exit};
+
+    #[test]
+    fn a_stop_the_panel_asked_for_is_not_an_error() {
+        assert_eq!(applet_exit(Some(137), false), AppletExit::Stopped);
+    }
+
+    #[test]
+    fn failures_stay_errors() {
+        assert_eq!(applet_exit(Some(1), true), AppletExit::Failed(1));
+        assert_eq!(applet_exit(Some(101), false), AppletExit::Failed(101));
+        assert_eq!(applet_exit(Some(137), true), AppletExit::Failed(137));
+        assert_eq!(applet_exit(None, true), AppletExit::Signal);
+        assert_eq!(applet_exit(None, false), AppletExit::Signal);
+    }
+
+    #[test]
+    fn leaving_quietly_is_not_an_error() {
+        assert_eq!(applet_exit(Some(0), false), AppletExit::Left);
     }
 }
