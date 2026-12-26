@@ -162,6 +162,12 @@ stop_child() {
   jobs -pr | grep -Fx "$1" >/dev/null && kill -TERM "$1"
 }
 stop_child "$st" || echo "client already gone" >> "$OUT/run.txt"
+# A client may supervise applets. Give it time to reap them while their
+# config watchers and portal are still available.
+for i in $(seq 40); do
+  jobs -pr | grep -Fx "$st" >/dev/null || break
+  sleep 0.05
+done
 if [ -n "$portal" ]; then
   stop_child "$portal" || echo "portal exited early" >> "$OUT/run.txt"
   rc=0; wait "$portal" || rc=$?
