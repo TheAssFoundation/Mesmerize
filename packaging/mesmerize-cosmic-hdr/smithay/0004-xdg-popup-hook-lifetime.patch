@@ -1,0 +1,88 @@
+From 3625b8d537a7dd569e9ed18f613942bfa52f7906 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 23:39:28 -0500
+Subject: [PATCH] xdg: unregister popup pre-commit hook when its role object is
+ destroyed
+
+---
+ src/wayland/shell/xdg/handlers/surface.rs     | 19 ++++++++++---------
+ .../shell/xdg/handlers/surface/popup.rs       |  3 +++
+ 2 files changed, 13 insertions(+), 9 deletions(-)
+
+diff --git a/src/wayland/shell/xdg/handlers/surface.rs b/src/wayland/shell/xdg/handlers/surface.rs
+index f046222dd..7cd3bedb1 100644
+--- a/src/wayland/shell/xdg/handlers/surface.rs
++++ b/src/wayland/shell/xdg/handlers/surface.rs
+@@ -137,6 +137,7 @@ where
+                         wm_base: self.wm_base.clone(),
+                         decoration: Default::default(),
+                         dialog: Default::default(),
++                        popup_hook: None,
+                         alive_tracker: Default::default(),
+                     },
+                 );
+@@ -187,8 +188,8 @@ where
+ 
+                 self.has_active_role.store(true, Ordering::Release);
+ 
+-                let initial = compositor::with_states(surface, |states| {
+-                    let inserted = states.data_map.insert_if_missing_threadsafe(|| {
++                compositor::with_states(surface, |states| {
++                    states.data_map.insert_if_missing_threadsafe(|| {
+                         Mutex::new(XdgPopupSurfaceRoleAttributes::default())
+                     });
+                     *states
+@@ -197,15 +198,13 @@ where
+                         .unwrap()
+                         .lock()
+                         .unwrap() = attributes;
+-                    inserted
+                 });
+ 
+-                if initial {
+-                    compositor::add_pre_commit_hook::<D, _>(
+-                        surface,
+-                        super::super::PopupSurface::pre_commit_hook,
+-                    );
+-                }
++                // The surface can outlive this role object and acquire a new popup later.
++                let hook = compositor::add_pre_commit_hook::<D, _>(
++                    surface,
++                    super::super::PopupSurface::pre_commit_hook,
++                );
+ 
+                 let popup = data_init.init(
+                     id,
+@@ -215,6 +214,7 @@ where
+                         wm_base: self.wm_base.clone(),
+                         decoration: Default::default(),
+                         dialog: Default::default(),
++                        popup_hook: Some(hook),
+                         alive_tracker: Default::default(),
+                     },
+                 );
+@@ -341,6 +341,7 @@ where
+ /// User data of xdg toplevel surface
+ #[derive(Debug)]
+ pub struct XdgShellSurfaceUserData {
++    pub(crate) popup_hook: Option<compositor::HookId>,
+     pub(crate) wl_surface: wl_surface::WlSurface,
+     pub(crate) wm_base: xdg_wm_base::XdgWmBase,
+     pub(crate) xdg_surface: xdg_surface::XdgSurface,
+diff --git a/src/wayland/shell/xdg/handlers/surface/popup.rs b/src/wayland/shell/xdg/handlers/surface/popup.rs
+index eb2cb5566..11e5266c7 100644
+--- a/src/wayland/shell/xdg/handlers/surface/popup.rs
++++ b/src/wayland/shell/xdg/handlers/surface/popup.rs
+@@ -74,6 +74,9 @@ where
+ 
+     fn destroyed(&self, state: &mut D, _client_id: ClientId, xdg_popup: &XdgPopup) {
+         self.alive_tracker.destroy_notify();
++        if let Some(hook) = &self.popup_hook {
++            compositor::remove_pre_commit_hook(&self.wl_surface, hook);
++        }
+ 
+         // remove this surface from the known ones (as well as any leftover dead surface)
+         if let Some(index) = state
+-- 
+2.98.0
+

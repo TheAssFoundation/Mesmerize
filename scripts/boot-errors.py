@@ -93,6 +93,15 @@ def save(db):
     os.replace(tmp, STORE)
 
 
+# Lines that were looked into and are not a fault of the desktop. They stay in the report; this only says why.
+# Add a line here only with the reason and the date it was checked. Never use it for something that is merely unsolved.
+EXPLAINED = [
+    (r"steam-runtime-steam-remote \| E: Steam is not running",
+     "Steam's own starter asks a running Steam to take over and says this when there is none: once per start of "
+     "Steam. Not the firewall, not Remote Play (checked 26 Dec 2026)."),
+]
+
+
 def report(db, current):
     import time
     total = len(db["boots"])
@@ -105,6 +114,11 @@ def report(db, current):
         n = len(r["boots"])
         tag = "NEW      " if n == 1 else f"in {n}/{total} boots"
         print(f"  {tag:14} x{r['boots'][current]:<3} since {day(r['first_seen'])}  {k[:150]}")
+    told = [(k, why) for k, _ in sorted(now) for pattern, why in EXPLAINED if re.search(pattern, k)]
+    if told:
+        print("\n-- explained: looked into, not a fault of the desktop (still counted above)")
+        for k, why in told:
+            print(f"  {k[:70]}\n      {why}")
     by_unit = {}
     for k, r in now:
         for u in r["units"]:

@@ -25,6 +25,16 @@ def serve(ports):
         while True: d, a = u.recvfrom(99); u.sendto(d, a)
     threading.Thread(target=echo, daemon=True).start()
     time.sleep(50)
+def idle(src, dst, port):
+    kind = socket.SOCK_STREAM if port == 27037 else socket.SOCK_DGRAM
+    with socket.socket(socket.AF_INET, kind) as s:
+        s.bind((src, 0)); s.settimeout(1)
+        try:
+            s.connect((dst, port))
+            if kind == socket.SOCK_DGRAM: s.send(b'x'); s.recv(1)
+        except TimeoutError: return 'dropped'
+        except ConnectionRefusedError: return 'refused'
+        return 'unexpected reply'
 def tcp(src, dst, port):
     try: socket.create_connection((dst, port), 1, (src, 0)).close(); return "open"
     except OSError: return "blocked"
@@ -44,8 +54,16 @@ PY
   echo "without the firewall (shows that the test can connect)"
   for p in 22 631 8080 27036; do want open "home -> this computer, tcp $p" peer tcp 192.168.77.2 192.168.77.1 $p; done
   want open "internet -> this computer, tcp 27036" peer tcp 203.0.113.2 203.0.113.1 27036
+  for p in 27037 27032; do want refused "no firewall, unused $p" peer idle 192.168.77.2 192.168.77.1 $p; done
   nft -f "$t/firewall.nft"; nft -f "$t/firewall.nft" # a second load must work too
   echo "with it"
+  for p in 27037 27032; do want dropped "unused Steam port $p" peer idle 192.168.77.2 192.168.77.1 $p; done
+  python3 -c 'import socket,signal; signal.alarm(7); t=socket.socket(); t.bind(("192.168.77.1",27037)); t.listen(); u=socket.socket(type=socket.SOCK_DGRAM); u.bind(("192.168.77.1",27032)); u.settimeout(5); c,_=t.accept(); c.close(); d,a=u.recvfrom(99); u.sendto(d,a)' & specific=$!
+  sleep 0.2
+  want open "specific TCP listener" peer tcp 192.168.77.2 192.168.77.1 27037
+  want open "specific UDP listener" peer udp 192.168.77.2 192.168.77.1 27032
+  wait "$specific"
+  for p in 27037 27032; do want dropped "stopped Steam port $p" peer idle 192.168.77.2 192.168.77.1 $p; done
   for p in 22 631 8080; do want blocked "home -> this computer, tcp $p" peer tcp 192.168.77.2 192.168.77.1 $p; done
   want open "home -> Steam, tcp 27036" peer tcp 192.168.77.2 192.168.77.1 27036
   want open "home -> Steam, udp 27031" peer udp 192.168.77.2 192.168.77.1 27031

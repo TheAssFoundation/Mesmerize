@@ -72,3 +72,12 @@ name with `.pid`; stopping that process ends the host.
 
 `NESTED_HOST=winit` and `xwayland` open a window on the desktop. They refuse to run without `NESTED_ON_SCREEN=1`, which is only
 for tests that need the real screen (some of the HDR ones), after asking whoever sits in front of it.
+
+## A throwaway guest
+
+`scripts/guest-run.sh GUEST_SCRIPT OUTDIR [FILE...]` boots a KVM guest that sees this computer's `/usr` read-only and runs
+the script as its first program, as root, without network. Use it for anything that must not touch the real system or
+needs root to try: a printer driver, a service, a kernel interface. It takes a few seconds and leaves nothing behind.
+The header of the script lists what it needs and its limits (files only root may read are not visible in the guest; how
+to get a writable `/usr`). Example: `packaging/mesmerize-canon-lbp/guest-test.sh`, the Canon driver printing into a file.
+The compositor on a virtual display driver has its own, older script: `tools/kms-guest-test.sh` in the cosmic-hdr source.

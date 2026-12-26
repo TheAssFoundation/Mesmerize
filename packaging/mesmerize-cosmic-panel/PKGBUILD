@@ -1,10 +1,11 @@
 # Mesmerize: COSMIC's panel with the middle section as a system tray. One button opens its applets in a
 # glass popup that fits them; the sides stay in the panel. Off by default ("center_popout"), switched in Settings.
+# An applet the panel stopped itself (display off, applet list changed) is no longer logged as an error.
 # Everything else is stock.
 #
 # cosmic-panel is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-panel
-pkgver=1.12.0.mz1
+pkgver=1.12.0.mz2
 pkgrel=1
 epoch=1
 pkgdesc='Desktop panel (Mesmerize; from COSMIC Panel by System76: the middle applets can live in a popout)'
@@ -20,15 +21,19 @@ _tag=epoch-1.12.0
 _commit=7e3dc12e50d80181b8f935a33e5896e3a76ec096
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-panel.git#tag=${_tag}"
-        0001-middle-section-as-a-popout.patch)
+        0001-middle-section-as-a-popout.patch
+        0002-applet-stopped-by-the-panel-is-not-an-error.patch)
 b2sums=('SKIP'
-        'e20c61b319f0cefb57e8818423e7f2d77ac60c09f154d5e576e7b951938b11cbcd9fde774ca171a759d0dda15d8c927e64c1f65cfe1431b8da379f893a46e664')
+        'e20c61b319f0cefb57e8818423e7f2d77ac60c09f154d5e576e7b951938b11cbcd9fde774ca171a759d0dda15d8c927e64c1f65cfe1431b8da379f893a46e664'
+        'c36269508ec581e565a06a16fd4730b7a12065fa5d56a7b1cdd543af4a73266303f96ab39daad1ab0015fc5d950f4baab87a9c8bf6ef73e03c1de42b807e8557')
 
 prepare() {
   cd cosmic-panel
   [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
   git apply --check ../0001-middle-section-as-a-popout.patch
   git apply ../0001-middle-section-as-a-popout.patch
+  git apply --check ../0002-applet-stopped-by-the-panel-is-not-an-error.patch
+  git apply ../0002-applet-stopped-by-the-panel-is-not-an-error.patch
   cargo fetch --locked
 }
 

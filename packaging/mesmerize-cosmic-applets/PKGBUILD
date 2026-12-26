@@ -6,7 +6,7 @@
 #
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
-pkgver=1.12.0.mz4
+pkgver=1.12.0.mz5
 pkgrel=1
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews on hover in the app list)'
@@ -25,11 +25,13 @@ source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
         0001-app-list-window-previews-on-hover.patch
         0002-Applets-leave-quietly-when-the-panel-or-the-display-.patch
         0003-status-area-announce-tray-icons-with-their-path-as-K.patch
+        0004-bluetooth-explicit-connect.patch
         rebrand.py assle.svg)
 b2sums=('SKIP'
         '7c4793e8f5b18cd3d780bf8e99082863c54b70c51f51c945f82b75da3b12f98831b19930ebbefc6a8b932dfa198a27398bff6014cd46acaf3884ae0a7af68d4e'
         '39e48e6b773a6442653117101589026c4c9b38e4c24ec5424a8ebbd00106fd4f430adce61476ce72339e0049314b021772802933349a00adfea910a9b21b409c'
         '275ad6dc5cc671305637d328e3963d7240ec2ca9b2dfa30134671a89442c641fd7d1b7751a1131878de31e2c1713520769cf3136fcd19d58b17c8d0c10cc34a1'
+        '09fda2332b3cebda2e88eda5edec0afa0ef53daad667fb4568ff7e4c6c0a4f2b6e12f21336c17f50e3e19e4dac6a914754e3c9ffafacb710195c91babbbb3c7a'
         'SKIP' 'SKIP')
 
 prepare() {
@@ -41,6 +43,8 @@ prepare() {
   git apply ../0002-Applets-leave-quietly-when-the-panel-or-the-display-.patch
   git apply --check ../0003-status-area-announce-tray-icons-with-their-path-as-K.patch
   git apply ../0003-status-area-announce-tray-icons-with-their-path-as-K.patch
+  git apply --check ../0004-bluetooth-explicit-connect.patch
+  git apply ../0004-bluetooth-explicit-connect.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .

@@ -1,0 +1,4 @@
+#!/usr/bin/bash
+# Starts Canon's cnrsdrvsfp (unchanged, moved to /usr/lib/Canon/CUPS_SFPR) with Mesmerize's free-guard loaded:
+# the program frees one block twice at the end of every job and would otherwise abort with a core dump.
+LD_PRELOAD=/usr/lib/mesmerize-canon-lbp/free-guard.so exec -a cnrsdrvsfp /usr/lib/Canon/CUPS_SFPR/cnrsdrvsfp "$@"

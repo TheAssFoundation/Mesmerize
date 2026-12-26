@@ -1,20 +1,31 @@
 # Canon's own printer driver for the small LBP lasers (UFR II LT), fetched from Canon and installed unchanged except for
-# one permission. Canon's newer "UFR II" driver (cnrdrvcups-lb) does not know these printers.
+# one permission and the place of one program (cnrsdrvsfp, started through a wrapper: see free-guard.c). Canon's newer "UFR II" driver (cnrdrvcups-lb) does not know these printers.
 # Nothing of Canon's is kept in this repository; the driver stays under Canon's licence (installed with it).
 # After the AUR package cndrvcups-lt by zhou13.
 pkgname=mesmerize-canon-lbp
 pkgver=5.10
-pkgrel=2
+pkgrel=3
 pkgdesc='Canon UFR II LT driver: LBP6030/6040/6018, LBP6230, LBP112, LBP113, LBP151, LBP7110C, LBP8100'
 arch=('x86_64')
 url='https://www.canon-europe.com/support/'
-license=('LicenseRef-Canon')
-depends=('cups' 'ghostscript' 'gtk3' 'glibc' 'libgcc' 'libstdc++' 'libxml2' 'jbigkit' 'libjpeg-turbo' 'libgcrypt')
+license=('LicenseRef-Canon' 'GPL-3.0-only')
+depends=('cups' 'ghostscript' 'gtk3' 'glibc' 'libgcc' 'libstdc++' 'libxml2' 'jbigkit' 'libjpeg-turbo' 'libgcrypt' 'bash')
 provides=('cndrvcups-lt')
 conflicts=('cndrvcups-lt' 'cnrdrvcups-sfp')
 options=('!strip' '!debug')
-source=('https://gdlp01.c-wss.com/gds/0/0100005950/11/linux-UFRIILT-drv-v510-m17n.tar.gz')
-sha256sums=('199ff0dd12c75d5f521c27c25d729e260d25f8fcaa98c1aa7ae11a9d989d6976')
+source=('https://gdlp01.c-wss.com/gds/0/0100005950/11/linux-UFRIILT-drv-v510-m17n.tar.gz'
+        free-guard.c cnrsdrvsfp.wrapper test.sh)
+sha256sums=('199ff0dd12c75d5f521c27c25d729e260d25f8fcaa98c1aa7ae11a9d989d6976'
+            '94f34004d3c91c109948de259cd70c3aa3556857a8b299067e2701523d37b657'
+            '5fe20b4620ae74df08a42b1d9638ad6afc2b34fedd035f75726da40848ee139a'
+            'e89e6352ae4f4291a8c15b323687142b25a46f1da1a23db4c7e27c5e8c6a6934')
+
+build() {
+  # our own code: no -march, no LTO surprises, plain C
+  gcc -O2 -Wall -Wextra -Werror -shared -fPIC $LDFLAGS -o free-guard.so free-guard.c -lpthread
+}
+
+check() { bash test.sh ./free-guard.so; }
 
 package() {
   cd linux-UFRIILT-drv-v510-m17n
@@ -23,6 +34,12 @@ package() {
   chmod u-s "$pkgdir/usr/lib/Canon/CUPS_SFPR/Utilities/pksmncapr"
   # the driver's notes about each printer: writable by the print system, not by everyone
   chgrp -R lp "$pkgdir/var/cache/Canon"; chmod -R u=rwX,g=rwX,o=rX "$pkgdir/var/cache/Canon"
+  # cnrsdrvsfp frees one block twice at the end of every job and aborts (a core dump per job). The program itself is
+  # untouched: it moves out of /usr/bin, and a wrapper there starts it with free-guard loaded.
+  mv "$pkgdir/usr/bin/cnrsdrvsfp" "$pkgdir/usr/lib/Canon/CUPS_SFPR/cnrsdrvsfp"
+  install -Dm755 "$srcdir/cnrsdrvsfp.wrapper" "$pkgdir/usr/bin/cnrsdrvsfp"
+  install -Dm755 "$srcdir/free-guard.so" "$pkgdir/usr/lib/mesmerize-canon-lbp/free-guard.so"
+  install -Dm644 "$srcdir/free-guard.c" "$pkgdir/usr/share/doc/$pkgname/free-guard.c"
   install -d "$pkgdir/usr/lib/udev"; mv "$pkgdir/etc/udev/rules.d" "$pkgdir/usr/lib/udev/"; rm -r "$pkgdir/etc"
   install -Dm644 Documents/uk_eng/LICENSE-EN.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE-EN.txt"
 }

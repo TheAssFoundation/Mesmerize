@@ -1,7 +1,7 @@
 # System services every desktop is expected to have: firewall, disk health, firmware news, password store.
 # Written for Mesmerize (GPL-3.0-only). The programs themselves come from the distribution's packages.
 pkgname=mesmerize-desktop-basics
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc='Mesmerize: firewall, disk-health and firmware notifications, password store for apps, GameMode'
 arch=('any')
@@ -16,7 +16,7 @@ source=(firewall.nft firewall-services.nft mesmerize-firewall.service smartd.con
         firmware-notice mesmerize-firmware-notice.service mesmerize-firmware-notice.timer org.freedesktop.secrets.service
         mesmerize-wallet-login.service 50-mesmerize-desktop-basics.preset 50-mesmerize-gamemode.rules test.sh)
 sha256sums=('ea7815dea7d2bb3dc08f5b5b4f0b883216e84e22cfb911c5c1d64bf575a006a5'
-            '1592bf8a33c2591759e20dfca04e537ced91bd0deb6bde4fdaec4408cd334fcd'
+            'd28d84c70541d3fa9887148feec1a4289c6350d5721e3f486bc34c8847a6e4d7'
             '0a984041019f19d10cdba550ad17ca1868a8461008f18448c5420ef75dcd2159'
             '1402da27d5a81f7a8da3ba661175c136c691e4e15594563907e6f31f6277d47c'
             '0d685c07ab7afb249371a3229da6a88ffd04dcb890ea3a9c617ee70cd6b76e96'
@@ -29,7 +29,7 @@ sha256sums=('ea7815dea7d2bb3dc08f5b5b4f0b883216e84e22cfb911c5c1d64bf575a006a5'
             '5333db92ae505faa4d70d358b0ccf016000eaff3cd55ecd1b07bfa3e0c4d4108'
             '83c92fc7b6aa7c862c33d5f18e9087248727791a0434322d72bb06e6f6af5648'
             'a7eef76575dfa6be85b5e3028a6613ff028881fb9ea65fa8bfdf135755959beb'
-            '6592102a58d571ddabc371c4d1e0f3d4f74a64230709a92fe46a263dd44c0be5')
+            '57b8ddf6837145a12bd885eb0e35853b9880d2206b6c6eb02c09f046a472668c')
 
 check() { bash test.sh; }
 
