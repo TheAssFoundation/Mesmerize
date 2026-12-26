@@ -1,0 +1,26 @@
+From 63456def64944d62d7e2919c11d3541340cb4884 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:00:36 -0500
+Subject: [PATCH 50/50] packaging: mz32 with that outline rule
+
+Assisted-by: Claude
+---
+ packaging/arch-mesmerize/PKGBUILD | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index f6117e443..7d86eb0f1 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -51,7 +51,7 @@ install=mesmerize-cosmic-hdr.install
+ 
+ _repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
+ # cosmic-hdr mesmerize/main abcab22e7 (packaging, tools, docs; live VRR mode check, nested Settings test)
+-_top=${COSMIC_HDR_TOP:-95f949d05ce3f2dc4c7d497938ef3a4ac24adac0}
++_top=${COSMIC_HDR_TOP:-6fe83384a8e7440cc0211726ad28f05bd6f91555}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-- 
+2.98.0
+

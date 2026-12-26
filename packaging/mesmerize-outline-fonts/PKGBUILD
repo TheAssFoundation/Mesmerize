@@ -1,8 +1,8 @@
 # Outlined system fonts: Open Sans and Noto Sans Mono with a dark (or white) outline around every letter, the letters
 # themselves in the program's own text colour. Built from the installed Arch fonts by build.py.
 pkgname=mesmerize-outline-fonts
-pkgver=0.1.0
-pkgrel=2
+pkgver=0.2.0
+pkgrel=1
 pkgdesc='Mesmerize Sans Outline and Mesmerize Mono Outline: system fonts readable on any background'
 arch=(any)
 url=https://github.com/TheAssFoundation/Mesmerize
@@ -29,6 +29,7 @@ for path in glob.glob("fonts/*.ttf"):
     font = TTFont(path)
     assert font["COLR"].version == 1, path                       # version 0 turns COSMIC programs' text grey
     assert bool(font["post"].isFixedPitch) == ("Mono" in path), path
+    assert len(font["MzOl"].data) == 4 + 2 * len(font.getGlyphOrder()), path
     letter, halo = font["glyf"]["o"], font["glyf"]["o.halo"]
     assert letter.yMin <= halo.yMin and letter.yMax >= halo.yMax, path   # Qt cuts the outline off otherwise
 PY

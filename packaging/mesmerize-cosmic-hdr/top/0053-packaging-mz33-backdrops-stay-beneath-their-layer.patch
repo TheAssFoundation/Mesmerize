@@ -1,0 +1,35 @@
+From 3d100fc4a4cf7bcab65c6bf41fb3d50f7a6c3044 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:59:46 -0500
+Subject: [PATCH] packaging: mz33 (backdrops stay beneath their layer)
+
+Assisted-by: Claude
+---
+ packaging/arch-mesmerize/PKGBUILD | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index df81323f9..ba75cde55 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -19,7 +19,7 @@
+ # mirror of libdisplay-info.
+ 
+ pkgname=mesmerize-cosmic-hdr
+-pkgver=1.12.0+hdr1.mz32
++pkgver=1.12.0+hdr1.mz33
+ pkgrel=1
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+@@ -55,7 +55,7 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-e0f1e3e7b981c70c5f1ce1523c457f405c5e13f0}
++_comp=${COSMIC_HDR_COMP:-a932c24dd6a4826ed50509a6f8d77615571114e5}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ _smithay=${COSMIC_HDR_SMITHAY:-9773b5c7666b28c39195cc29b50acb775d114ce0}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+-- 
+2.98.0
+

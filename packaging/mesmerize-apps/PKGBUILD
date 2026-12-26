@@ -7,7 +7,7 @@
 pkgbase=mesmerize-apps
 pkgname=(mesmerize-text-editor mesmerize-player mesmerize-monitor mesmerize-store mesmerize-viewer
          mesmerize-screenshot mesmerize-launcher mesmerize-app-library mesmerize-initial-setup mesmerize-background)
-pkgver=1.12.0.mz1
+pkgver=1.12.0.mz2
 pkgrel=1
 epoch=1
 pkgdesc='Mesmerize desktop applications, from the COSMIC applications by System76'
@@ -32,12 +32,12 @@ declare -gA _commit=(
   [bg]=54c39c4f387b1bdc3aecd75071342026b7d8aef3
 )
 _apps=(bg screenshot launcher app-library monitor initial-setup player edit viewer store)
-source=(rebrand.py assle.svg)
+source=(rebrand.py assle.svg text-outline.py)
 for _a in "${_apps[@]}"; do
   _r=cosmic-$_a; [[ $_a == app-library ]] && _r=cosmic-applibrary
   source+=("cosmic-$_a::git+https://github.com/pop-os/$_r.git#tag=$_tag")
 done
-b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
   local a
@@ -55,6 +55,8 @@ prepare() {
     fi
     cargo fetch --locked
   done
+  # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
+  python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
   cp "$srcdir/assle.svg" "$srcdir/cosmic-app-library/data/icons/com.system76.CosmicAppLibrary.svg"
   cp "$srcdir/assle.svg" "$srcdir/cosmic-initial-setup/res/icon.svg"
   cd "$srcdir/cosmic-bg"

@@ -1,0 +1,67 @@
+# Three COSMIC programs by System76 (GPL-3.0-only) that Mesmerize otherwise takes unchanged from Arch, rebuilt only so
+# that they draw the outlined system fonts: the workspace overview, the dialogs of the desktop portal (open, save,
+# share the screen) and the on-screen keyboard. Built like Arch's own packages. Build with scripts/build-package.sh,
+# which adds ../mesmerize-iced/text-outline.py.
+pkgbase=mesmerize-desktop-parts
+pkgname=(mesmerize-workspaces mesmerize-portal mesmerize-osk)
+pkgver=1.12.0.mz1
+pkgrel=1
+epoch=2
+arch=(x86_64)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-3.0-only)
+groups=(cosmic)
+makedepends=(cargo clang git just libinput libpipewire libxkbcommon lld mesa wayland)
+options=(!lto !debug)
+_tag=epoch-1.12.0
+declare -gA _commit=(
+  [cosmic-workspaces-epoch]=f244ea6da0ce17076579d69a6379071c677f3fa7
+  [xdg-desktop-portal-cosmic]=e046d1f29669e24d76fa7042e88e91dca8cdb782
+  [cosmic-osk]=588a52bd73c99c60714d3645ede583decbe78a20
+)
+source=("git+https://github.com/pop-os/cosmic-workspaces-epoch.git#tag=$_tag"
+        "git+https://github.com/pop-os/xdg-desktop-portal-cosmic.git#tag=$_tag"
+        "git+https://github.com/pop-os/cosmic-osk.git#tag=$_tag"
+        text-outline.py)
+b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+prepare() {
+  local r
+  for r in "${!_commit[@]}"; do
+    cd "$srcdir/$r"
+    [[ $(git rev-parse HEAD) == "${_commit[$r]}" ]] || { echo "$r: tag $_tag moved" >&2; return 1; }
+    cargo fetch --locked
+  done
+  python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
+}
+
+build() {
+  export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld --remap-path-prefix=$srcdir=/usr/src/mesmerize"
+  rm -rf "$srcdir/stage"
+  cd "$srcdir/cosmic-workspaces-epoch"
+  make ARGS+=' --frozen --release'; make prefix=/usr DESTDIR="$srcdir/stage/workspaces" install; rm -rf target
+  cd "$srcdir/xdg-desktop-portal-cosmic"
+  just build-release --frozen; just rootdir="$srcdir/stage/portal" prefix=/usr libexecdir=/usr/lib install; rm -rf target
+  cd "$srcdir/cosmic-osk"
+  just build-release --frozen; just rootdir="$srcdir/stage/osk" install; rm -rf target
+}
+
+_part() { # stage name, source folder, stock package, stock version, description
+  pkgdesc="$5 (from $3 by System76)"
+  provides+=("$3=$4"); conflicts=("$3")
+  cp -a "$srcdir/stage/$1/." "$pkgdir/"
+  install -Dm0644 "$srcdir/$2"/LICENSE* -t "$pkgdir/usr/share/licenses/$pkgname/"
+}
+package_mesmerize-workspaces() {
+  depends=(cosmic-icon-theme libgcc glibc libinput libxkbcommon mesa wayland)
+  _part workspaces cosmic-workspaces-epoch cosmic-workspaces 2:1.12.0 'Workspace overview'
+}
+package_mesmerize-portal() {
+  depends=(cosmic-icon-theme libgcc glibc libpipewire libxkbcommon mesa wayland xdg-desktop-portal)
+  provides=(xdg-desktop-portal-impl)
+  _part portal xdg-desktop-portal-cosmic xdg-desktop-portal-cosmic 1:1.12.0 'Desktop portal: open, save and screen sharing dialogs'
+}
+package_mesmerize-osk() {
+  depends=(libgcc glibc libxkbcommon systemd-libs wayland)
+  _part osk cosmic-osk cosmic-osk 1.12.0 'On-screen keyboard'
+}

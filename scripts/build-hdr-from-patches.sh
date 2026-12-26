@@ -3,12 +3,12 @@
 # patch series (scripts/hdr-source.sh), then makepkg in RAM inside a capped systemd scope. Nothing is installed.
 #   scripts/build-hdr-from-patches.sh OUTDIR [UPSTREAM]     OUTDIR must not exist; package, logs and receipt land there
 set -euo pipefail
-M=$(cd "$(dirname "$0")/.." && pwd); OUT=${1:?output folder}; test ! -e "$OUT"
+M=$(cd "$(dirname "$0")/.." && pwd); OUT=$(realpath -m "${1:?output folder}"); test ! -e "$OUT"
 w=$(mktemp -d /dev/shm/mz-hdr-build.XXXXXX); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE)" = tmpfs ] || { echo "$w is not in RAM"; exit 1; }
 line=$("$M/scripts/hdr-source.sh" "$w/source" ${2:+"$2"} | sed -n 's/^  \(COSMIC_HDR_REPO=.*\) makepkg --cleanbuild$/\1/p')
 [ -n "$line" ] || { echo "source reconstruction failed"; exit 1; }
-mkdir -p "$w/pkgb" "$OUT"; cp "$w/source/packaging/arch-mesmerize/PKGBUILD" "$w/source/packaging/arch-mesmerize/mesmerize-cosmic-hdr.install" "$w/pkgb/"
+mkdir -p "$w/pkgb" "$OUT"; cp "$w/source/packaging/arch-mesmerize/PKGBUILD" "$w/source/packaging/arch-mesmerize/mesmerize-cosmic-hdr.install" "$w/source/packaging/arch-mesmerize/text-outline.py" "$w/pkgb/"
 unit=mz-hdr-from-patches-$$; echo "unit: $unit"; start=$(date +%s); st=0
 # shellcheck disable=SC2086
 "$M/scripts/step" --stages build --usual 60 --log "$OUT/makepkg-console.log" "Preparing mesmerize-cosmic-hdr" -- \

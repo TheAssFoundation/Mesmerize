@@ -15,6 +15,7 @@ import pathops
 from fontTools.colorLib.builder import buildCOLR, buildCPAL
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.tables._g_l_y_f import GlyphCoordinates
 from fontTools.ttLib.tables.otTables import PaintFormat
 
@@ -80,6 +81,13 @@ font["COLR"] = buildCOLR(layers, version=1, clipBoxes=boxes)
 font["CPAL"] = buildCPAL([[(0, 0, 0, 1) if tone == "dark" else (1, 1, 1, 1)]])
 if len({hmtx[g][0] for g in map(font.getBestCmap().get, range(0x21, 0x7F))}) == 1:
     font["post"].isFixedPitch = 1                 # settings lists a font under "monospace" only with this mark
+# For renderers without COLR v1 (Mesmerize's own programs, ../mesmerize-iced/text-outline.py): the outline's colour, then
+# for every glyph the number of its outline, 0 for none.
+number = {name: i for i, name in enumerate(font.getGlyphOrder())}
+table = DefaultTable("MzOl")
+table.data = bytes((0, 0, 0, 255) if tone == "dark" else (255, 255, 255, 255)) + b"".join(
+    number.get(name + ".halo", 0).to_bytes(2, "big") for name in font.getGlyphOrder())
+font["MzOl"] = table
 for tag in ("DSIG", "hdmx", "VDMX", "LTSH", "fpgm", "prep", "cvt ", "gasp"):
     if tag in font:
         del font[tag]

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mesmerize Update tray icon
+Comment=Shows available updates, starts Mesmerize Update
+Icon=arch-update_updates-available-blue
+Exec=/bin/sh -c "sleep 3 && arch-update --tray"
+Categories=System;
+NoDisplay=true

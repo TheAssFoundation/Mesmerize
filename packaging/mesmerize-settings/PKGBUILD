@@ -3,7 +3,7 @@
 # and metadata say Mesmerize; ids and commands keep their names. mesmerize-cosmic-hdr carries the same program
 # for its session; both are built from the patches in ../mesmerize-cosmic-hdr/cosmic-settings.
 pkgname=mesmerize-settings
-pkgver=1.12.0.mz5
+pkgver=1.12.0.mz7
 pkgrel=1
 epoch=1
 pkgdesc='Settings (Mesmerize; from COSMIC Settings by System76 and cosmic-hdr by FisiFla)'
@@ -20,8 +20,8 @@ provides=("cosmic-settings=1:1.12.0")
 conflicts=(cosmic-settings)
 options=(!lto !debug)
 _base=7946b8b1c7049793f2476a5ac1b4bb35e8d841cf # cosmic-hdr branch settings/hdr
-source=("cosmic-settings::git+https://github.com/FisiFla/cosmic-hdr.git#commit=$_base")
-b2sums=('SKIP')
+source=("cosmic-settings::git+https://github.com/FisiFla/cosmic-hdr.git#commit=$_base" text-outline.py)
+b2sums=('SKIP' 'SKIP')
 _patches=("$startdir"/0*.patch)
 
 prepare() {
@@ -30,6 +30,8 @@ prepare() {
   for p in "${_patches[@]}"; do git apply --index "$p"; done
   echo "tree $(git write-tree)"
   cargo fetch --locked
+  # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
+  python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts" "$PWD/third-party"
 }
 build() {
   cd cosmic-settings

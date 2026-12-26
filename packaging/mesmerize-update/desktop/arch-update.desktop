@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mesmerize Update
+GenericName=Updater
+Comment=Update this computer, every step visible (arch-update inside)
+Icon=arch-update-blue
+Exec=mesmerize-update
+Terminal=true
+Categories=System;
+Keywords=update;upgrade;packages;arch-update;pacman;

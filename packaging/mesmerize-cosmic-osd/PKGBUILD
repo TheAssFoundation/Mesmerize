@@ -5,7 +5,7 @@
 #
 # cosmic-osd is by System76 (GPL-3.0-only). The build mirrors the upstream justfile, with Arch's helper path.
 pkgname=mesmerize-cosmic-osd
-pkgver=1.12.0.mz1
+pkgver=1.12.0.mz2
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC on-screen display and password window; the password window survives a polkit restart'
@@ -20,14 +20,16 @@ provides=('cosmic-osd=1:1.12.0')
 conflicts=(cosmic-osd)
 options=(!lto)
 _commit=3d8f746c02a3720a713bad0ec2fa21d280f2ed81
-source=("git+${url}.git#commit=${_commit}" 0001-polkit-agent-registers-again-after-polkit-restarts.patch)
-b2sums=('SKIP' 'e3af2895f8fa5611da328edbf1cd6337d8d36b77fe54321981f6abc3dd23987bbafee05eb1ea3346c8d1a938497a4e51427ac562716530ef0a7909e50cccc99e')
+source=("git+${url}.git#commit=${_commit}" 0001-polkit-agent-registers-again-after-polkit-restarts.patch text-outline.py)
+b2sums=('SKIP' 'e3af2895f8fa5611da328edbf1cd6337d8d36b77fe54321981f6abc3dd23987bbafee05eb1ea3346c8d1a938497a4e51427ac562716530ef0a7909e50cccc99e' 'SKIP')
 prepare() {
   cd cosmic-osd
   [[ $(git rev-parse HEAD) == "$_commit" ]] || return 1
   git apply --check ../0001-polkit-agent-registers-again-after-polkit-restarts.patch
   git apply ../0001-polkit-agent-registers-again-after-polkit-restarts.patch
   cargo fetch --locked
+  # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
+  python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
 }
 build() {
   cd cosmic-osd

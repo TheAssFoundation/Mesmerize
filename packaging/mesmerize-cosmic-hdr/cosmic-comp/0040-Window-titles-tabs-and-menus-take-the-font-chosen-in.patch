@@ -1,0 +1,259 @@
+From e0f1e3e7b981c70c5f1ce1523c457f405c5e13f0 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:41:23 -0500
+Subject: [PATCH] Window titles, tabs and menus take the font chosen in
+ Settings
+
+libcosmic's cosmic::font only knows the theme inside a cosmic::Application, so the compositor always drew its built-in font.
+
+Assisted-by: Claude
+---
+ src/shell/element/resize_indicator.rs |  8 +++----
+ src/shell/element/stack/tab.rs        |  2 +-
+ src/shell/element/stack/tabs.rs       |  2 +-
+ src/shell/element/stack_hover.rs      |  2 +-
+ src/shell/element/swap_indicator.rs   |  2 +-
+ src/shell/element/window.rs           | 16 ++++++++++++--
+ src/shell/grabs/menu/mod.rs           |  4 +++-
+ src/shell/zoom.rs                     |  1 +
+ src/theme.rs                          | 30 +++++++++++++++++++++++++++
+ src/utils/iced/mod.rs                 |  4 ++--
+ 10 files changed, 58 insertions(+), 13 deletions(-)
+
+diff --git a/src/shell/element/resize_indicator.rs b/src/shell/element/resize_indicator.rs
+index b628427c7..3bc09569b 100644
+--- a/src/shell/element/resize_indicator.rs
++++ b/src/shell/element/resize_indicator.rs
+@@ -253,11 +253,11 @@ impl Program for ResizeIndicatorInternal {
+ 
+     fn view(&self) -> cosmic::Element<'_, Self::Message> {
+         row([
+-            text::heading(&self.shortcut1).into(),
+-            text::body(fl!("grow-window")).into(),
++            text::heading(&self.shortcut1).font(crate::theme::font_bold()).into(),
++            text::body(fl!("grow-window")).font(crate::theme::font()).into(),
+             space::horizontal().width(40).into(),
+-            text::heading(&self.shortcut2).into(),
+-            text::body(fl!("shrink-window")).into(),
++            text::heading(&self.shortcut2).font(crate::theme::font_bold()).into(),
++            text::body(fl!("shrink-window")).font(crate::theme::font()).into(),
+         ])
+         .apply(container)
+         .align_x(Alignment::Center)
+diff --git a/src/shell/element/stack/tab.rs b/src/shell/element/stack/tab.rs
+index b761bf888..d1b5c8eb1 100644
+--- a/src/shell/element/stack/tab.rs
++++ b/src/shell/element/stack/tab.rs
+@@ -142,7 +142,7 @@ impl<Message: TabMessage + 'static> Tab<Message> {
+             id,
+             app_icon,
+             title: title.into(),
+-            font: cosmic::font::default(),
++            font: crate::theme::font(),
+             close_message: None,
+             press_message: None,
+             right_click_message: None,
+diff --git a/src/shell/element/stack/tabs.rs b/src/shell/element/stack/tabs.rs
+index 8df08b0b1..92f88a9af 100644
+--- a/src/shell/element/stack/tabs.rs
++++ b/src/shell/element/stack/tabs.rs
+@@ -151,7 +151,7 @@ where
+                     } else {
+                         TabBackgroundTheme::ActiveDeactivated
+                     })
+-                    .font(cosmic::font::semibold())
++                    .font(crate::theme::font_semibold())
+                     .active()
+             } else if i.checked_sub(1) == Some(active) {
+                 tab.rule_style(rule).non_active()
+diff --git a/src/shell/element/stack_hover.rs b/src/shell/element/stack_hover.rs
+index 6653e5fe8..bdf6139bf 100644
+--- a/src/shell/element/stack_hover.rs
++++ b/src/shell/element/stack_hover.rs
+@@ -95,7 +95,7 @@ impl Program for StackHoverInternal {
+                 .icon()
+                 .into(),
+             space().width(16).into(),
+-            text::title3(fl!("stack-windows")).into(),
++            text::title3(fl!("stack-windows")).font(crate::theme::font_bold()).into(),
+         ])
+         .align_y(Alignment::Center)
+         .apply(container)
+diff --git a/src/shell/element/swap_indicator.rs b/src/shell/element/swap_indicator.rs
+index 7c8b62b48..01d3d1f88 100644
+--- a/src/shell/element/swap_indicator.rs
++++ b/src/shell/element/swap_indicator.rs
+@@ -95,7 +95,7 @@ impl Program for SwapIndicatorInternal {
+                 .icon()
+                 .into(),
+             space().width(16).into(),
+-            text::title3(fl!("swap-windows")).into(),
++            text::title3(fl!("swap-windows")).font(crate::theme::font_bold()).into(),
+         ])
+         .align_y(Alignment::Center)
+         .apply(container)
+diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
+index f7c20f3ca..e4300f631 100644
+--- a/src/shell/element/window.rs
++++ b/src/shell/element/window.rs
+@@ -17,7 +17,10 @@ use crate::{
+     },
+ };
+ use calloop::LoopHandle;
+-use cosmic::iced::{Color, Task};
++use cosmic::iced::{
++    Color, Task,
++    core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping},
++};
+ use cosmic_comp_config::AppearanceConfig;
+ use smithay::{
+     backend::{
+@@ -861,7 +864,6 @@ impl Decorations<CosmicWindowInternal, Message> for DefaultDecorations {
+             || (win.is_tiled() && !win.appearance_conf.clip_tiled_windows);
+ 
+         let mut header = cosmic::widget::header_bar()
+-            .title(win.last_title.clone())
+             .on_drag(Message::DragStart)
+             .on_close(Message::Close)
+             .focused(win.window.is_activated(false))
+@@ -870,6 +872,16 @@ impl Decorations<CosmicWindowInternal, Message> for DefaultDecorations {
+             .is_ssd(true)
+             .sharp_corners(sharp_corners);
+ 
++        // `title` would draw it in libcosmic's built-in font
++        if !win.last_title.is_empty() {
++            header = header.center(
++                cosmic::widget::text::heading(win.last_title.clone())
++                    .font(crate::theme::font_bold())
++                    .wrapping(Wrapping::None)
++                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
++            );
++        }
++
+         if cosmic::config::show_minimize() {
+             header = header.on_minimize(Message::Minimize)
+         }
+diff --git a/src/shell/grabs/menu/mod.rs b/src/shell/grabs/menu/mod.rs
+index de4640cc3..b2e2fed46 100644
+--- a/src/shell/grabs/menu/mod.rs
++++ b/src/shell/grabs/menu/mod.rs
+@@ -402,7 +402,7 @@ impl Program for ContextMenu {
+                     .into(),
+                 Item::Submenu { title, .. } => Row::with_children([
+                     space().width(16).into(),
+-                    text::body(title).width(mode).into(),
++                    text::body(title).font(crate::theme::font()).width(mode).into(),
+                     from_name("go-next-symbolic")
+                         .size(16)
+                         .prefer_svg(true)
+@@ -437,6 +437,7 @@ impl Program for ContextMenu {
+                             space().width(16).into()
+                         },
+                         text::body(title)
++                            .font(crate::theme::font())
+                             .width(mode)
+                             .class(if *disabled {
+                                 theme::Text::Custom(|theme| {
+@@ -456,6 +457,7 @@ impl Program for ContextMenu {
+                     if let Some(shortcut) = shortcut.as_ref() {
+                         components.push(
+                             text::body(shortcut)
++                                .font(crate::theme::font())
+                                 .align_x(Alignment::End)
+                                 .width(Length::Shrink)
+                                 .class(theme::Text::Custom(|theme| {
+diff --git a/src/shell/zoom.rs b/src/shell/zoom.rs
+index 65461e2b8..a8baff23d 100644
+--- a/src/shell/zoom.rs
++++ b/src/shell/zoom.rs
+@@ -485,6 +485,7 @@ impl Program for ZoomProgram {
+                 .on_press(ZoomMessage::Decrease)
+                 .into(),
+             widget::text(format!("{}%", (self.level * 100.).round()))
++                .font(crate::theme::font())
+                 .align_y(Alignment::Center)
+                 .width(Length::Shrink)
+                 .into(),
+diff --git a/src/theme.rs b/src/theme.rs
+index f22008f64..d7a39d8d1 100644
+--- a/src/theme.rs
++++ b/src/theme.rs
+@@ -4,6 +4,8 @@
+ 
+ use calloop::LoopHandle;
+ use cosmic::cosmic_theme::{Theme, ThemeMode, palette};
++use cosmic::iced::{Font, font::Weight};
++use std::sync::Mutex;
+ 
+ use crate::state::State;
+ 
+@@ -20,9 +22,36 @@ pub(crate) fn active_window_hint(theme: &Theme) -> palette::Srgba {
+     }
+ }
+ 
++/// The font chosen in Settings. libcosmic's own `cosmic::font` only knows it inside a `cosmic::Application`; in the
++/// compositor it always answers with the built-in font, so every text here names its font.
++static FONT: Mutex<Option<Font>> = Mutex::new(None);
++
++fn set_font(theme: &cosmic::Theme) {
++    *FONT.lock().unwrap() = Some(cosmic::font::from_config(&theme.cosmic().font));
++}
++
++pub fn font() -> Font {
++    FONT.lock().unwrap().unwrap_or_else(cosmic::font::default)
++}
++
++pub fn font_semibold() -> Font {
++    Font {
++        weight: Weight::Semibold,
++        ..font()
++    }
++}
++
++pub fn font_bold() -> Font {
++    Font {
++        weight: Weight::Bold,
++        ..font()
++    }
++}
++
+ pub fn watch_theme(handle: LoopHandle<'_, State>) -> Result<(), cosmic_config::Error> {
+     let theme = cosmic::theme::system_preference();
+     cosmic::icon_theme::set_default(theme.cosmic().icon_theme.clone());
++    set_font(&theme);
+ 
+     let (ping_tx, ping_rx) = calloop::ping::make_ping().unwrap();
+     let config_mode_helper = ThemeMode::config()?;
+@@ -38,6 +67,7 @@ pub fn watch_theme(handle: LoopHandle<'_, State>) -> Result<(), cosmic_config::E
+             state.common.theme.cosmic().icon_theme != new_theme.cosmic().icon_theme;
+ 
+         if state.common.theme.theme_type != new_theme.theme_type {
++            set_font(&new_theme);
+             state.common.theme = new_theme;
+             let theme = state.common.theme.clone();
+             let mut workspace_guard = state.common.workspace_state.update();
+diff --git a/src/utils/iced/mod.rs b/src/utils/iced/mod.rs
+index 2a7f22918..7e023cc58 100644
+--- a/src/utils/iced/mod.rs
++++ b/src/utils/iced/mod.rs
+@@ -226,7 +226,7 @@ impl<P: Program + Send + Clone + 'static> Clone for IcedElementInternal<P> {
+         if !self.state.is_queue_empty() {
+             tracing::warn!("Missing force_update call");
+         }
+-        let mut renderer = cosmic::Renderer::new(cosmic::font::default(), Pixels(16.0));
++        let mut renderer = cosmic::Renderer::new(crate::theme::font(), Pixels(16.0));
+         let state = State::new(
+             ID.clone(),
+             ProgramWrapper {
+@@ -305,7 +305,7 @@ impl<P: Program + Send + 'static> IcedElement<P> {
+     ) -> IcedElement<P> {
+         let size = size.into();
+         let last_seat = Arc::new(Mutex::new(None));
+-        let mut renderer = cosmic::Renderer::new(cosmic::font::default(), Pixels(16.0));
++        let mut renderer = cosmic::Renderer::new(crate::theme::font(), Pixels(16.0));
+ 
+         let state = State::new(
+             ID.clone(),
+-- 
+2.98.0
+

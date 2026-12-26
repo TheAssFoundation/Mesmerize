@@ -1,0 +1,62 @@
+From a932c24dd6a4826ed50509a6f8d77615571114e5 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:59:46 -0500
+Subject: [PATCH] The plain wallpaper and the desktop icons stay beneath their
+ layer
+
+Both fill the output, and the last one mapped on a layer was in front: at login the wallpaper could hide Flux, and the invisible icon surface took every click meant for desktop widgets (eww).
+
+Assisted-by: Claude
+---
+ src/shell/focus/order.rs | 8 +++++---
+ src/utils/quirks.rs      | 5 +++++
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/src/shell/focus/order.rs b/src/shell/focus/order.rs
+index 937fa3117..6f08041c6 100644
+--- a/src/shell/focus/order.rs
++++ b/src/shell/focus/order.rs
+@@ -20,7 +20,7 @@ use crate::{
+     utils::{
+         geometry::*,
+         prelude::OutputExt,
+-        quirks::{WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
++        quirks::{BACKDROP_NAMESPACES, WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
+     },
+     wayland::protocols::{session_lock_layer::layer_show_on_lock, workspace::WorkspaceHandle},
+ };
+@@ -518,11 +518,13 @@ fn layer_surfaces(
+     // we want to avoid deadlocks on the layer-map in callbacks, so we need to clone the layer surfaces
+     let layers = {
+         let layer_map = layer_map_for_output(output);
+-        layer_map
++        let mut layers = layer_map
+             .layers_on(layer)
+             .rev()
+             .map(|s| (s.clone(), layer_map.layer_geometry(s).unwrap()))
+-            .collect::<Vec<_>>()
++            .collect::<Vec<_>>();
++        layers.sort_by_key(|(s, _)| BACKDROP_NAMESPACES.contains(&s.namespace()));
++        layers
+     };
+ 
+     layers
+diff --git a/src/utils/quirks.rs b/src/utils/quirks.rs
+index e0954fd46..59c980c6e 100644
+--- a/src/utils/quirks.rs
++++ b/src/utils/quirks.rs
+@@ -5,6 +5,11 @@ use smithay::{
+     output::Output,
+ };
+ 
++/// Layer surfaces that fill the output as a backdrop: the plain wallpaper (cosmic-bg) and the desktop icons
++/// (cosmic-files-applet). They stay beneath everything else on their own layer, whoever was started last; otherwise the
++/// wallpaper hides a video wallpaper, and the invisible icon surface takes the clicks meant for desktop widgets.
++pub const BACKDROP_NAMESPACES: [&str; 2] = ["wallpaper", "cosmic-files-applet"];
++
+ /// Layer shell namespace used by `cosmic-workspaces`
+ // TODO: Avoid special case, or add protocol to expose required behavior
+ pub const WORKSPACE_OVERVIEW_NAMESPACE: &str = "cosmic-workspace-overview";
+-- 
+2.98.0
+

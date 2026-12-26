@@ -1,0 +1,40 @@
+From 78b8fcabed19e6726a9efa3488a92a66f3e62d84 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:41:23 -0500
+Subject: [PATCH] packaging: mz32 with the chosen font in window titles
+
+Assisted-by: Claude
+---
+ packaging/arch-mesmerize/PKGBUILD        | 2 +-
+ packaging/arch-mesmerize/build-in-ram.sh | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 485d5fcda..df81323f9 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -55,7 +55,7 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # mesmerize/vrr-glide = mesmerize/comp (comp/hdr c2cba4adc + cursor theme fix f41065b12
+ # + KMS VRR ordering fix 99a100869) + desktop VRR pacing 99edb76ce + its release logging eb2678bd6 + static fullscreen pacing 08d773c63 + steady top rate b984ba913
+ # + Automatic VRR policy f0d8a489a
+-_comp=${COSMIC_HDR_COMP:-1b64534d260183afc43be615552b1bd3982f6ffd}
++_comp=${COSMIC_HDR_COMP:-e0f1e3e7b981c70c5f1ce1523c457f405c5e13f0}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ _smithay=${COSMIC_HDR_SMITHAY:-9773b5c7666b28c39195cc29b50acb775d114ce0}
+ # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
+diff --git a/packaging/arch-mesmerize/build-in-ram.sh b/packaging/arch-mesmerize/build-in-ram.sh
+index b55d79def..72adc2934 100755
+--- a/packaging/arch-mesmerize/build-in-ram.sh
++++ b/packaging/arch-mesmerize/build-in-ram.sh
+@@ -17,7 +17,7 @@ trap '${STEP:+"$STEP" --protect --after 1 --usual 10 "Clearing the memory it use
+ mkdir -p "$OUT.partial"
+ unit=mesmerize-cosmic-hdr-build-$$
+ echo "unit: $unit  work: $work"
+-cp "$HERE/PKGBUILD" "$HERE/mesmerize-cosmic-hdr.install" "$work/"
++cp "$HERE/PKGBUILD" "$HERE/mesmerize-cosmic-hdr.install" "$HERE/text-outline.py" "$work/"
+ mkdir -p "$work/logs"
+ status=0
+ ${STEP:+"$STEP" --stages build --usual 120 --log "$OUT.partial/console.log" "Preparing the build" --} \
+-- 
+2.98.0
+

@@ -7,6 +7,7 @@
 # shellcheck disable=SC2154
 source "${mz_lib}/common.sh"
 libdir=${mz_lib}
+_name="Mesmerize Update" # what messages and notifications call it; files and services keep their names
 
 mz_here=$(dirname "${BASH_SOURCE[0]}")
 mz_step=${MESMERIZE_STEP:-/usr/bin/mesmerize-step}

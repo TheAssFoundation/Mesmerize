@@ -19,6 +19,7 @@ mkdir -p /tmp/opencode "$D"
 w=$(mktemp -d "/dev/shm/mz-pkg-$n.XXXXXX"); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE)" = tmpfs ]
 mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; cp -rL "$S/." "$w/pkgb/"
+grep -q text-outline.py "$S/PKGBUILD" && cp "$M/packaging/mesmerize-iced/text-outline.py" "$w/pkgb/" # shared by every recipe that draws text
 cd "$w/pkgb"; start=$(date +%s)
 "$M/scripts/step" --stages build --usual 30 --log "$D/makepkg-console.log" "Preparing $n" -- \
   systemd-run --user --scope --unit="mz-pkg-$n-$$" -q -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=12G \

@@ -1,7 +1,7 @@
 # System76 COSMIC Notifications, with Mesmerize's applet disconnect fix.
 pkgname=mesmerize-cosmic-notifications
-pkgver=1.12.0.mz1
-pkgrel=2
+pkgver=1.12.0.mz2
+pkgrel=1
 epoch=1
 pkgdesc='COSMIC notification daemon with disconnected applet cleanup'
 arch=(x86_64)
@@ -14,14 +14,19 @@ provides=('cosmic-notifications=1:1.12.0')
 conflicts=(cosmic-notifications)
 options=(!lto)
 _commit=ec04a74d4f68be668d4b4b1e8f6a78ea413e167c
-source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch)
-b2sums=('SKIP' '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085')
+source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch text-outline.py)
+b2sums=('SKIP' '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085' 'SKIP')
 prepare() {
   cd cosmic-notifications
   [[ $(git rev-parse HEAD) == "$_commit" ]] || return 1
   git apply --check ../0001-prune-disconnected-applets.patch
   git apply ../0001-prune-disconnected-applets.patch
   cargo fetch --locked
+  # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
+  python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
+  # the text of a notification takes the font chosen in Settings, not always the generic one
+  sed -i 's/let mut font = Font::default();/let mut font: Font = cosmic::font::default();/' cosmic-notifications-util/src/markup.rs
+  grep -q 'cosmic::font::default' cosmic-notifications-util/src/markup.rs
 }
 build() {
   cd cosmic-notifications
