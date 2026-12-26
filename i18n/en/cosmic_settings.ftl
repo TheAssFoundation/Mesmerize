@@ -694,6 +694,23 @@ auto-hdr = Auto HDR
     .app-closed = Not open
     .reset = Reset to recommended
 
+auto-fsr = Auto FSR
+    .games = Games
+    .games-desc = Enlarges fullscreen games that run below the screen’s resolution with AMD FSR 4. Pick a lower resolution in the game to use it.
+    .media = Video
+    .media-desc = Enlarges fullscreen video with AMD FSR 4, where the player hands its picture over at the video’s own size.
+    .sharpness = Extra sharpness
+    .method = FSR 4.1.2 (machine learning)
+    .waiting = Waiting for a fullscreen game or video
+    .active = Active
+    .last = Not active. Last used for:
+    .numbers = { $app }: { $source } to { $target }, { $ms } ms per picture
+    .native = { $app } already runs at { $target }, so there is nothing to enlarge
+    .colour = { $app } uses a color format FSR cannot take
+    .failed = Unavailable for { $app }: { $reason }
+    .not-installed = The FSR component is not installed.
+    .apps-desc = Automatic goes by what is fullscreen. Choose Never for a game that looks better without it.
+
 tearing = Fullscreen games
     .enable = Allow tearing
     .enable-desc = Shows frames at once, for the quickest response in games that turn vertical sync off. The picture can split into bands while it moves. Not used on the desktop, or while variable refresh rate is on.
