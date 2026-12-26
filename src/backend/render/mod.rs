@@ -89,6 +89,7 @@ use smithay::{
 use smithay_egui::EguiState;
 
 pub mod animations;
+pub mod auto_fsr;
 pub mod auto_hdr;
 pub mod color;
 pub mod cursor;

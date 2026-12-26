@@ -965,6 +965,8 @@ impl CosmicSurface {
         R::TextureId: Clone + 'static,
     {
         let _auto_hdr = self.auto_hdr_owner();
+        let _auto_fsr =
+            crate::backend::render::auto_fsr::OwnerGuard::window(&self.app_id(), self.is_fullscreen(false));
         let mut geometry = self.0.geometry().to_f64();
         geometry.loc += location.to_f64().to_logical(scale);
 

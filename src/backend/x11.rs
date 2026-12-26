@@ -65,7 +65,15 @@ pub struct X11State {
 
 impl X11State {
     pub fn add_window(&mut self, handle: LoopHandle<'_, State>) -> Result<Output> {
-        let window = WindowBuilder::new()
+        let mut builder = WindowBuilder::new();
+        // Mesmerize test aid: COSMIC_X11_SIZE=3840x2160 is the size the output starts with
+        if let Some(size) = std::env::var("COSMIC_X11_SIZE").ok().and_then(|size| {
+            let (w, h) = size.split_once('x')?;
+            Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?))
+        }) {
+            builder = builder.size(size.into());
+        }
+        let window = builder
             .title("COSMIC")
             .build(&self.handle)
             .with_context(|| "Failed to create window")?;

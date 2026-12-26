@@ -18,6 +18,7 @@ use smithay::{
 };
 
 use crate::backend::render::{
+    auto_fsr::Picture,
     color::{self, SurfaceColor},
     element::AsGlowRenderer,
 };
@@ -47,6 +48,8 @@ pub struct ClippedSurfaceRenderElement<R: Renderer> {
     /// element can also exist for the colour stage alone.
     clip: bool,
     color: Option<SurfaceColor>,
+    /// Drawn in place of the surface's own picture.
+    picture: Option<Picture>,
     uniforms: Vec<Uniform<'static>>,
 }
 
@@ -135,8 +138,15 @@ where
             geometry,
             clip,
             color,
+            picture: None,
             uniforms,
         }
+    }
+
+    /// Draw `picture`, which shows what the surface shows, larger. Not for clipped elements.
+    pub fn with_picture(mut self, picture: Option<Picture>) -> Self {
+        self.picture = picture.filter(|_| !self.clip);
+        self
     }
 
     pub fn will_clip(
@@ -196,7 +206,10 @@ where
     }
 
     fn current_commit(&self) -> CommitCounter {
-        let commit = self.inner.current_commit();
+        let commit = match &self.picture {
+            Some(picture) => picture.commit,
+            None => self.inner.current_commit(),
+        };
         match &self.color {
             Some(color) => color.commit(commit),
             None => commit,
@@ -220,6 +233,14 @@ where
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
+        if self.picture.is_some() {
+            // all of a new picture is new
+            return if commit == Some(self.current_commit()) {
+                DamageSet::default()
+            } else {
+                DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
+            };
+        }
         // FIXME: radius changes need to cause damage.
         let commit = match &self.color {
             Some(color) => color.inner_commit(commit),
@@ -292,6 +313,21 @@ where
         // certain while drawing
         let mut uniforms = self.uniforms.clone();
         uniforms.extend(color::uniforms(self.color.as_ref()));
+        if let Some(picture) = &self.picture {
+            return BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+                .render_texture_from_to(
+                    &picture.texture,
+                    picture.src(src, self.inner.src()),
+                    dst,
+                    damage,
+                    opaque_regions,
+                    Transform::Normal,
+                    self.inner.alpha(),
+                    Some(&self.program),
+                    &uniforms,
+                )
+                .map_err(R::from_gles_error);
+        }
         BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
             .override_default_tex_program(self.program.clone(), uniforms);
         self.inner
