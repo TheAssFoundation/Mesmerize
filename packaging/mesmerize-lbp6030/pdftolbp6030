@@ -1,0 +1,89 @@
+#!/usr/bin/python3 -I
+"""CUPS filter: PDF (as pdftopdf leaves it: one sheet per page) -> print job for the Canon LBP6030 family.
+
+The driver itself is lbp6030-printer-app by juliusneu (MIT); this only connects it to CUPS, so that the printer
+works over USB. CUPS calls it as: pdftolbp6030 job user title copies options [file]."""
+import os
+import shutil
+import signal
+import sys
+import tempfile
+
+sys.path.insert(0, os.environ.get("LBP6030_LIB", "/usr/lib/mesmerize-lbp6030"))
+from lbp6030 import printjob  # noqa: E402
+
+PAPER = {
+    "Letter": "na_letter_8.5x11in", "Legal": "na_legal_8.5x14in", "Executive": "na_executive_7.25x10.5in",
+    "FanFoldGermanLegal": "na_foolscap_8.5x13in", "A4": "iso_a4_210x297mm", "A5": "iso_a5_148x210mm",
+    "B5": "jis_b5_182x257mm", "Env10": "na_number-10_4.125x9.5in", "EnvDL": "iso_dl_110x220mm",
+    "EnvC5": "iso_c5_162x229mm", "EnvMonarch": "na_monarch_3.875x7.5in",
+}
+TYPES = {"Plain": "stationery", "Thin": "stationery-lightweight", "Heavy": "stationery-heavyweight",
+         "Card": "cardstock", "Labels": "labels", "Transparency": "transparency"}
+
+
+def defaults():
+    """what the queue is set to"""
+    out = {}
+    try:
+        with open(os.environ.get("PPD", ""), encoding="latin-1") as ppd:
+            for line in ppd:
+                if line.startswith("*Default") and ":" in line:
+                    key, value = line[8:].split(":", 1)
+                    out[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return out
+
+
+def options(text):
+    """what this job asks for"""
+    return {key: value for key, _, value in (word.partition("=") for word in text.split())}
+
+
+def paper(opts):
+    for key in ("PageSize", "media", "PageRegion"):
+        for name in opts.get(key, "").split(","):
+            if name in PAPER:
+                return PAPER[name]
+            if name in PAPER.values():
+                return name
+    return None
+
+
+def main():
+    if len(sys.argv) not in (6, 7):
+        sys.exit("usage: pdftolbp6030 job user title copies options [file]")
+    queue, job, stop = defaults(), options(sys.argv[5]), []
+    opts = {**queue, **job}
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))      # canceled: end the job properly after this page
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    title = "".join(c if c.isprintable() else " " for c in sys.argv[3]).encode()[:200].decode("utf-8", "ignore")
+    out = sys.stdout.buffer
+    with tempfile.TemporaryDirectory(prefix="lbp6030-") as tmp:
+        pdf = os.path.join(tmp, "job.pdf")
+        with open(pdf, "wb") as f, (open(sys.argv[6], "rb") if len(sys.argv) == 7 else sys.stdin.buffer) as src:
+            shutil.copyfileobj(src, f)
+        if os.path.getsize(pdf) == 0:
+            sys.stderr.write("INFO: The document has no pages.\n")
+            return
+        # pdftopdf has already made the copies, chosen the pages and turned them (cupsManualCopies in the PPD)
+        count, pieces = printjob.stream_job(
+            pdf, tmp, media=paper(job) or paper(queue) or PAPER["Letter"], media_type=TYPES.get(opts.get("MediaType"), "stationery"),
+            toner_save=opts.get("TonerSave", "False").lower() in ("true", "on"), renderer="gray", max_sheets=5000,
+            job_name=title or "document", user="user", host_name="cups", stop=lambda: bool(stop))
+        page = 0
+        for data, sheets, _end in pieces:
+            out.write(data)
+            out.flush()
+            if sheets:
+                page += 1
+                sys.stderr.write(f"PAGE: {page} {sheets}\nINFO: Page {page} of {count}\n")
+                sys.stderr.flush()
+
+
+try:
+    main()
+except Exception as error:  # noqa: BLE001
+    sys.stderr.write(f"ERROR: {type(error).__name__}: {error}\n")
+    sys.exit(1)

@@ -145,6 +145,7 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 | [`mesmerize-update`](packaging/mesmerize-update) | 0.1.1 | Updates with every step visible: arch-update (unchanged) with a line, a spinner and the seconds for everything that takes time; also the wrapper all Mesmerize scripts use |
 | [`mesmerize-desktop-basics`](packaging/mesmerize-desktop-basics) | 0.1.1 | Firewall (nothing from outside but Steam streaming on the home network), warnings about failing disks, news about firmware updates (never installed by itself), a password store for apps, GameMode |
 | [`mesmerize-canon-lbp`](packaging/mesmerize-canon-lbp) | 5.10 | Recipe for Canon's LBP printer driver, fetched from Canon |
+| [`mesmerize-lbp6030`](packaging/mesmerize-lbp6030) | 0.1.0 | Open driver for the Canon LBP6030/6040/6018L over USB, built on [lbp6030-printer-app](https://github.com/juliusneu/lbp6030-printer-app) by juliusneu (MIT) |
 
 After every installed build the session is checked with [`scripts/boot-check.sh`](scripts/boot-check.sh) ([method](docs/DEBUGGING.md)).
 Not built yet: the recovery page in Settings, safe mode, a revert timer on the HDR switch, the Mesmerize login screen theme.

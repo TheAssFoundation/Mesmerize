@@ -1,0 +1,2 @@
+# Canon LBP6030/6040/6018L: reset the printer after each job, as Canon's own driver package asks for.
+0x04a9 0x2795 soft-reset

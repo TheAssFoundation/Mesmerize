@@ -1,0 +1,45 @@
+# An open driver for the Canon LBP6030/6040/6018 (USB) that replaces Canon's closed one. The part that speaks to the
+# printer is upstream's lbp6030-printer-app by juliusneu (MIT), unchanged; ours is the CUPS filter and the PPD, so it is
+# an ordinary printer in every program. No background program, nothing that listens on the network, no Canon code.
+pkgname=mesmerize-lbp6030
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Open driver for the Canon LBP6030/6040/6018L laser printers (USB)'
+arch=('x86_64')
+url='https://github.com/juliusneu/lbp6030-printer-app'
+license=('MIT')
+depends=('cups' 'cups-filters' 'glibc' 'poppler' 'python' 'python-numpy' 'python-pillow')
+makedepends=('git')
+options=('!debug')
+_commit=bc6f543b07395937b56922ee65fa00729e867d31
+source=("lbp6030-printer-app::git+$url.git#commit=$_commit"
+        pdftolbp6030 mesmerize-lbp6030.ppd mesmerize-lbp6030.usb-quirks test.py)
+sha256sums=('SKIP' '87aa3c5f0256485629cc48c2f2ef7132c9bf81d5813b1dcb5360048930a822cd' '097f4f9e9bf7be92e74b69b9e4182a3be6191ae3b0418500ddf04f877346a7ba' 'b68c1df960d82b549bc5122264b0b8edff5bd62fd92856314a994b650ab48dd8' '9fb63e77d2fea61fcb0e0169dd5d0b397c067a29ac4d87bf68afb5a3de8de40a')
+
+build() {
+  cd lbp6030-printer-app
+  test "$(git rev-parse HEAD)" = "$_commit"
+  mkdir -p build
+  cc -O2 -Wall -shared -fPIC $LDFLAGS -o build/liblbp6030.so native/bandcodec.c native/raster.c
+}
+
+check() {
+  cd lbp6030-printer-app
+  python3 -m unittest discover -s tests
+  cd ..
+  python3 test.py pdftolbp6030 mesmerize-lbp6030.ppd lbp6030-printer-app
+}
+
+package() {
+  local lib="$pkgdir/usr/lib/$pkgname" doc="$pkgdir/usr/share/doc/$pkgname"
+  install -Dm755 pdftolbp6030 "$pkgdir/usr/lib/cups/filter/pdftolbp6030"
+  install -Dm644 mesmerize-lbp6030.ppd "$pkgdir/usr/share/cups/model/mesmerize-lbp6030.ppd"
+  install -Dm644 mesmerize-lbp6030.usb-quirks "$pkgdir/usr/share/cups/usb/mesmerize-lbp6030.usb-quirks"
+  cd lbp6030-printer-app
+  install -Dm644 -t "$lib/lbp6030" lbp6030/*.py
+  install -Dm644 -t "$lib/native" native/*
+  install -Dm755 build/liblbp6030.so "$lib/build/liblbp6030.so" # after native/: must not be older than its source
+  python3 -m compileall -q --invalidation-mode unchecked-hash -s "$pkgdir" "$lib/lbp6030"
+  install -Dm644 -t "$doc" README.md docs/*.md
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
