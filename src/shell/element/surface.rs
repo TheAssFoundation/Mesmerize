@@ -894,7 +894,7 @@ impl CosmicSurface {
     }
 
     /// The process the window belongs to.
-    fn pid(&self) -> Option<u32> {
+    pub fn pid(&self) -> Option<u32> {
         match self.0.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 let surface = toplevel.wl_surface();

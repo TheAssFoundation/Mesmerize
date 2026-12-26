@@ -188,6 +188,8 @@ pub struct SurfaceThreadState {
     sustained_damage: vrr_glide::SustainedDamage,
     /// A fullscreen client has driven the refresh rate since it went fullscreen.
     fullscreen_drove: bool,
+    /// Whether the fullscreen window is a game: only a game sets the refresh rate.
+    follow: super::vrr_policy::Follow,
     /// The frame that is due for the glass sweep.
     sweep: Option<RegistrationToken>,
     /// Why the output is or is not paced, as last logged.
@@ -743,6 +745,7 @@ fn surface_thread(
         timings: Timings::new(None, None, false, target_node),
         sustained_damage: vrr_glide::SustainedDamage::new(6, Duration::from_millis(400)),
         fullscreen_drove: false,
+        follow: Default::default(),
         sweep: None,
         pace_reason: "",
         frame_callback_seq: 0,
@@ -1588,7 +1591,7 @@ impl SurfaceThreadState {
         let mut additional_frame_flags = FrameFlags::empty();
         let mut remove_frame_flags = FrameFlags::empty();
 
-        let (has_active_fullscreen, fullscreen_drives_refresh_rate, fullscreen_asks, animations_going) = {
+        let (has_active_fullscreen, fullscreen_game, fullscreen_drives_refresh_rate, fullscreen_asks, animations_going) = {
             let shell = self.shell.read();
             let animations_going = shell.animations_going();
             let output = self.mirroring.as_ref().unwrap_or(&self.output);
@@ -1596,23 +1599,28 @@ impl SurfaceThreadState {
                 let seat = shell.seats.last_active();
                 if let Some(fullscreen_surface) = workspace.get_fullscreen(seat) {
                     const _30_FPS: Duration = Duration::from_nanos(1_000_000_000 / 30);
+                    let asks = super::tearing::asks(&fullscreen_surface.surface);
+                    let game = self.follow.game(Some(&fullscreen_surface.surface), asks);
                     (
                         true,
-                        fullscreen_surface
+                        game,
+                        game && fullscreen_surface
                             .surface
                             .wl_surface()
                             .is_some_and(|surface| {
                                 recursive_frame_time_estimation(&self.clock, &surface)
                                     .is_some_and(|dur| dur <= _30_FPS)
                             }),
-                        super::tearing::asks(&fullscreen_surface.surface),
+                        asks,
                         animations_going,
                     )
                 } else {
-                    (false, false, false, animations_going)
+                    self.follow.game(None, false);
+                    (false, false, false, false, animations_going)
                 }
             } else {
-                (false, false, false, animations_going)
+                self.follow.game(None, false);
+                (false, false, false, false, animations_going)
             }
         };
 
@@ -1624,7 +1632,9 @@ impl SurfaceThreadState {
         let mut vrr = matches!(self.vrr_mode, AdaptiveSync::Force);
 
         if self.vrr_mode == AdaptiveSync::Enabled {
-            vrr = has_active_fullscreen;
+            // Not for every fullscreen window: switching VRR for a browser or a film makes many displays blink, and
+            // their uneven redraws make it flicker. Without VRR the output stays at its top rate.
+            vrr = fullscreen_game;
         }
 
         let tearing = super::tearing::Frame {
@@ -1676,13 +1686,13 @@ impl SurfaceThreadState {
         self.timings.set_vrr(vrr);
         // With VRR on, the compositor sets a steady pace and every surface
         // shows its newest frame at the next tick. Only a fullscreen client
-        // that renders frames itself (a game) sets the pace instead; once it
+        // that is a game and renders frames itself sets the pace instead; once it
         // has, it keeps it until it leaves fullscreen, so a game dipping below
         // 30 fps does not switch pacing back and forth. A static or slow
         // fullscreen window (an image, a paused or 24 fps video) is paced.
         // Mirroring gets no presentation feedback here, so it is not paced.
         self.fullscreen_drove =
-            has_active_fullscreen && (self.fullscreen_drove || fullscreen_drives_refresh_rate);
+            fullscreen_game && (self.fullscreen_drove || fullscreen_drives_refresh_rate);
         // Glass that moves by itself needs its next step drawn. A game that sets the pace is not given
         // extra frames for it: the glass moves along with the game's own.
         if let Some(wait) = crate::backend::render::glass::take_sweep()
@@ -1718,6 +1728,7 @@ impl SurfaceThreadState {
                 pacing = self.timings.pacing(),
                 reason = pace_reason,
                 fullscreen = has_active_fullscreen,
+                game = fullscreen_game,
                 "VRR pacing changed"
             );
             self.pace_reason = pace_reason;
