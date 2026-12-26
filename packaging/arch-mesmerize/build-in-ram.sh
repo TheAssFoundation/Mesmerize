@@ -17,7 +17,7 @@ trap '${STEP:+"$STEP" --protect --after 1 --usual 10 "Clearing the memory it use
 mkdir -p "$OUT.partial"
 unit=mesmerize-cosmic-hdr-build-$$
 echo "unit: $unit  work: $work"
-cp "$HERE/PKGBUILD" "$HERE/mesmerize-cosmic-hdr.install" "$work/"
+cp "$HERE/PKGBUILD" "$HERE/mesmerize-cosmic-hdr.install" "$HERE/text-outline.py" "$work/"
 mkdir -p "$work/logs"
 status=0
 ${STEP:+"$STEP" --stages build --usual 120 --log "$OUT.partial/console.log" "Preparing the build" --} \
