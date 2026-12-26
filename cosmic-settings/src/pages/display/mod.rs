@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 pub mod arrangement;
+mod auto_fsr;
 mod auto_hdr;
 mod hdr;
 mod tearing;
@@ -124,6 +125,8 @@ pub enum Message {
     ScaleChoice(usize),
     /// A change of the Auto HDR settings.
     AutoHdr(AutoHdrMessage),
+    /// Mesmerize: a change in the Auto FSR section.
+    AutoFsr(AutoFsrMessage),
     /// Let fullscreen games tear, or not.
     Tearing(bool),
     /// Turn HDR on or off for the active display.
@@ -227,6 +230,9 @@ pub struct Page {
     /// peak brightness row of that display.
     calibrate_error: Option<(String, String)>,
     /// The Auto HDR settings as stored.
+    auto_fsr: auto_fsr::Settings,
+    auto_fsr_status: auto_fsr::Status,
+    auto_fsr_installed: bool,
     auto_hdr: auto_hdr::Settings,
     /// The applications with windows on screen, as the compositor lists them.
     auto_hdr_windows: BTreeMap<String, bool>,
@@ -234,6 +240,16 @@ pub struct Page {
     auto_hdr_scopes: Vec<String>,
     /// Fullscreen games may tear.
     tearing: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum AutoFsrMessage {
+    Games(bool),
+    Media(bool),
+    /// Percent.
+    Sharpness(u32),
+    App(String, auto_fsr::Choice),
+    Reset,
 }
 
 /// A change in the Auto HDR section. Each is saved at once: the compositor follows the store.
@@ -289,6 +305,9 @@ impl Default for Page {
             icc_error: None,
             calibration: None,
             calibrate_error: None,
+            auto_fsr: auto_fsr::Settings::default(),
+            auto_fsr_status: auto_fsr::Status::default(),
+            auto_fsr_installed: false,
             auto_hdr: auto_hdr::Settings::default(),
             auto_hdr_windows: BTreeMap::new(),
             auto_hdr_scopes: Vec::new(),
@@ -348,6 +367,8 @@ impl page::Page<crate::pages::Message> for Page {
             sections.insert(display_configuration()),
             // Mesmerize: Auto HDR
             sections.insert(auto_hdr_section()),
+            // Mesmerize: Auto FSR
+            sections.insert(auto_fsr_section()),
             // Mesmerize: tearing
             sections.insert(tearing_section()),
         ])
@@ -375,6 +396,9 @@ impl page::Page<crate::pages::Message> for Page {
         self.hdr_state = hdr::load_state();
         self.icc_profiles = hdr::load_icc();
         self.tearing = tearing::load();
+        self.auto_fsr = auto_fsr::load();
+        self.auto_fsr_status = auto_fsr::status();
+        self.auto_fsr_installed = auto_fsr::installed();
         self.auto_hdr = auto_hdr::load();
         self.auto_hdr_windows = auto_hdr::open_windows();
         self.auto_hdr_scopes = vec![fl!("auto-hdr", "scope-media"), fl!("auto-hdr", "scope-all")];
@@ -820,7 +844,22 @@ impl Page {
                 return refresh_hdr_state_later();
             }
 
+            Message::AutoFsr(change) => {
+                let settings = &mut self.auto_fsr;
+                match change {
+                    AutoFsrMessage::Games(on) => settings.games = on,
+                    AutoFsrMessage::Media(on) => settings.media = on,
+                    AutoFsrMessage::Sharpness(percent) => settings.sharpness = percent.min(100),
+                    AutoFsrMessage::App(app_id, choice) => settings.choose(&app_id, choice),
+                    AutoFsrMessage::Reset => *settings = settings.recommended(),
+                }
+                auto_fsr::save(&self.auto_fsr);
+                self.auto_hdr_windows = auto_hdr::open_windows();
+                return refresh_hdr_state_later();
+            }
+
             Message::HdrStateRefresh => {
+                self.auto_fsr_status = auto_fsr::status();
                 self.hdr_state = hdr::load_state();
                 self.auto_hdr_windows = auto_hdr::open_windows();
                 self.reload_hdr();
@@ -2208,6 +2247,125 @@ pub fn auto_hdr_section() -> Section<crate::pages::Message> {
                     .push(
                         widget::button::standard(&descriptions[reset])
                             .on_press_maybe((!settings.is_recommended()).then_some(send(AutoHdrMessage::Reset))),
+                    );
+            }
+
+            content.apply(Element::from).map(pages::Message::Displays)
+        })
+}
+
+/// Mesmerize: the Auto FSR section. Two switches, games and media; every change is live.
+pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+    crate::slab!(descriptions {
+        games = fl!("auto-fsr", "games");
+        games_desc = fl!("auto-fsr", "games-desc");
+        media = fl!("auto-fsr", "media");
+        media_desc = fl!("auto-fsr", "media-desc");
+        sharpness = fl!("auto-fsr", "sharpness");
+        method = fl!("auto-fsr", "method");
+        apps = fl!("auto-hdr", "apps");
+        reset = fl!("auto-hdr", "reset");
+    });
+
+    Section::default()
+        .title(fl!("auto-fsr"))
+        .descriptions(descriptions)
+        .view::<Page>(move |_binder, page, section| {
+            let descriptions = &section.descriptions;
+            let settings = &page.auto_fsr;
+            let status = &page.auto_fsr_status;
+            let ready = page.auto_fsr_installed;
+            let spacing = cosmic::theme::spacing();
+            let switch = |on: bool, change: fn(bool) -> AutoFsrMessage| {
+                widget::toggler(on && ready)
+                    .on_toggle_maybe(ready.then_some(move |on| Message::AutoFsr(change(on))))
+            };
+
+            let mut items = list_column()
+                .add(
+                    widget::settings::item::builder(&descriptions[games])
+                        .description(&descriptions[games_desc])
+                        .control(switch(settings.games, AutoFsrMessage::Games)),
+                )
+                .add(
+                    widget::settings::item::builder(&descriptions[media])
+                        .description(&descriptions[media_desc])
+                        .control(switch(settings.media, AutoFsrMessage::Media)),
+                );
+
+            if !ready {
+                items = items.add(widget::settings::item_row(vec![
+                    text::caption(fl!("auto-fsr", "not-installed")).into(),
+                ]));
+            } else if settings.on() {
+                items = items.add(widget::settings::item(
+                    &descriptions[sharpness],
+                    auto_hdr_slider(
+                        0..=100,
+                        settings.sharpness,
+                        5,
+                        fl!("hdr", "percent", value = settings.sharpness),
+                        |percent| Message::AutoFsr(AutoFsrMessage::Sharpness(percent)),
+                    ),
+                ));
+                let size = |(w, h): (u32, u32)| format!("{w} × {h}");
+                let numbers = || {
+                    fl!(
+                        "auto-fsr",
+                        "numbers",
+                        app = status.app.clone(),
+                        source = size(status.source),
+                        target = size(status.target),
+                        ms = format!("{:.1}", status.gpu_ms)
+                    )
+                };
+                let now = match status.state.as_str() {
+                    "active" => format!("{}\n{}", fl!("auto-fsr", "active"), numbers()),
+                    "idle" => format!("{}\n{}", fl!("auto-fsr", "last"), numbers()),
+                    "native" => fl!("auto-fsr", "native", app = status.app.clone(), target = size(status.target)),
+                    "colour" => fl!("auto-fsr", "colour", app = status.app.clone()),
+                    "failed" => fl!("auto-fsr", "failed", app = status.app.clone(), reason = status.detail.clone()),
+                    _ => fl!("auto-fsr", "waiting"),
+                };
+                items = items.add(widget::settings::item(&descriptions[method], text::caption(now)));
+            }
+
+            let mut content = column::with_capacity(5).spacing(spacing.space_xs).push(items);
+            if ready && settings.on() {
+                let rows = settings.rows(&page.auto_hdr_windows);
+                let mut list = list_column();
+                if rows.is_empty() {
+                    list = list.add(widget::settings::item_row(vec![
+                        text::caption(fl!("auto-hdr", "apps-none")).into(),
+                    ]));
+                }
+                for (app_id, chosen) in rows {
+                    let buttons: [Element<'_, Message>; 3] = auto_fsr::Choice::ALL.map(|choice| {
+                        let label = match choice {
+                            auto_fsr::Choice::Automatic => fl!("auto-hdr", "app-automatic"),
+                            auto_fsr::Choice::Always => fl!("auto-hdr", "app-always"),
+                            auto_fsr::Choice::Never => fl!("auto-hdr", "app-never"),
+                        };
+                        let press = Message::AutoFsr(AutoFsrMessage::App(app_id.clone(), choice));
+                        if choice == chosen {
+                            widget::button::suggested(label).on_press(press).into()
+                        } else {
+                            widget::button::standard(label).on_press(press).into()
+                        }
+                    });
+                    list = list.add(
+                        widget::settings::item::builder(app_id)
+                            .control(widget::row::with_children(Vec::from(buttons)).spacing(spacing.space_xxs)),
+                    );
+                }
+                content = content
+                    .push(text::heading(&descriptions[apps]))
+                    .push(text::caption(fl!("auto-fsr", "apps-desc")))
+                    .push(list)
+                    .push(
+                        widget::button::standard(&descriptions[reset]).on_press_maybe(
+                            (!settings.is_recommended()).then_some(Message::AutoFsr(AutoFsrMessage::Reset)),
+                        ),
                     );
             }
 
