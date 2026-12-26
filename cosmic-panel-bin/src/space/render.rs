@@ -158,6 +158,7 @@ impl PanelSpace {
                         tracing::error!("Error waiting for sync point: {:?}", err);
                     }
                     drop(f);
+                    crate::xdg_shell_wrapper::space::never_wait_for_frame();
                     egl_surface.swap_buffers(None)?;
                 }
                 let wl_surface = self.layer.as_ref().unwrap().wl_surface();
@@ -283,6 +284,7 @@ impl PanelSpace {
                 drop(f);
                 // let mut dmg = res.damage.cloned();
 
+                crate::xdg_shell_wrapper::space::never_wait_for_frame();
                 egl_surface.swap_buffers(None)?;
 
                 for window in self.space.elements().filter_map(|w| {
@@ -356,6 +358,7 @@ impl PanelSpace {
             drop(f);
             let mut dmg = res.damage.cloned();
 
+            crate::xdg_shell_wrapper::space::never_wait_for_frame();
             p.popup.egl_surface.as_ref().unwrap().swap_buffers(dmg.as_deref_mut())?;
 
             if let Some(output) = popup_output.as_ref() {
@@ -410,6 +413,7 @@ impl PanelSpace {
             drop(f);
             let mut dmg = res.damage.cloned();
 
+            crate::xdg_shell_wrapper::space::never_wait_for_frame();
             subsurface.subsurface.egl_surface.swap_buffers(dmg.as_deref_mut())?;
 
             if let Some(output) = popup_output.as_ref() {
@@ -528,6 +532,7 @@ impl PanelSpace {
             drop(f);
             let mut dmg = res.damage.cloned();
 
+            crate::xdg_shell_wrapper::space::never_wait_for_frame();
             p.egl_surface.as_ref().unwrap().swap_buffers(dmg.as_deref_mut())?;
             let wl_surface = p.c_popup.wl_surface();
             wl_surface.frame(qh, wl_surface.clone());

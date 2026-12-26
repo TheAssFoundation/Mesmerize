@@ -198,6 +198,7 @@ impl GlobalState {
 
             _ = output_tracker.render_output(renderer, &mut f, age, &elements, *clear_color);
             drop(f);
+            crate::xdg_shell_wrapper::space::never_wait_for_frame();
             egl_surface.swap_buffers(None).unwrap();
             // FIXME: damage tracking issues on integrated graphics but not
             // nvidia self.egl_surface

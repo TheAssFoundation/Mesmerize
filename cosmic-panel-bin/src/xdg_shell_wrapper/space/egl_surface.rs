@@ -12,6 +12,19 @@ use smithay::backend::egl::native::{EGLNativeDisplay, EGLNativeSurface, EGLPlatf
 use smithay::backend::egl::{EGLError, ffi, wrap_egl_call_ptr};
 use smithay::egl_platform;
 
+/// Presenting the current surface must never block. EGL keeps the swap interval per surface and
+/// starts with 1: `eglSwapBuffers` then waits for the compositor's frame callback, which does not
+/// come while the surface is hidden. One hidden popup would stop the whole panel. Drawing is
+/// already paced by the panel's own frame callbacks.
+pub fn never_wait_for_frame() {
+    unsafe {
+        let display = ffi::egl::GetCurrentDisplay();
+        if ffi::egl::SwapInterval(display, 0) == 0 {
+            tracing::warn!("Failed to set swap interval");
+        }
+    }
+}
+
 /// Client Egl surface
 #[derive(Debug)]
 pub struct ClientEglSurface {
