@@ -14,3 +14,4 @@ cosmic-comp	https://github.com/pop-os/cosmic-comp	0681eaf68324d2afd8cac175d1e10a
 libcosmic	https://github.com/pop-os/libcosmic	3479b2fdd44c91d573628afd28888beefbb62ddc	packaging/mesmerize-cosmic-settings-daemon/mz4-local::0001-cosmic-theme-write-the-COSMIC-palette-as-a-KDE-colou.patch	upstream/libcosmic	db27c8aa60583b7f9204e85ed3459ab64e3cca02
 iced	https://github.com/pop-os/iced.git	25ad1b4fbd81c6d65758846da819f3ba0d8ead59	packaging/mesmerize-iced	upstream/libcosmic/iced	253e57315eeae52f7653213b57cab22792e2f0e4
 cosmic-notifications	https://github.com/pop-os/cosmic-notifications	ec04a74d4f68be668d4b4b1e8f6a78ea413e167c	packaging/mesmerize-cosmic-notifications	cosmic-notifications	56ccf13f01c7c1b72e7e471e249499c0f7b59482
+cosmic-osd	https://github.com/pop-os/cosmic-osd	3d8f746c02a3720a713bad0ec2fa21d280f2ed81	packaging/mesmerize-cosmic-osd	cosmic-osd	9320da7ddf044ee0b6b5a1c46e9583173ff7578a
