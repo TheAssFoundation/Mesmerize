@@ -853,12 +853,35 @@ where
             }
         });
 
-        renderer.fill_raw(Raw {
+        let text_clip = Rectangle::new(view_position, Size::new(view_w as f32, view_h as f32));
+        let text = Raw {
             buffer: terminal.buffer_weak(),
             position: view_position,
             color: Color::from_rgba(1.0, 1.0, 1.0, 1.0), // TODO
-            clip_bounds: Rectangle::new(view_position, Size::new(view_w as f32, view_h as f32)),
-        });
+            clip_bounds: text_clip,
+        };
+        if let (Some((radius, _)), Some(halo)) =
+            (crate::terminal::text_halo(), terminal.halo_weak())
+        {
+            // Mesmerize tester: the dark copy, eight directions per ring, one ring per pixel of radius.
+            let rings = radius.ceil() as i32;
+            for ring in 1..=rings {
+                let r = radius * ring as f32 / rings as f32;
+                for step in 0..8 {
+                    let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+                    renderer.fill_raw(Raw {
+                        buffer: halo.clone(),
+                        position: view_position + Vector::new(r * angle.cos(), r * angle.sin()),
+                        color: Color::BLACK,
+                        clip_bounds: text_clip,
+                    });
+                }
+            }
+            // its own layer, so the real text is certain to land on top of the outline
+            renderer.with_layer(text_clip, |renderer| renderer.fill_raw(text));
+        } else {
+            renderer.fill_raw(text);
+        }
 
         // Draw scrollbar
         if let Some((start, end)) = terminal.scrollbar() {

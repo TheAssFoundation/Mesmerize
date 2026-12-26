@@ -207,6 +207,25 @@ impl TerminalPaneGrid {
     }
 }
 
+/// Mesmerize tester for readable text on glass: `MESMERIZE_TEXT_HALO=<radius in pixels>` (try 1.5) turns on a dark
+/// outline around every glyph; `MESMERIZE_TEXT_HALO_ALPHA=<0.05..1>` sets its strength (default 0.9). Unset: nothing
+/// changes. Read once at start. Returns (radius, alpha).
+pub fn text_halo() -> Option<(f32, f32)> {
+    static HALO: std::sync::OnceLock<Option<(f32, f32)>> = std::sync::OnceLock::new();
+    *HALO.get_or_init(|| {
+        let radius: f32 = std::env::var("MESMERIZE_TEXT_HALO").ok()?.trim().parse().ok()?;
+        if !(radius > 0.0 && radius <= 8.0) {
+            return None;
+        }
+        let alpha = std::env::var("MESMERIZE_TEXT_HALO_ALPHA")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(0.9)
+            .clamp(0.05, 1.0);
+        Some((radius, alpha))
+    })
+}
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
 pub struct Metadata {
     pub bg: cosmic_text::Color,
@@ -249,6 +268,7 @@ pub struct Terminal {
     pub active_hyperlink_id: Option<String>,
     bold_font_weight: Weight,
     buffer: Arc<Buffer>,
+    halo_buffer: Option<Arc<Buffer>>,
     is_focused: bool,
     colors: Colors,
     default_attrs: Attrs<'static>,
@@ -349,6 +369,7 @@ impl Terminal {
             regex_matches: Vec::new(),
             bold_font_weight: Weight(bold_font_weight),
             buffer: Arc::new(buffer),
+            halo_buffer: None,
             colors,
             context_menu: None,
             default_attrs,
@@ -372,6 +393,11 @@ impl Terminal {
 
     pub fn buffer_weak(&self) -> Weak<Buffer> {
         Arc::downgrade(&self.buffer)
+    }
+
+    /// The dark copy of the text that is drawn around every glyph (see [`text_halo`]).
+    pub fn halo_weak(&self) -> Option<Weak<Buffer>> {
+        self.halo_buffer.as_ref().map(Arc::downgrade)
     }
 
     /// Get the internal [`Buffer`]
@@ -1012,6 +1038,27 @@ impl Terminal {
                 font_system.raw().shape_run_cache.trim(1024);
             }
         }
+
+        // Mesmerize tester: the same text once more, every glyph dark. The widget draws it shifted in a ring
+        // under the real text, which gives each letter its own outline and leaves the glass open everywhere else.
+        self.halo_buffer = text_halo().map(|(_, alpha)| {
+            let dark = cosmic_text::Color::rgba(0, 0, 0, (alpha * 255.0) as u8);
+            let mut halo = (*self.buffer).clone();
+            for line in halo.lines.iter_mut() {
+                let dark_list = {
+                    let list = line.attrs_list();
+                    let mut dark_list = AttrsList::new(&list.defaults().color(dark));
+                    for (range, attrs) in list.spans_iter() {
+                        dark_list.add_span(range.clone(), &attrs.as_attrs().color(dark));
+                    }
+                    dark_list
+                };
+                line.set_attrs_list(dark_list);
+            }
+            let mut font_system = font_system().write().unwrap();
+            halo.shape_until_scroll(font_system.raw(), true);
+            Arc::new(halo)
+        });
 
         log::debug!("buffer update {:?}", instant.elapsed());
 
