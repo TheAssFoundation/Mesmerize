@@ -732,6 +732,7 @@ auto-fsr = Auto FSR
     .sizes = { $app }: { $source } to { $target }
     .native = { $app } already runs at { $target }, so there is nothing to enlarge
     .colour = { $app } uses a color format FSR cannot take
+    .own = { $app } is the Unreal editor or a game built on this computer, which are left as they are. Choose Always below to change that.
     .failed = Unavailable for { $app }: { $reason }
     .not-installed = The FSR component is not installed.
     .apps-desc = Automatic goes by what is fullscreen. Choose Never for a game that looks better without it.

@@ -2324,6 +2324,7 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
                     "idle" => format!("{}\n{}", fl!("auto-fsr", "last"), numbers()),
                     "native" => fl!("auto-fsr", "native", app = status.app.clone(), target = size(status.target)),
                     "colour" => fl!("auto-fsr", "colour", app = status.app.clone()),
+                    "own" => fl!("auto-fsr", "own", app = status.app.clone()),
                     "failed" => fl!("auto-fsr", "failed", app = status.app.clone(), reason = status.detail.clone()),
                     _ => fl!("auto-fsr", "waiting"),
                 };
