@@ -437,6 +437,7 @@ impl PanelSpace {
         // render to overflow_popup
         if let Some((p, section)) = self.overflow_popup.as_mut().filter(|(p, _)| {
             p.dirty
+                && p.has_frame
                 && p.egl_surface.is_some()
                 && p.state.is_none()
                 && p.c_popup.wl_surface().is_alive()
@@ -536,12 +537,21 @@ impl PanelSpace {
             p.egl_surface.as_ref().unwrap().swap_buffers(dmg.as_deref_mut())?;
             let wl_surface = p.c_popup.wl_surface();
             wl_surface.frame(qh, wl_surface.clone());
-            p.dirty = false;
             wl_surface.commit();
-        }
+            p.dirty = false;
+            p.has_frame = false;
 
-        if self.overflow_popup.as_ref().is_some_and(|p| p.0.c_popup.wl_surface().is_alive()) {
-            self.update_hidden_applet_frame();
+            // The applets shown here may draw again once per frame that is really painted. Asking them on every pass,
+            // and laying the panel out again each time, kept the panel and its applets busy while the popup was open.
+            if let Some(output) = popup_output.as_ref() {
+                for e in space.elements() {
+                    if let PopupMappedInternal::Window(w) = e {
+                        w.send_frame(output, Duration::from_millis(time as u64), throttle, |_, _| {
+                            Some(output.clone())
+                        });
+                    }
+                }
+            }
         }
 
         Ok(())

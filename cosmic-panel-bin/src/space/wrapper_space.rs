@@ -1666,6 +1666,10 @@ impl WrapperSpace for PanelSpace {
             self.popups.iter_mut().find(|p| surface == p.popup.c_popup.wl_surface())
         {
             p.popup.has_frame = true;
+        } else if let Some((p, _)) =
+            self.overflow_popup.as_mut().filter(|(p, _)| surface == p.c_popup.wl_surface())
+        {
+            p.has_frame = true;
         }
     }
 
