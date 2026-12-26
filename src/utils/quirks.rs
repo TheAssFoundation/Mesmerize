@@ -5,6 +5,11 @@ use smithay::{
     output::Output,
 };
 
+/// Layer surfaces that fill the output as a backdrop: the plain wallpaper (cosmic-bg) and the desktop icons
+/// (cosmic-files-applet). They stay beneath everything else on their own layer, whoever was started last; otherwise the
+/// wallpaper hides a video wallpaper, and the invisible icon surface takes the clicks meant for desktop widgets.
+pub const BACKDROP_NAMESPACES: [&str; 2] = ["wallpaper", "cosmic-files-applet"];
+
 /// Layer shell namespace used by `cosmic-workspaces`
 // TODO: Avoid special case, or add protocol to expose required behavior
 pub const WORKSPACE_OVERVIEW_NAMESPACE: &str = "cosmic-workspace-overview";

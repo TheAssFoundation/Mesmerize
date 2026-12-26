@@ -20,7 +20,7 @@ use crate::{
     utils::{
         geometry::*,
         prelude::OutputExt,
-        quirks::{WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
+        quirks::{BACKDROP_NAMESPACES, WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
     },
     wayland::protocols::{session_lock_layer::layer_show_on_lock, workspace::WorkspaceHandle},
 };
@@ -518,11 +518,13 @@ fn layer_surfaces(
     // we want to avoid deadlocks on the layer-map in callbacks, so we need to clone the layer surfaces
     let layers = {
         let layer_map = layer_map_for_output(output);
-        layer_map
+        let mut layers = layer_map
             .layers_on(layer)
             .rev()
             .map(|s| (s.clone(), layer_map.layer_geometry(s).unwrap()))
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        layers.sort_by_key(|(s, _)| BACKDROP_NAMESPACES.contains(&s.namespace()));
+        layers
     };
 
     layers
