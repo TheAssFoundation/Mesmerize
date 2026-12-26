@@ -7,7 +7,8 @@ the two is missing or looks different, so a build never silently loses the outli
 
 The font's table MzOl holds the outline colour (4 bytes) and for every glyph the number of its outline glyph (2 bytes,
 0 = none). All outlines of a text are drawn first, then all letters, so no outline ever covers a letter. Fonts without
-the table are drawn as before.
+the table are drawn as before. Letters about as dark (or as light) as the outline get none: black text on an accent
+button would only turn into a blob.
 """
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ fn outline_of(
     font_system: &mut cosmic_text::FontSystem,
     font: &mut Option<(cosmic_text::fontdb::ID, Vec<u8>)>,
     key: &cosmic_text::CacheKey,
+    text: [u8; 3],
 ) -> Option<(u16, [u8; 3])> {
     if font.as_ref().is_none_or(|(id, _)| *id != key.font_id) {
         let table = font_system
@@ -28,9 +30,14 @@ fn outline_of(
         *font = Some((key.font_id, table));
     }
     let (_, table) = font.as_ref()?;
+    let outline = [*table.first()?, *table.get(1)?, *table.get(2)?];
+    let luma = |[r, g, b]: [u8; 3]| (299 * i32::from(r) + 587 * i32::from(g) + 114 * i32::from(b)) / 1000;
+    if (luma(outline) - luma(text)).abs() < 48 {
+        return None;
+    }
     let at = 4 + 2 * usize::from(key.glyph_id);
     let glyph = u16::from_be_bytes([*table.get(at)?, *table.get(at + 1)?]);
-    (glyph != 0).then(|| (glyph, [table[0], table[1], table[2]]))
+    (glyph != 0).then_some((glyph, outline))
 }
 '''
 
@@ -57,9 +64,13 @@ CRYOGLYPH = [
 
                     let mut outline_color = None;
                     if outline {
-                        let Some((id, color)) =
-                            outline_of(font_system, &mut outline_font, &physical_glyph.cache_key)
-                        else {
+                        let text = glyph.color_opt.unwrap_or(text_area.default_color);
+                        let Some((id, color)) = outline_of(
+                            font_system,
+                            &mut outline_font,
+                            &physical_glyph.cache_key,
+                            [text.r(), text.g(), text.b()],
+                        ) else {
                             continue;
                         };
                         physical_glyph.cache_key.glyph_id = id;
@@ -102,10 +113,12 @@ TINY_SKIA = [
             let mut glyph_color =
                 glyph.color_opt.map(from_color).unwrap_or(color);
             if outline {
+                let [r, g, b, _] = glyph_color.into_rgba8();
                 let Some((id, [r, g, b])) = outline_of(
                     font_system,
                     &mut outline_font,
                     &physical_glyph.cache_key,
+                    [r, g, b],
                 ) else {
                     continue;
                 };
