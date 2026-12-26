@@ -542,7 +542,8 @@ mod status {
         let mut last = LAST.lock().unwrap();
         if let Some(Last { at, app: last_app, now: last_now, .. }) = last.as_ref() {
             let same = std::mem::discriminant(last_now) == std::mem::discriminant(&now) && last_app == app;
-            if same && (*last_now == now || at.elapsed() < Duration::from_secs(2)) {
+            let first_time = matches!(last_now, Now::Active { gpu_ms, .. } if *gpu_ms <= 0.0);
+            if same && (*last_now == now || !first_time && at.elapsed() < Duration::from_secs(2)) {
                 return;
             }
             // a second fullscreen window at its own size does not hide that another one is being upscaled
