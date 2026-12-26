@@ -74,6 +74,9 @@ where
 
     fn destroyed(&self, state: &mut D, _client_id: ClientId, xdg_popup: &XdgPopup) {
         self.alive_tracker.destroy_notify();
+        if let Some(hook) = &self.popup_hook {
+            compositor::remove_pre_commit_hook(&self.wl_surface, hook);
+        }
 
         // remove this surface from the known ones (as well as any leftover dead surface)
         if let Some(index) = state

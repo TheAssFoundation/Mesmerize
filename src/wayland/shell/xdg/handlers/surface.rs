@@ -137,6 +137,7 @@ where
                         wm_base: self.wm_base.clone(),
                         decoration: Default::default(),
                         dialog: Default::default(),
+                        popup_hook: None,
                         alive_tracker: Default::default(),
                     },
                 );
@@ -187,8 +188,8 @@ where
 
                 self.has_active_role.store(true, Ordering::Release);
 
-                let initial = compositor::with_states(surface, |states| {
-                    let inserted = states.data_map.insert_if_missing_threadsafe(|| {
+                compositor::with_states(surface, |states| {
+                    states.data_map.insert_if_missing_threadsafe(|| {
                         Mutex::new(XdgPopupSurfaceRoleAttributes::default())
                     });
                     *states
@@ -197,15 +198,13 @@ where
                         .unwrap()
                         .lock()
                         .unwrap() = attributes;
-                    inserted
                 });
 
-                if initial {
-                    compositor::add_pre_commit_hook::<D, _>(
-                        surface,
-                        super::super::PopupSurface::pre_commit_hook,
-                    );
-                }
+                // The surface can outlive this role object and acquire a new popup later.
+                let hook = compositor::add_pre_commit_hook::<D, _>(
+                    surface,
+                    super::super::PopupSurface::pre_commit_hook,
+                );
 
                 let popup = data_init.init(
                     id,
@@ -215,6 +214,7 @@ where
                         wm_base: self.wm_base.clone(),
                         decoration: Default::default(),
                         dialog: Default::default(),
+                        popup_hook: Some(hook),
                         alive_tracker: Default::default(),
                     },
                 );
@@ -341,6 +341,7 @@ where
 /// User data of xdg toplevel surface
 #[derive(Debug)]
 pub struct XdgShellSurfaceUserData {
+    pub(crate) popup_hook: Option<compositor::HookId>,
     pub(crate) wl_surface: wl_surface::WlSurface,
     pub(crate) wm_base: xdg_wm_base::XdgWmBase,
     pub(crate) xdg_surface: xdg_surface::XdgSurface,
