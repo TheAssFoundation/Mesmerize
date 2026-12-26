@@ -20,6 +20,7 @@
 # or APP_ARGS (a shell-quoted argument list, e.g. for cosmic-term: "-e python3 /path/driver.py").
 # SEED may replace the stub systemctl in $S/bin (first in PATH) or add other stubs there.
 set -euo pipefail
+ALIVE='Running the private desktop test'; . "$(dirname "$(readlink -f "$0")")/alive.sh"
 COMP=$(readlink -f "$1"); SETTINGS=$(readlink -f "$2"); SHOT=$(readlink -f "$3"); EIPTR=$(readlink -f "$4")
 STEPS=$(readlink -f "$5"); OUT=$6
 W=${OUT_W:-1280}; H=${OUT_H:-3200}; XN=${XDISPLAY_NUM:-88}; PAGE=${PAGE:-appearance}

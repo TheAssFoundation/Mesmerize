@@ -18,6 +18,7 @@
 # cosmic-settings does, and captures the output with the cursor
 # (ext-image-copy-capture paint_cursors) before, during and after.
 set -euo pipefail
+ALIVE='Running the pointer test'; . "$(dirname "$(readlink -f "$0")")/alive.sh"
 COMP=$(readlink -f "$1"); SHOT=$(readlink -f "$2"); EIPTR=$(readlink -f "$3"); OUT=$4
 AFTER_FRAMES=${AFTER_FRAMES:-12}; CLIENT=${CLIENT:-}; PTR_X=${PTR_X:-640}; PTR_Y=${PTR_Y:-400}
 FROM=${FROM_THEME:-Adwaita}; TO=${TO_THEME:-capitaine-cursors-light}; XN=${XDISPLAY_NUM:-87}

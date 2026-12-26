@@ -11,18 +11,21 @@ REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 OUT=${1:?usage: build-in-ram.sh OUTDIR}
 [ ! -e "$OUT" ] || { echo "refusing: $OUT exists" >&2; exit 1; }
 work=$(mktemp -d /dev/shm/mesmerize-cosmic-hdr-build.XXXXXX)
-trap 'rm -rf -- "$work"' EXIT
+trap '${STEP:+"$STEP" --protect --after 1 --usual 10 "Clearing the memory it used" --} rm -rf -- "$work" || rm -rf -- "$work"' EXIT
+. "$HERE/alive.sh"      # sets STEP; every phase of the build becomes a line of its own
 [ "$(findmnt -T "$work" -n -o FSTYPE)" = tmpfs ] || { echo "$work is not tmpfs" >&2; exit 1; }
 mkdir -p "$OUT.partial"
 unit=mesmerize-cosmic-hdr-build-$$
 echo "unit: $unit  work: $work"
 cp "$HERE/PKGBUILD" "$HERE/mesmerize-cosmic-hdr.install" "$work/"
+mkdir -p "$work/logs"
 status=0
+${STEP:+"$STEP" --stages build --usual 120 --log "$OUT.partial/console.log" "Preparing the build" --} \
 systemd-run --user --scope --unit="$unit" -q -p MemoryHigh=44G -p MemoryMax=51G -p MemorySwapMax=16G \
   /usr/bin/env -i PATH=/usr/bin:/bin TERM=dumb LANG=C.UTF-8 \
     HOME="$work/home" XDG_CACHE_HOME="$work/home/.cache" XDG_CONFIG_HOME="$work/home/.config" \
     XDG_DATA_HOME="$work/home/.local/share" XDG_STATE_HOME="$work/home/.local/state" \
-    TMPDIR="$work/tmp" CARGO_HOME="$work/cargo" CARGO_BUILD_JOBS=4 GIT_TERMINAL_PROMPT=0 \
+    TMPDIR="$work/tmp" CARGO_HOME="$work/cargo" CARGO_BUILD_JOBS=4 CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80 GIT_TERMINAL_PROMPT=0 \
     BUILDDIR="$work/build" SRCDEST="$work/srcdest" PKGDEST="$work/pkgdest" LOGDEST="$work/logs" \
     COSMIC_HDR_REPO="file://$REPO" WORK="$work" \
   /usr/bin/bash -se <<'BUILD' || status=$?
@@ -30,7 +33,7 @@ set -euo pipefail
 mkdir -p "$HOME" "$TMPDIR" "$CARGO_HOME" "$BUILDDIR" "$SRCDEST" "$PKGDEST" "$LOGDEST"
 cd "$WORK"
 start=$(date +%s)
-makepkg --cleanbuild --log --noconfirm > "$LOGDEST/makepkg-console.log" 2>&1
+makepkg --cleanbuild --log --noconfirm 2>&1 | tee "$LOGDEST/makepkg-console.log"
 echo "makepkg seconds: $(( $(date +%s) - start ))" > "$LOGDEST/timing.txt"
 src="$BUILDDIR/mesmerize-cosmic-hdr/src"
 export PKG_CONFIG_PATH="$src/ldi-prefix/lib/pkgconfig"
@@ -38,7 +41,8 @@ export RUSTFLAGS="-L native=$src/ldi-prefix/lib"
 cd "$src/cosmic-hdr"
 for suite in cpu mesa; do
   t=$(date +%s); rc=0
-  sh packaging/ci/test-hdr.sh "$suite" > "$LOGDEST/test-hdr-$suite.log" 2>&1 || rc=$?
+  echo "mesmerize-step: Testing the compositor ($suite)"
+  sh packaging/ci/test-hdr.sh "$suite" 2>&1 | tee "$LOGDEST/test-hdr-$suite.log" || rc=$?
   echo "test-hdr $suite exit $rc seconds $(( $(date +%s) - t ))" >> "$LOGDEST/timing.txt"
 done
 BUILD

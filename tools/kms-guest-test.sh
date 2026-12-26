@@ -10,6 +10,7 @@
 # paces its frames through Mesa with fifo, commit timing and tearing control.
 # vkms has no variable refresh rate and no tearing flips; those need a real display.
 set -euo pipefail
+ALIVE='Testing the compositor in a guest'; . "$(dirname "$(readlink -f "$0")")/../packaging/arch-mesmerize/alive.sh"
 comp=$(readlink -f "$1") client=$(readlink -f "$2") out=$(readlink -m "$3") r=${QEMU_ROOT:-}
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 2; }
 w=$(mktemp -d /dev/shm/kms-guest.XXXXXX); pids=()

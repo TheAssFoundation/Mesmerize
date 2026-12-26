@@ -3,6 +3,7 @@
 # Run from a checkout assembled by fetch-sources.sh. Keep the hardware
 # tests separate so an unavailable render node never counts as a pass.
 set -eu
+ALIVE='Running the HDR tests'; . "$(dirname "$(readlink -f "$0")")/../arch-mesmerize/alive.sh"
 cd "$(dirname "$(readlink -f "$0")")/../.."
 
 case ${1:-} in
