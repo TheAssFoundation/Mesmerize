@@ -6,7 +6,16 @@ set -euo pipefail
 unset CARGO_TARGET_DIR
 n=${1:?package folder under packaging/}; M=$(cd "$(dirname "$0")/.." && pwd); S=$M/packaging/$n
 V=$(sed -n 's/^pkgver=//p' "$S/PKGBUILD"); R=$(sed -n 's/^pkgrel=//p' "$S/PKGBUILD"); D=$M/dist-local/$n-$V-$R
-test ! -e "$D"; mkdir -p /tmp/opencode "$D"
+test ! -e "$D"
+# One package build at a time on this machine: builds through this script wait for each other (the lock is let go by
+# the kernel when the script ends, however it ends). MESMERIZE_BUILD_LOCK=0 skips it. Who holds it: cat the file.
+L=${XDG_RUNTIME_DIR:-/tmp}/mesmerize-build.lock
+if [ "${MESMERIZE_BUILD_LOCK:-1}" != 0 ]; then
+  exec 9>>"$L"
+  flock -n 9 || { echo "waiting for another build: $(cat "$L" 2>/dev/null | tail -1)"; flock 9; }
+  echo "$n-$V-$R pid $$ since $(date +%T)" > "$L"
+fi
+mkdir -p /tmp/opencode "$D"
 w=$(mktemp -d "/dev/shm/mz-pkg-$n.XXXXXX"); trap 'rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE)" = tmpfs ]
 mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; find -L "$S" -maxdepth 1 -type f -exec cp {} "$w/pkgb/" \;
