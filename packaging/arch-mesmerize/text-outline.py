@@ -5,6 +5,8 @@ Usage: text-outline.py FOLDER...   patches every copy of cryoglyph (graphics car
 renderer below the folders, normally the private CARGO_HOME of a package build after `cargo fetch`. Fails when one of
 the two is missing or looks different, so a build never silently loses the outline.
 
+It also keeps programs with the software renderer from crashing when a display changes its scale (RESIZE below).
+
 The font's table MzOl holds the outline colour (4 bytes) and for every glyph the number of its outline glyph (2 bytes,
 0 = none). All outlines of a text are drawn first, then all letters, so no outline ever covers a letter. Fonts without
 the table are drawn as before. Letters about as dark (or as light) as the outline get none: black text on an accent
@@ -133,16 +135,51 @@ TINY_SKIA = [
 ]
 
 
-def patch(path, edits):
+# A second, unrelated repair of the same file set, here because every recipe already runs this script: iced's software
+# renderer ended the whole program ("Create pixel map") when the scale or size of a display changed between two frames.
+RESIZE = [
+    ('''    let physical_size = viewport.physical_size();
+
+    let mut buffer = surface
+''', '''    let physical_size = viewport.physical_size();
+
+    // Mesmerize: nothing can be drawn into an empty surface; skip the frame.
+    if physical_size.width == 0 || physical_size.height == 0 {
+        return Ok(());
+    }
+
+    let mut buffer = surface
+'''),
+    ('''        let mut pixels = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut buffer),
+            physical_size.width,
+            physical_size.height,
+        )
+        .expect("Create pixel map");
+''', '''        // Mesmerize: while the scale or size of an output changes, the buffer can still have the
+        // old size for a frame. That is not a reason to panic: report the surface as outdated, the
+        // caller configures it for the new size and draws again.
+        let Some(mut pixels) = tiny_skia::PixmapMut::from_bytes(
+            bytemuck::cast_slice_mut(&mut buffer),
+            physical_size.width,
+            physical_size.height,
+        ) else {
+            return Err(compositor::SurfaceError::Outdated);
+        };
+'''),
+]
+
+
+def patch(path, edits, helper=HELPER, done="outline_of", what="text outline"):
     text = path.read_text()
-    if "outline_of" in text:
+    if done in text:
         return print("already patched:", path)
     for old, new in edits:
         if text.count(old) != 1:
             sys.exit(f"{path}: looks different from what this patch knows")
         text = text.replace(old, new)
-    path.write_text(text + HELPER)
-    print("text outline:", path)
+    path.write_text(text + helper)
+    print(f"{what}:", path)
 
 
 found = {"cryoglyph": 0, "tiny_skia": 0}
@@ -155,6 +192,7 @@ for folder in map(Path, sys.argv[1:]):
             found["cryoglyph"] += 1
     for path in folder.rglob("tiny_skia/src/text.rs"):
         patch(path, TINY_SKIA)
+        patch(path.parent / "window/compositor.rs", RESIZE, "", "Mesmerize: while the scale", "no crash on resize")
         found["tiny_skia"] += 1
 if not all(found.values()):
     sys.exit(f"not every renderer was found: {found}")
