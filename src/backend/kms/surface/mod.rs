@@ -15,7 +15,7 @@ use crate::{
     utils::prelude::*,
     wayland::{
         handlers::{
-            compositor::recursive_frame_time_estimation,
+            compositor::{last_commit, recursive_frame_time_estimation},
             image_copy_capture::{FrameHolder, PendingImageCopyData, SessionData, submit_buffer},
         },
         protocols::color_management::refresh_preferred,
@@ -190,6 +190,9 @@ pub struct SurfaceThreadState {
     fullscreen_drove: bool,
     /// Whether the fullscreen window is a game: only a game sets the refresh rate.
     follow: super::vrr_policy::Follow,
+    /// The last frame of the game that sets the refresh rate, and the redraw that waits for its next one.
+    game_commit: Option<Time<Monotonic>>,
+    over_game: Option<RegistrationToken>,
     /// The frame that is due for the glass sweep.
     sweep: Option<RegistrationToken>,
     /// Why the output is or is not paced, as last logged.
@@ -746,6 +749,8 @@ fn surface_thread(
         sustained_damage: vrr_glide::SustainedDamage::new(6, Duration::from_millis(400)),
         fullscreen_drove: false,
         follow: Default::default(),
+        game_commit: None,
+        over_game: None,
         sweep: None,
         pace_reason: "",
         frame_callback_seq: 0,
@@ -819,7 +824,23 @@ fn surface_thread(
                 if state.sustained_damage.note(now) {
                     state.timings.note_activity(now);
                 }
-                state.queue_redraw(false);
+                match state.wait_for_game() {
+                    None => state.queue_redraw(false),
+                    Some(_) if state.over_game.is_some() => {}
+                    Some(wait) => {
+                        state.over_game = state
+                            .loop_handle
+                            .insert_source(Timer::from_duration(wait), |_, _, state| {
+                                state.over_game = None;
+                                state.queue_redraw(false);
+                                TimeoutAction::Drop
+                            })
+                            .ok();
+                        if state.over_game.is_none() {
+                            state.queue_redraw(false);
+                        }
+                    }
+                }
             }
             Event::Msg(ThreadCommand::UpdateMirroring(mirroring_output)) => {
                 state.update_mirroring(mirroring_output);
@@ -1466,6 +1487,24 @@ impl SurfaceThreadState {
         self.send_frame_callbacks();
     }
 
+    /// How long a redraw that did not come from the game has to wait, while a game sets the refresh rate.
+    fn wait_for_game(&mut self) -> Option<Duration> {
+        if !self.fullscreen_drove || !self.timings.vrr() {
+            return None;
+        }
+        let shell = self.shell.read();
+        let output = self.mirroring.as_ref().unwrap_or(&self.output);
+        let (_, workspace) = shell.workspaces.active(output)?;
+        let surface = workspace
+            .get_fullscreen(shell.seats.last_active())?
+            .surface
+            .wl_surface()?
+            .into_owned();
+        let commit = last_commit(&surface);
+        let drew = mem::replace(&mut self.game_commit, commit) != commit;
+        super::vrr_policy::wait_for_game(drew, recursive_frame_time_estimation(&self.clock, &surface))
+    }
+
     fn queue_redraw(&mut self, force: bool) {
         let Some(_compositor) = self.compositor.as_mut() else {
             return;
@@ -1562,6 +1601,10 @@ impl SurfaceThreadState {
             return Ok(());
         };
         let latched = self.clock.now();
+        // this frame shows whatever was waiting for one
+        if let Some(waiting) = self.over_game.take() {
+            self.loop_handle.remove(waiting);
+        }
 
         let render_node = render_node_for_output(
             self.mirroring.as_ref().unwrap_or(&self.output),

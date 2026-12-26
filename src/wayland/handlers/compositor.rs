@@ -159,6 +159,26 @@ pub fn recursive_frame_time_estimation(
     overall_estimate
 }
 
+/// When a window last committed, its subsurfaces included. Its popups are not part of it.
+pub fn last_commit(surface: &WlSurface) -> Option<Time<Monotonic>> {
+    let mut last: Option<Time<Monotonic>> = None;
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |_, data, _| {
+            let commit = data.data_map.get::<Mutex<FrametimeData>>().and_then(|data| data.lock().unwrap().last_commit);
+            if let Some(commit) = commit
+                && last.is_none_or(|last| Duration::from(commit) > Duration::from(last))
+            {
+                last = Some(commit);
+            }
+        },
+        |_, _, _| true,
+    );
+    last
+}
+
 pub fn frame_time_filter_fn(states: &SurfaceData) -> Kind {
     let clock = Clock::<Monotonic>::new();
     const _20_FPS: Duration = Duration::from_nanos(1_000_000_000 / 20);

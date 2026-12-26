@@ -13,7 +13,6 @@
 //! game comes or goes, never with a modeset, so it needs `Supported`. It is
 //! never turned into On or Off behind the caller's back: a request that can
 //! not be met is refused with its reason.
-
 //!
 //! Only a game sets the refresh rate (see [`Follow`]). A browser, a film or a menu in fullscreen redraws at uneven
 //! times, and many displays (TVs above all) change their brightness with the refresh rate: that is the flicker people
@@ -29,7 +28,7 @@ use smithay::{
         compositor::with_states, content_type::ContentTypeSurfaceCachedState, seat::WaylandFocus,
     },
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 pub const OVERRIDE_ENV: &str = "MESMERIZE_VRR_TOGGLE_REQUIRES_MODESET";
 
@@ -226,6 +225,18 @@ impl Follow {
     }
 }
 
+/// How long something drawn over a game that sets the refresh rate (its menu, a tooltip, the pointer) waits for the
+/// game's next frame, to be shown together with it. Shown at once it would be a frame of its own between two of the
+/// game's: the display would hold them for uneven times, which is seen as flicker, most of all in dark scenes.
+/// `None`: show it now. The game drew something itself, or it is slow or stopped and nothing would come soon.
+pub fn wait_for_game(game_drew: bool, game_frame: Option<Duration>) -> Option<Duration> {
+    const SLOWEST: Duration = Duration::from_nanos(1_000_000_000 / 30);
+    if game_drew {
+        return None;
+    }
+    game_frame.filter(|frame| *frame <= SLOWEST).map(|frame| frame * 3 / 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +312,44 @@ mod tests {
         assert_eq!(mode_name(Force), "true");
         assert_eq!(mode_name(Enabled), "automatic");
         assert_eq!(mode_name(Disabled), "false");
+    }
+
+    #[test]
+    fn what_is_drawn_over_a_game_waits_for_its_next_frame() {
+        let ms = Duration::from_millis;
+        assert_eq!(wait_for_game(true, Some(ms(10))), None, "the game's own frame is shown at once");
+        assert_eq!(wait_for_game(false, Some(ms(10))), Some(ms(15)));
+        assert_eq!(wait_for_game(false, Some(ms(33))), Some(Duration::from_micros(49_500)));
+        // a loading screen or a frozen game must not hold up the pointer
+        assert_eq!(wait_for_game(false, Some(ms(40))), None);
+        assert_eq!(wait_for_game(false, Some(Duration::MAX)), None);
+        assert_eq!(wait_for_game(false, None), None);
+    }
+
+    /// A 60 fps game with a pointer moved 500 times a second: frames are shown when the game draws, never in between.
+    #[test]
+    fn a_moving_pointer_adds_no_frames_between_those_of_a_game() {
+        let (game, mut shown, mut timer, mut last_game) = (16_667u64, Vec::new(), None::<u64>, 0u64);
+        for t in (0..2_000_000u64).step_by(1) {
+            let drew = t % game == 0;
+            if drew {
+                last_game = t;
+            }
+            if drew || t % 2_000 == 0 {
+                match wait_for_game(drew, Some(Duration::from_micros(game.max(t - last_game)))) {
+                    None => {
+                        timer = None;
+                        shown.push(t);
+                    }
+                    Some(wait) => timer = timer.or(Some(t + wait.as_micros() as u64)),
+                }
+            }
+            if timer == Some(t) {
+                timer = None;
+                shown.push(t);
+            }
+        }
+        assert!(shown.windows(2).all(|w| w[1] - w[0] == game), "{:?}", &shown[..8]);
     }
 
     #[test]
