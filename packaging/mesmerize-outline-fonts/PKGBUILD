@@ -1,0 +1,41 @@
+# Outlined system fonts: Open Sans and Noto Sans Mono with a dark (or white) outline around every letter, the letters
+# themselves in the program's own text colour. Built from the installed Arch fonts by build.py.
+pkgname=mesmerize-outline-fonts
+pkgver=0.1.0
+pkgrel=2
+pkgdesc='Mesmerize Sans Outline and Mesmerize Mono Outline: system fonts readable on any background'
+arch=(any)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(OFL-1.1)
+makedepends=(python-fonttools ttf-opensans noto-fonts)
+_whl=skia_pathops-0.9.2-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+source=(build.py build-all.sh COPYRIGHT
+        "$_whl::https://files.pythonhosted.org/packages/b4/20/711d733b252696aedd78175e0f60acd42299de680d5a50a2750b96578841/$_whl")
+noextract=("$_whl")
+sha256sums=(SKIP SKIP SKIP
+            d94c18a60b1e56910240a65dcc841cca37067f6432a4881d20baff17b6d77915)
+
+build() {
+  mkdir -p py && bsdtar -xf "$_whl" -C py      # skia-pathops (BSD), used while building only; not in Arch's repositories
+  PYTHONPATH=$srcdir/py bash build-all.sh fonts
+}
+
+check() {
+  [ "$(ls fonts/*.ttf | wc -l)" = 24 ]
+  python - <<'PY'
+import glob
+from fontTools.ttLib import TTFont
+for path in glob.glob("fonts/*.ttf"):
+    font = TTFont(path)
+    assert font["COLR"].version == 1, path                       # version 0 turns COSMIC programs' text grey
+    assert bool(font["post"].isFixedPitch) == ("Mono" in path), path
+    letter, halo = font["glyf"]["o"], font["glyf"]["o.halo"]
+    assert letter.yMin <= halo.yMin and letter.yMax >= halo.yMax, path   # Qt cuts the outline off otherwise
+PY
+}
+
+package() {
+  install -Dm644 -t "$pkgdir/usr/share/fonts/mesmerize-outline" fonts/*.ttf
+  install -Dm644 COPYRIGHT "$pkgdir/usr/share/licenses/$pkgname/COPYRIGHT"
+  install -Dm644 /usr/share/licenses/ttf-opensans/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}
