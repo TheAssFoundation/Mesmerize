@@ -1,0 +1,106 @@
+diff --git a/src/subscriptions/applet.rs b/src/subscriptions/applet.rs
+index a2ae672..a5ee75d 100644
+--- a/src/subscriptions/applet.rs
++++ b/src/subscriptions/applet.rs
+@@ -116,7 +116,7 @@ impl NotificationsSocket {
+ }
+ 
+ pub struct NotificationsApplet {
+-    tx: Sender<Input>,
++    pub(super) tx: Sender<Input>,
+ }
+ 
+ #[interface(name = "com.system76.NotificationsApplet")]
+diff --git a/src/subscriptions/notifications.rs b/src/subscriptions/notifications.rs
+index 8ee7483..b31f46e 100644
+--- a/src/subscriptions/notifications.rs
++++ b/src/subscriptions/notifications.rs
+@@ -207,6 +207,7 @@ impl Machine<Waiting> {
+                             continue;
+                         };
+                         let mut iface = iface_ref.get_mut().await;
++                        iface.2.retain(|peer| !peer.is_closed());
+                         iface.2.push(c);
+                     }
+                     Input::AppletActivated { id, action } => {
+@@ -375,6 +376,9 @@ impl Notifications {
+         if !n.transient() {
+             let mut new_conns = Vec::with_capacity(self.2.len());
+             for c in self.2.drain(..) {
++                if c.is_closed() {
++                    continue;
++                }
+                 let object_server = c.object_server();
+                 let Ok(Ok(iface_ref)) = tokio::time::timeout(
+                     tokio::time::Duration::from_millis(100),
+@@ -405,6 +409,18 @@ impl Notifications {
+                 )
+                 .await
+                 {
++                    Ok(Err(zbus::Error::InputOutput(err)))
++                        if matches!(
++                            err.kind(),
++                            std::io::ErrorKind::BrokenPipe
++                                | std::io::ErrorKind::ConnectionReset
++                                | std::io::ErrorKind::NotConnected
++                                | std::io::ErrorKind::UnexpectedEof
++                        ) =>
++                    {
++                        tracing::debug!("Removing disconnected notification applet: {err}");
++                        continue;
++                    }
+                     Ok(Err(err)) => error!("Failed to notify applet of notification {}", err),
+                     Err(err) => error!("Failed to notify applet of notification {}", err),
+                     Ok(_) => {}
+@@ -462,3 +478,51 @@ impl Notifications {
+         reason: u32,
+     ) -> zbus::Result<()>;
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use futures::StreamExt;
++    use std::time::Duration;
++
++    async fn pair(tx: Sender<Input>) -> (Connection, Connection, std::os::unix::net::UnixStream) {
++        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
++        a.set_nonblocking(true).unwrap();
++        b.set_nonblocking(true).unwrap();
++        let control = b.try_clone().unwrap();
++        let server = ConnectionBuilder::unix_stream(a)
++            .p2p()
++            .server(zbus::Guid::generate())
++            .serve_at(
++                "/com/system76/NotificationsApplet",
++                NotificationsApplet { tx },
++            );
++        let client = ConnectionBuilder::unix_stream(b).p2p();
++        let (a, b) = tokio::try_join!(server.build(), client.build()).unwrap();
++        (a, b, control)
++    }
++
++    #[tokio::test]
++    async fn prune_closed_peers_and_keep_delivering() {
++        let (tx, _rx) = channel(32);
++        let (live, client, _control) = pair(tx.clone()).await;
++        let mut messages = zbus::MessageStream::from(&client);
++        let mut daemon = Notifications(tx.clone(), NonZeroU32::MIN, vec![live]);
++        for i in 1..=10 {
++            let (dead, _peer, socket) = pair(tx.clone()).await;
++            socket.shutdown(std::net::Shutdown::Both).unwrap();
++            daemon.2.insert(0, dead);
++            let id = daemon
++                .notify("test", 0, "", "test", "", vec![], HashMap::new(), 500)
++                .await;
++            assert_eq!(id, i);
++            assert_eq!(daemon.2.len(), 1);
++            let signal = tokio::time::timeout(Duration::from_secs(2), messages.next())
++                .await
++                .unwrap()
++                .unwrap()
++                .unwrap();
++            assert_eq!(signal.header().member().unwrap().as_str(), "Notify");
++        }
++    }
++}
