@@ -6,7 +6,7 @@
   controls.py mute|bluetooth|hdr|dnd|wallpaper    switch it over
 Nothing is polled: PipeWire, BlueZ, NetworkManager, Flux and the settings files report changes.
 """
-import json, os, re, subprocess, sys
+import functools, json, os, re, subprocess, sys
 from pathlib import Path
 from gi.repository import Gio, GLib
 
@@ -42,10 +42,12 @@ def call(bus, name, path, iface, method, args=None):
         return None
 
 
+@functools.cache  # GLib drops a bus nobody holds, and every subscription on it
 def system():
     return Gio.bus_get_sync(Gio.BusType.SYSTEM)
 
 
+@functools.cache  # GLib drops a bus nobody holds, and every subscription on it
 def session():
     return Gio.bus_get_sync(Gio.BusType.SESSION)
 
