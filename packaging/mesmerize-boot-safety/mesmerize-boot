@@ -375,15 +375,18 @@ def usb(dev=None):
     if not x: raise Trouble(f"{dev} is not a whole USB drive. Without a name this command lists them.")
     if input(f"EVERYTHING on {dev} ({x['size'] / 1e9:.0f} GB {x['model'] or ''}{on(x)}) will be erased. Type yes: ").strip() != "yes": print("Nothing was changed."); return
     for p in glob.glob(dev + "*"): run("umount", p)
-    must("wipefs", "-a", dev, why="The stick could not be erased.")
-    r = subprocess.run(["sfdisk", dev], input="label: gpt\ntype=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, size=1G\n", capture_output=True, text=True)
+    for p in sorted(glob.glob(dev + "?*")) + [dev]: must("wipefs", "-a", p, why="The stick could not be erased.")  # old formats too, not only the partition table
+    rest = x["size"] > 4e9 and shutil.which("mkfs.exfat")  # a big drive stays useful: the rest is for files
+    r = subprocess.run(["sfdisk", dev], input="label: gpt\ntype=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, size=1G\n" + ("type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n" if rest else ""), capture_output=True, text=True)
     if r.returncode: raise Trouble("The stick could not be partitioned.\n  " + r.stderr[-400:])
     run("udevadm", "settle"); p = dev + ("p1" if dev[-1].isdigit() else "1"); must("mkfs.vfat", "-F32", "-n", "RESCUE", p, why="The stick could not be formatted.")
-    m = STATE + "/usb"; os.makedirs(m, exist_ok=True); must("mount", p, m, why="The stick could not be opened.")
+    if rest: must("mkfs.exfat", "-L", "FILES", p[:-1] + "2", why="The part for your files could not be formatted.")
+    run("udevadm", "settle"); m = STATE + "/usb"; os.makedirs(m, exist_ok=True); must("mount", "-t", "vfat", p, m, why="The stick could not be opened.")
     try:
         os.makedirs(m + "/EFI/BOOT"); shutil.copyfile(IMAGE, m + "/EFI/BOOT/BOOTX64.EFI"); os.sync(); good = b2(m + "/EFI/BOOT/BOOTX64.EFI") == b2(IMAGE)
     finally: must("umount", m, why="The stick could not be closed.")
     if not good: raise Trouble("What was written does not read back the same. Use another stick.")
+    if rest: print("The rest of the drive is called FILES and is free for anything.")
     print("The rescue stick is ready. To use it, choose it in the firmware's boot menu.")
 
 

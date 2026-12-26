@@ -1,6 +1,6 @@
 # A way back when the computer does not start: see README.md
 pkgname=mesmerize-boot-safety
-pkgver=0.1.1
+pkgver=0.1.3
 pkgrel=1
 pkgdesc='Mesmerize: copies of the boot partition in every snapshot, a snapshot checker, a kept kernel and a rescue image'
 arch=('any')
@@ -9,6 +9,7 @@ license=('GPL-3.0-only')
 # snap-pac is needed, not only wished for: as a plain leftover it was once removed with the orphans, and with it the snapshots.
 depends=('python' 'rsync' 'bup' 'git' 'btrfs-progs' 'dosfstools' 'efibootmgr' 'binutils' 'mkinitcpio' 'mkinitcpio-busybox' 'snapper' 'snap-pac'
          'limine' 'limine-mkinitcpio-hook' 'limine-snapper-sync' 'util-linux' 'sudo')
+optdepends=('exfatprogs: use the rest of a big rescue drive for files')
 install=mesmerize-boot-safety.install
 _files=(mesmerize-boot 04-mesmerize-boot-before.hook 95-mesmerize-boot-after.hook limine-entry-tool.conf mesmerize-boot-check.service mesmerize-boot-check.timer mesmerize-boot-modules.service README.md)
 source=("${_files[@]}" mesmerize-rescue rescue.conf rescue-install rescue-hook)

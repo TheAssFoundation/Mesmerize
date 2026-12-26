@@ -21,7 +21,7 @@ Limine stays the boot loader and is not changed. No snapshot is ever deleted.
     mesmerize-boot restore [NUMBER]  put it back, from the last copy or that snapshot's
     mesmerize-boot stay              started "Previous kernel": make it the normal one again
     mesmerize-boot rescue            build the rescue image again
-    mesmerize-boot usb [/dev/sdX]    make a rescue USB stick (erases it, asks first)
+    mesmerize-boot usb [/dev/sdX]    make a rescue USB stick (erases it, asks first); on a big drive the rest is for files
 
 ## When the computer does not start
 
