@@ -1,0 +1,91 @@
+# Subject: [PATCH] terminal: text halo: no outline on a cell with its own background
+#
+# Selected text, inverse video, the block cursor and coloured backgrounds are readable without help; the outline only smeared the letters there. Fix proposed by the maintainer.
+#
+# Assisted by Claude (AI).
+diff --git a/src/terminal.rs b/src/terminal.rs
+index 3c98510..30d3184 100644
+--- a/src/terminal.rs
++++ b/src/terminal.rs
+@@ -238,6 +238,23 @@ fn halo_is_black(color: cosmic_text::Color) -> bool {
+     color.r().max(color.g()).max(color.b()) < HALO_BLACK_TEXT
+ }
+ 
++/// The outline colour of one piece of text: none on a cell with its own background, white around black text, dark
++/// around everything else.
++fn halo_color(
++    text: Option<cosmic_text::Color>,
++    own_background: bool,
++    dark: cosmic_text::Color,
++    light: cosmic_text::Color,
++) -> cosmic_text::Color {
++    if own_background {
++        return cosmic_text::Color::rgba(0, 0, 0, 0);
++    }
++    match text {
++        Some(color) if halo_is_black(color) => light,
++        _ => dark,
++    }
++}
++
+ #[cfg(test)]
+ mod halo_tests {
+     use super::*;
+@@ -259,6 +276,22 @@ mod halo_tests {
+             assert!(!halo_is_black(other), "{other:?}");
+         }
+     }
++
++    #[test]
++    fn a_cell_with_its_own_background_gets_no_outline() {
++        let dark = cosmic_text::Color::rgba(0, 0, 0, 230);
++        let light = cosmic_text::Color::rgba(255, 255, 255, 230);
++        let white = Some(cosmic_text::Color::rgb(255, 255, 255));
++        let black = Some(cosmic_text::Color::rgb(0, 0, 0));
++        // selected, inverse or coloured cells: nothing is drawn around the letters, whatever their colour
++        assert_eq!(halo_color(white, true, dark, light).a(), 0);
++        assert_eq!(halo_color(black, true, dark, light).a(), 0);
++        assert_eq!(halo_color(None, true, dark, light).a(), 0);
++        // on the terminal's own background nothing changes
++        assert_eq!(halo_color(white, false, dark, light), dark);
++        assert_eq!(halo_color(black, false, dark, light), light);
++        assert_eq!(halo_color(None, false, dark, light), dark);
++    }
+ }
+ 
+ #[derive(Debug, PartialEq, Eq, Hash, Clone)]
+@@ -1080,23 +1113,25 @@ impl Terminal {
+             let dark = cosmic_text::Color::rgba(0, 0, 0, (alpha * 255.0) as u8);
+             let light = cosmic_text::Color::rgba(255, 255, 255, (alpha * 255.0) as u8);
+             // Black text with a black outline is a blob: text that is itself black (or nearly) gets a white one.
+-            let outline = |text: Option<cosmic_text::Color>| match text {
+-                Some(color) if halo_is_black(color) => light,
+-                _ => dark,
++            // A cell with a background of its own (selection, inverse video, the cursor, a coloured background) is
++            // readable without help; an outline in the wrong colour on it only smears the letters.
++            let default_bg = self.metadata_set[self.default_attrs.metadata].bg;
++            let metadata_set = &self.metadata_set;
++            let outline = |attrs: &Attrs| {
++                let own_bg = metadata_set
++                    .get_index(attrs.metadata)
++                    .is_some_and(|m| m.bg != default_bg);
++                halo_color(attrs.color_opt, own_bg, dark, light)
+             };
+             let mut halo = (*self.buffer).clone();
+             for line in halo.lines.iter_mut() {
+                 let dark_list = {
+                     let list = line.attrs_list();
+                     let defaults = list.defaults();
+-                    let mut dark_list =
+-                        AttrsList::new(&defaults.clone().color(outline(defaults.color_opt)));
++                    let mut dark_list = AttrsList::new(&defaults.clone().color(outline(&defaults)));
+                     for (range, attrs) in list.spans_iter() {
+                         let attrs = attrs.as_attrs();
+-                        dark_list.add_span(
+-                            range.clone(),
+-                            &attrs.clone().color(outline(attrs.color_opt)),
+-                        );
++                        dark_list.add_span(range.clone(), &attrs.clone().color(outline(&attrs)));
+                     }
+                     dark_list
+                 };

@@ -12,7 +12,7 @@
 # cosmic-term is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
 # alacritty_terminal and vte are Apache-2.0 (Alacritty project, Joe Wilm and contributors).
 pkgname=mesmerize-cosmic-terminal
-pkgver=1.12.0.mz8
+pkgver=1.12.0.mz9
 pkgrel=1
 epoch=1
 arch=(x86_64)
@@ -28,6 +28,7 @@ source=("git+https://github.com/pop-os/cosmic-term.git#tag=${_tag}"
         0003-Do-not-run-the-exit-handlers-when-the-display-is-gon.patch
         0004-text-halo-tester.patch
         0005-text-halo-white-around-black-text.patch
+        0006-text-halo-none-on-own-background.patch
         vte-0.15.0-osc133.patch
         alacritty-terminal-0.26.0-osc133.patch
         rebrand.py text-outline.py)
@@ -37,6 +38,7 @@ b2sums=('SKIP'
         '60e58320e38669a900ba5dec5b403a0c82ad5471b5ae6b89fb9f265288508873bb28cdaad6a744183b75b0d2e506e279969e514f7f10b926a93dfe031e568a53'
         '62682a0269d085689414c75c7fc8d00e3f243d4047f0c3464fade9ad47968d6d6427a896cdcd8bcd407120be9c0871b1e64d6de2943dc2b98ff7ef854d2c9e47'
         '6313c2451c6c492960d0bffea30dcbbcb3ad7418d79aac5ca2b53ced6f6668f034e5ce375684d2139d4c4453e2f9fe0e271dbf130d2db8620f62bb052e0566de'
+        '599cc1fa4ef8a7583f76f42da1e1a82f6bc63d5a33e59b44419ff20a2707ddd42cd0eb951da21ad40369f8dc546ce536388c857cde360a2760cd8b7a9a5dfe2c'
         'bd5ed3aa719309b1063457791714ed25c669d1241b8f3e58cf9ca30975f38a181cca985cc22a3201b24eea69ba2cd38e450bf350e75e1671cbf6aa2085cc00d2'
         '011ecbcd9a3dd0737ba421a58f484dbeb9063fef8b95caa05705a134772a471ee4ee086cfac907a3129eddc0da0c01c2c7c00001dd247ab0ab8b1c398b67b085'
         'SKIP' 'SKIP')
@@ -54,6 +56,8 @@ prepare() {
   git apply ../0004-text-halo-tester.patch
   git apply --check ../0005-text-halo-white-around-black-text.patch
   git apply ../0005-text-halo-white-around-black-text.patch
+  git apply --check ../0006-text-halo-none-on-own-background.patch
+  git apply ../0006-text-halo-none-on-own-background.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .
