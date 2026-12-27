@@ -1,7 +1,7 @@
 # System settings for Mesmerize on plain Arch; values after CachyOS-Settings, see README.md.
 pkgname=mesmerize-tuning
 pkgver=0.2.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Mesmerize: compressed swap, memory, disk, game and audio settings'
 arch=('any')
 url='https://github.com/TheAssFoundation/Mesmerize'
