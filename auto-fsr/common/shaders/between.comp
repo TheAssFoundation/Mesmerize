@@ -1,0 +1,13 @@
+#version 460
+// Frame generation, 3 of 3: the picture halfway between the last one and the new one, at the size of the screen.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D cur; layout(binding=1) uniform sampler2D prv; layout(binding=2) uniform sampler2D motion; layout(binding=3) uniform writeonly image2D dst;
+// Catmull-Rom: as sharp as the pictures it lies between
+vec3 pick(sampler2D t,vec2 uv){ vec2 n=vec2(textureSize(t,0)),p=uv*n,c=floor(p-.5)+.5,f=p-c; vec2 w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2,o=w2/w;
+  vec2 a=(c-1.)/n,m=(c+o)/n,e=(c+2.)/n; vec4 s=vec4(textureLod(t,vec2(m.x,a.y),0.).rgb,1)*(w.x*w0.y)+vec4(textureLod(t,vec2(a.x,m.y),0.).rgb,1)*(w0.x*w.y)+vec4(textureLod(t,m,0.).rgb,1)*(w.x*w.y)+vec4(textureLod(t,vec2(e.x,m.y),0.).rgb,1)*(w3.x*w.y)+vec4(textureLod(t,vec2(m.x,e.y),0.).rgb,1)*(w.x*w3.y); return s.rgb/s.a; }
+bool outside(vec2 u){ return any(lessThan(u,vec2(0)))||any(greaterThan(u,vec2(1))); }
+void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy),n=imageSize(dst); if(any(greaterThanEqual(px,n))) return; vec2 uv=(vec2(px)+.5)/vec2(n); ivec2 mn=textureSize(motion,0); vec2 at=uv*vec2(mn)-.5; ivec2 f=ivec2(floor(at));
+  // where motions meet, the one that fits this very pixel
+  vec3 m=vec3(0); float bs=1e9; for(int k=0;k<4;k++){ vec3 c=texelFetch(motion,clamp(f+ivec2(k&1,k>>1),ivec2(0),mn-1),0).xyz; vec2 v=.5*c.xy/vec2(mn); vec3 d=abs(textureLod(cur,uv-v,0.).rgb-textureLod(prv,uv+v,0.).rgb); float s=d.r+d.g+d.b+.02*distance(vec2(f)+vec2(k&1,k>>1),at); if(s<bs){ bs=s; m=c; } }
+  vec2 v=.5*m.xy/vec2(mn); vec3 a=pick(cur,uv-v),b=pick(prv,uv+v),d=abs(a-b); float w=max(m.z,smoothstep(.12,.35,max(d.r,max(d.g,d.b)))); // what only the new picture shows is not mixed with what hid it
+  vec3 c=outside(uv-v)?b:outside(uv+v)?a:mix(.5*(a+b),a,w); imageStore(dst,px,vec4(clamp(c,0.,1.),1.)); }

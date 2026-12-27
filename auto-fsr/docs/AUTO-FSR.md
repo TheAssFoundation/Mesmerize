@@ -21,6 +21,22 @@ and Proton-CachyOS then offer it by themselves while the display is in HDR. Noth
 `PROTON_ENABLE_WAYLAND` is set by `/usr/lib/cosmic-hdr/mesmerize-game-env`: at login for everything, and again when Mesmerize's
 Steam starter starts Steam. A value of the user's own wins.
 
+## Frame generation
+The switch "Frame generation" is for games that cannot keep up with the display. Between two pictures of the game the helper makes one
+more, so 60 become 120. It is separate from enlarging: it also works at the display's own resolution, and both together.
+
+- **When:** a fullscreen game (or an application set to "Always") whose pictures come at least 1.8 refreshes apart and less than 70 ms.
+  A game that is already as fast as the display gets nothing, and the page says so. There is nothing to add then.
+- **It is not AMD's frame generation.** That one needs the game's own motion and depth and sits inside the game; no driver switches it
+  on for a game that lacks it. This one sees only finished pictures, like a television, but estimates the motion with compute shaders:
+  both pictures are moved half way to each other (`splat`, `halfway`), and what only one of them shows is taken from that one (`between`).
+- **What it costs:** about 1 ms more of GPU time at 4K (3.7 ms together with the motion, 6.7 ms with FSR; RX 9070 XT), and delay: the
+  newest picture waits until the made one was shown, about half the time between two pictures. For fast shooters, leave it off.
+- **Measured** on a game scene with known truth, against the picture that was left out: 34.5 dB (35.4 with FSR). Showing the last
+  picture again gives 23.5, mixing both 30.5. On rain running down
+  a window 35.4 against 29.8 and 33.8. On light that fades instead of moving (an aurora) mixing would be better: 43 against 51 dB.
+- **Weak spots:** edges where something uncovers the background, fixed text over a moving picture, and see-through things.
+
 ## Which graphics cards
 The library holds several FSR 4 networks and offers them only to AMD cards it knows. One of them needs nothing but Vulkan. On a card the
 library does not know, the upscaler asks for that network by naming an AMD family that has it (`FFXVK_FSR4_FAMILY`). AMD's file is unchanged.
@@ -68,7 +84,7 @@ FSR 3.1.6 without the game's data was worse than stretching and is not offered.
 
 ## Tests (offscreen; nothing on the desktop is touched)
 `tests/nested.sh COMPOSITOR UPSCALER FSR_FOLDER CLIENTS OUT SCRIPT` with `basic.sh`, `hard.sh` (window closed, helper killed and hung,
-native size, switches, per-app, two at once), `pace.sh`, `overlay.sh` (Auto HDR, sharpness, message above), `mouse.sh`.
+native size, switches, per-app, two at once), `pace.sh`, `overlay.sh` (Auto HDR, sharpness, message above), `mouse.sh`, `frames.sh` (frame generation). `service/tests/film.py` compares made pictures with the truth.
 To test variables or the plain-driver path in the desktop, give `nested.sh` a small script that sets them and starts the upscaler. `service/tests/smoke.py` drives the helper alone. `session/test.sh` tests the Proton switch.
 
 Variables: `MESMERIZE_UPSCALER`, `MESMERIZE_FSR_LIBRARY` name another helper and library folder. Compositor log:

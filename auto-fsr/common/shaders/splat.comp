@@ -1,0 +1,7 @@
+#version 460
+// Frame generation, 1 of 3: every block of the new picture says where it is halfway to the last one. Where several land, the best match stays.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D blocks; layout(binding=1,r32ui) uniform uimage2D dst;
+void main(){ ivec2 b=ivec2(gl_GlobalInvocationID.xy),n=textureSize(blocks,0); if(any(greaterThanEqual(b,n))) return; vec4 m=texelFetch(blocks,b,0);
+  uvec2 v=uvec2(clamp(ivec2(round(m.xy*4.))+2048,ivec2(0),ivec2(4095))); uint word=uint(clamp(m.z*4.,0.,1.)*254.)<<24|v.x<<12|v.y; vec2 at=vec2(b)+m.xy/8.; ivec2 f=ivec2(floor(at));
+  for(int k=0;k<4;k++){ ivec2 q=f+ivec2(k&1,k>>1); if(all(greaterThanEqual(q,ivec2(0)))&&all(lessThan(q,n))) imageAtomicMin(dst,q,word); } }

@@ -1,0 +1,14 @@
+#version 460
+// Frame generation, 2 of 3: the motion through every point of the picture halfway: x-v/2 in the new one is x+v/2 in the last one.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D cur; layout(binding=1) uniform sampler2D prv; layout(binding=2) uniform sampler2D blocks; layout(binding=3) uniform usampler2D landed;
+layout(binding=4,rgba16f) uniform writeonly image2D dst;
+void main(){ ivec2 px=ivec2(gl_GlobalInvocationID.xy),n=imageSize(dst); if(any(greaterThanEqual(px,n))) return; vec2 inv=1./vec2(n),q=vec2(px)+.5; ivec2 bn=textureSize(blocks,0),b=px/4;
+  vec2 best=vec2(0); float bs=1e9,range=0.; vec2 seen[11]; int m=0;
+  for(int o=0;o<11;o++){ vec2 v=vec2(0); float s=.05; // standing still: writing over a moving scene
+    if(o<9){ int k=(o+4)%9; uint w=texelFetch(landed,clamp(b+ivec2(k%3-1,k/3-1),ivec2(0),bn-1),0).r; if(w==~0u) continue; v=(vec2(w>>12&4095u,w&4095u)-2048.)/4.; s=o==0?0.:.02; }
+    else if(o==9){ v=texelFetch(blocks,clamp(b,ivec2(0),bn-1),0).xy; s=.06; }
+    bool dup=false; for(int j=0;j<m;j++) dup=dup||distance(v,seen[j])<.08; if(dup) continue; seen[m++]=v;
+    float lo=9.,hi=0.; for(int i=0;i<25;i+=2){ vec2 d=vec2(i%5-2,i/5-2); float a=textureLod(cur,(q-.5*v+d)*inv,0.).r,c=textureLod(prv,(q+.5*v+d)*inv,0.).r; s+=2.*abs(a-c); lo=min(lo,a); hi=max(hi,a); }
+    if(s<bs){ bs=s; best=v; range=hi-lo; } }
+  imageStore(dst,px,vec4(best,smoothstep(.35,1.,bs/25./(.03+.35*range)),0)); }
