@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:34:06 -0500
+Subject: [PATCH] theme: KDE colours without Plasma's tool
+
+plasma-apply-colorscheme is part of Plasma. Where that is not installed nothing was applied, and Kirigami apps came up
+light on a dark desktop. The colours are then written into kdeglobals from here.
+
+Assisted-by: Claude
+---
+ src/theme.rs | 109 ++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 107 insertions(+), 2 deletions(-)
+
+diff --git a/src/theme.rs b/src/theme.rs
+index 94111ba..a45cbf1 100644
+--- a/src/theme.rs
++++ b/src/theme.rs
+@@ -754,10 +754,15 @@ async fn set_kde_color_scheme(is_dark: bool) {
+         }
+     };
+     // plasma-apply-colorscheme writes the colours into kdeglobals and tells running KDE apps.
+-    let _res = tokio::process::Command::new("plasma-apply-colorscheme")
+-        .arg(scheme)
++    let applied = tokio::process::Command::new("plasma-apply-colorscheme")
++        .arg(&scheme)
+         .status()
+         .await;
++    if applied.is_err()
++        && let Err(err) = apply_kde_colors(&scheme).await
++    {
++        log::error!("could not apply the KDE colour scheme: {err}");
++    }
+ }
+ 
+ /// With the switch on, KDE and Qt apps use COSMIC's icon theme.
+@@ -1211,3 +1216,103 @@ mod gtk_name_tests {
+         assert!(!super::gtk_theme_installed("../Mineral-Glass-Dark"));
+     }
+ }
++
++/// Without plasma-apply-colorscheme (it belongs to Plasma): the colours of a scheme go into kdeglobals from here.
++async fn apply_kde_colors(scheme: &str) -> std::io::Result<()> {
++    let (Some(config), Some(data)) = (dirs::config_dir(), dirs::data_dir()) else {
++        return Ok(());
++    };
++    let colors = std::fs::read_to_string(data.join(format!("color-schemes/{scheme}.colors")))?;
++    let path = config.join("kdeglobals");
++    let path = path.canonicalize().unwrap_or(path);
++    let old = match std::fs::read_to_string(&path) {
++        Ok(old) => old,
++        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
++        Err(err) => return Err(err),
++    };
++    let new = with_kde_colors(&old, &colors, scheme);
++    if new == old {
++        return Ok(());
++    }
++    let temporary = path.with_extension("cosmic-new");
++    std::fs::write(&temporary, new)?;
++    std::fs::rename(&temporary, &path)?;
++    // running KDE apps read their colours again (0: the palette changed)
++    _ = tokio::process::Command::new("busctl")
++        .args(["--user", "emit", "/KGlobalSettings", "org.kde.KGlobalSettings"])
++        .args(["notifyChange", "ii", "0", "0"])
++        .status()
++        .await;
++    Ok(())
++}
++
++/// `kdeglobals` with the colours of a scheme: its `[Colors:...]` groups replace the old ones, its other keys are
++/// set, and everything else stays as it was.
++fn with_kde_colors(kdeglobals: &str, colors: &str, scheme: &str) -> String {
++    fn groups(text: &str) -> Vec<(String, Vec<String>)> {
++        let mut groups = vec![(String::new(), Vec::new())];
++        for line in text.lines().map(str::trim_end) {
++            if line.starts_with('[') {
++                groups.push((line.to_owned(), Vec::new()));
++            } else if let Some((_, lines)) = groups.last_mut()
++                && !line.is_empty()
++            {
++                lines.push(line.to_owned());
++            }
++        }
++        groups
++    }
++    fn key(line: &str) -> &str {
++        line.split('=').next().unwrap_or(line).trim()
++    }
++    let mut result = groups(kdeglobals);
++    result.retain(|(name, _)| !name.starts_with("[Colors:"));
++    for (name, lines) in groups(colors) {
++        let lines = match name.as_str() {
++            "" => continue,
++            "[General]" => vec![format!("ColorScheme={scheme}")],
++            _ => lines,
++        };
++        let index = result.iter().position(|(n, _)| *n == name);
++        let index = index.unwrap_or_else(|| {
++            result.push((name.clone(), Vec::new()));
++            result.len() - 1
++        });
++        let group = &mut result[index].1;
++        // ColorSchemeHash: of the colours that were there before
++        group.retain(|old| key(old) != "ColorSchemeHash" && lines.iter().all(|new| key(new) != key(old)));
++        group.extend(lines);
++    }
++    let mut text = String::new();
++    for (name, lines) in &result {
++        for line in std::iter::once(name).filter(|name| !name.is_empty()).chain(lines) {
++            text.push_str(line);
++            text.push('\n');
++        }
++        if !text.is_empty() {
++            text.push('\n');
++        }
++    }
++    text
++}
++
++#[cfg(test)]
++mod kde_colors {
++    use super::with_kde_colors;
++
++    #[test]
++    fn kde_colours_go_into_kdeglobals_and_the_rest_stays() {
++        let old = "[Colors:View]\nBackgroundNormal=1,1,1\nOld=2\n[General]\nfont=Sans\nColorSchemeHash=ab\n\
++                   [WM]\nactiveFont=Sans\nactiveBlend=3,3,3\n[KDE]\ncontrast=7\n";
++        let scheme = "# made\n[General]\nName=CosmicDark\nColorScheme=CosmicDark\n\n\
++                      [Colors:View]\nBackgroundNormal=9,9,9\n\n[WM]\nactiveBlend=4,4,4\n";
++        let new = with_kde_colors(old, scheme, "CosmicDark");
++        assert_eq!(
++            new,
++            "[General]\nfont=Sans\nColorScheme=CosmicDark\n\n[WM]\nactiveFont=Sans\nactiveBlend=4,4,4\n\n\
++             [KDE]\ncontrast=7\n\n[Colors:View]\nBackgroundNormal=9,9,9\n\n"
++        );
++        assert_eq!(with_kde_colors(&new, scheme, "CosmicDark"), new, "a second time changes nothing");
++        assert!(with_kde_colors("", scheme, "CosmicDark").starts_with("[General]\nColorScheme=CosmicDark\n"));
++    }
++}
+-- 
+2.98.0
+

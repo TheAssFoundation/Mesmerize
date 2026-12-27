@@ -4,6 +4,13 @@
 # and the switch is only offered for a display and port that can do it), otherwise with the
 # stock compositor. start-cosmic-hdr checks its compositor before use and falls back to the
 # stock start by itself when it cannot run.
+# GTK programs get the desktop's title bar and glass (mesmer-gtk): their launchers come first.
+if [ -x /usr/bin/mesmer-gtk ] && [ -d /var/lib/mesmer-gtk/bin ]; then
+    PATH=/var/lib/mesmer-gtk/bin:$PATH
+    XDG_DATA_DIRS=/var/lib/mesmer-gtk/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+    export PATH XDG_DATA_DIRS
+    (/usr/bin/mesmer-gtk session >/dev/null 2>&1 &)
+fi
 if [ -x /usr/bin/start-cosmic-hdr ]; then
     # Wallpaper and glass clock get ready while the desktop starts (mesmer-login-sddm-theme).
     [ -x /usr/bin/mesmer-login ] && /usr/bin/mesmer-login session

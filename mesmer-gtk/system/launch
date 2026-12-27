@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every link to this in /var/lib/mesmer-gtk/bin starts the GTK program of the same name in /usr/bin with one title bar, the
+# desktop's, and glass. The folder is first in the PATH of a Mesmerize session. `mesmer-gtk off` switches it off.
+name=${0##*/}
+conf=${XDG_CONFIG_HOME:-$HOME/.config}/mesmer-gtk
+lib=/usr/lib/mesmer-gtk
+case ":$XDG_CURRENT_DESKTOP:" in *:COSMIC:*) ;; *) exec "/usr/bin/$name" "$@" ;; esac
+if [ ! -e "$conf/off" ] && [ -e "$lib/libgtk-nocsd.so" ] && ! grep -qxF -- "$name" "$conf/skip" 2>/dev/null; then
+    LD_PRELOAD=$lib/libgtk-nocsd.so:$lib/libmesmer-gtk.so${LD_PRELOAD:+:$LD_PRELOAD}
+    export LD_PRELOAD
+fi
+exec "/usr/bin/$name" "$@"

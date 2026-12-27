@@ -1,0 +1,9 @@
+# Programs mesmer-gtk leaves alone. One name per line, as in /usr/bin, or a Flatpak's id. Yours go to /etc/mesmer-gtk/skip.
+# they draw a whole window of their own
+asscode-desktop
+eww
+# asks for passwords
+pinentry-gtk
+gcr-prompter
+# Wine in GNOME's runtime, not a GTK program
+com.epicgames.launcher

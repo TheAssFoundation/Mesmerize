@@ -7,7 +7,7 @@
 # cosmic-session is by System76 (GPL-3.0-only). The install steps mirror the upstream Justfile.
 # Back to stock: pacman -U the distribution's cosmic-session package (it replaces this one).
 pkgname=mesmerize-cosmic-session
-pkgver=1.12.0.mz9
+pkgver=1.12.0.mz10
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC session manager (Mesmerize: process recovery policy, recovery ledger)'
@@ -24,6 +24,7 @@ makedepends=(cargo git)
 checkdepends=(dbus)
 optdepends=('orca: screen reader'
             'mesmer-login-sddm-theme: login screen that turns into the desktop, and the glass clock'
+            'mesmer-gtk: one title bar and glass for GTK programs'
             'mesmerize-cosmic-hdr: HDR-capable compositor, used by the Mesmerize login entry when installed')
 provides=("cosmic-session=1:1.12.0")
 conflicts=(cosmic-session)
@@ -35,7 +36,7 @@ source=("git+https://github.com/pop-os/cosmic-session.git#tag=${_tag}"
         start-mesmerize)
 b2sums=('SKIP'
         'c6b535d78c73628bc4eafbc84084a85bc4e14e5ff3153cc5613159954f5595961e38ed21644f5708427795a2afc3c491f896e34742130be37b02afd4d0b64f7e'
-        'd01e24963f388f859ed9bee379801d83d743231e7b4d3005d6069a7463e077817b20cdd56294f41434b4522d22bcbe45b98168b792d4af902e79920b0268882b')
+        '1a97697f7545c6d9f186593e472f974d9b7ccbeccbc1a475803f8570d7686d199761f594406854e732ca4ff2277697cf649a2d16eaf6f2ce1d9f912109796578')
 
 prepare() {
   cd cosmic-session

@@ -8,7 +8,8 @@ The glass clock of the Mesmerize desktop, and a login screen that turns into the
 * **Login screen** (`mesmer-login-sddm-theme` for SDDM): the last user's video wallpaper and the same clock, drawn by the
   same compositor as the desktop, with the form of sddm-astronaut-theme on top.
 * **After the password** the form fades, the picture stays, the desktop's compositor takes over the display with the
-  same video at the same place and the same clock, and a glass edge uncovers panel and widgets in one second.
+  same video at the same place and the same clock. Over it lies one pane of glass, the glass of a window in the chosen
+  theme, which has been there since the first picture; it slides off to the right in one second and leaves the desktop.
 
 ## On and off
 
@@ -26,7 +27,7 @@ starts of the computer without a login (nothing but black, say). By hand from a 
 SDDM gives the session a terminal of its own and asks the login screen to stop. The login screen notes the moment and
 the position of the video, lets go of the display without clearing it, and lives on for four more seconds. The new
 compositor sees the note, waits with its first frame until the video (which skips ahead to that position) and the clock
-are drawn, and shows everything else only behind the glass edge. Between the two the video stands still for a moment:
+are drawn, and shows everything else only where the pane has already left. Between the two the video stands still for a moment:
 there is no program at that time that could draw it.
 
 ## What the login screen may see

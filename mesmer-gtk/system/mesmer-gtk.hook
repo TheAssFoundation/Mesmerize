@@ -1,0 +1,13 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/share/applications/*.desktop
+Target = usr/share/dbus-1/services/*.service
+Target = usr/bin/mesmer-gtk
+
+[Action]
+Description = Finding GTK programs for the desktop's title bar and glass...
+When = PostTransaction
+Exec = /usr/bin/mesmer-gtk scan

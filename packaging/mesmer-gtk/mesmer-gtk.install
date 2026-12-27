@@ -1,0 +1,4 @@
+post_remove() {
+  # made by `mesmer-gtk scan`
+  rm -rf /var/lib/mesmer-gtk
+}

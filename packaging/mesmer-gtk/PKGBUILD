@@ -1,0 +1,50 @@
+# GTK programs with the desktop's title bar and glass. Source: mesmer-gtk/ in this repository.
+#
+# libgtk-nocsd.so is GTK-NoCSD by MorsMortium (GPL-3.0-or-later, https://codeberg.org/MorsMortium/gtk-nocsd) with the patches
+# beside this file. It is this package's own copy: the package gtk-nocsd is neither needed nor in the way.
+pkgname=mesmer-gtk
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Mesmerize: GTK programs get the title bar and the glass of the desktop'
+arch=('x86_64')
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=('GPL-3.0-or-later' 'MIT')
+depends=('glib2' 'glibc' 'wayland' 'python' 'systemd')
+makedepends=('git' 'gtk3' 'libadwaita')
+options=('!debug')
+install=mesmer-gtk.install
+_nocsd=5e933b8
+source=("nocsd::git+https://codeberg.org/MorsMortium/gtk-nocsd.git#commit=$_nocsd")
+b2sums=('SKIP') # a commit id is a checksum
+
+prepare() { # taken from the repository around the recipe, so there is one copy of every file
+  rm -rf "$srcdir/t"; cp -r "${MESMERIZE_REPO:?the Mesmerize checkout}/mesmer-gtk" "$srcdir/t"
+  local p; for p in "$startdir"/0*.patch; do git -C nocsd apply "$p"; done
+}
+
+build() {
+  make -C t B="$srcdir/build"
+  cd nocsd
+  # its Makefile, with this system's compiler flags
+  cc $CPPFLAGS $CFLAGS -fPIC -shared Source/GTK-NoCSD.c -o "$srcdir/build/libgtk-nocsd.so" $LDFLAGS \
+    -Wl,-soname,libgtk-nocsd.so.0 -Wl,-e,GTKNoCSDMain $(pkg-config --cflags libadwaita-1 gobject-2.0 gio-2.0)
+}
+
+check() {
+  python3 t/tests/test.py
+}
+
+package() {
+  local lib
+  for lib in libgtk-nocsd.so libmesmer-gtk.so; do
+    install -Dm755 "build/$lib" -t "$pkgdir/usr/lib/mesmer-gtk"
+    install -Dm755 "build/$lib" -t "$pkgdir/opt/mesmer-gtk" # Flatpaks cannot see /usr
+  done
+  cd t
+  install -Dm755 system/launch -t "$pkgdir/usr/lib/mesmer-gtk"
+  install -Dm755 system/mesmer-gtk -t "$pkgdir/usr/bin"
+  install -Dm644 system/skip system/also -t "$pkgdir/usr/share/mesmer-gtk"
+  install -Dm644 system/mesmer-gtk.hook -t "$pkgdir/usr/share/libalpm/hooks"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/mesmer-gtk"
+  install -Dm644 ../nocsd/LICENSE -t "$pkgdir/usr/share/licenses/mesmer-gtk"
+}

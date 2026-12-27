@@ -1,0 +1,704 @@
+From 9bfdbba69ec27103e43244a40e1eea763a842e6f Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:39:24 -0500
+Subject: [PATCH] The login screen has a pane of glass, and that slides away
+
+Login screen and desktop both start with a pane over the whole display: the
+element, material, frost, tint, corners and shadow of an ordinary glass
+window, so it looks as the user has set their glass. Once the panel is there
+the pane slides off to the right and the desktop is behind it. Takes the
+place of a moving edge with a lens of its own.
+
+Assisted-by: Claude
+---
+ src/backend/render/mod.rs                 |  46 ++--
+ src/backend/render/reveal.rs              | 256 +++++++++++++---------
+ src/backend/render/shaders/reveal.frag    |  63 ------
+ src/backend/render/shadow.rs              |  11 +
+ src/backend/render/wayland/blur_effect.rs |  50 ++++-
+ 5 files changed, 233 insertions(+), 193 deletions(-)
+ delete mode 100644 src/backend/render/shaders/reveal.frag
+
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index fe8d1ccae..8cfefbd0b 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -517,7 +517,6 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         ],
+     )?;
+     let blur_shaders = BlurShaders::compile(renderer)?;
+-    let reveal_shader = reveal::going().then(|| reveal::RevealShader::compile(renderer));
+ 
+     let egl_context = renderer.egl_context();
+     egl_context
+@@ -542,9 +541,6 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         .user_data()
+         .insert_if_missing(|| ShadowShader(shadow_shader));
+     egl_context.user_data().insert_if_missing(|| blur_shaders);
+-    if let Some(shader) = reveal_shader {
+-        egl_context.user_data().insert_if_missing(|| shader);
+-    }
+     egl_context
+         .user_data()
+         .insert_if_missing(MaterialShaders::default);
+@@ -846,15 +842,6 @@ where
+         &mut |elem| elements.push(elem),
+     );
+ 
+-    // right after a login: everything under the pointer appears from behind the login screen's wallpaper and clock
+-    let mut under = None;
+-    if element_filter != ElementFilter::ExcludeWorkspaceOverview
+-        && let Some((over, on_wallpaper)) = reveal::elements(renderer, output)
+-    {
+-        elements.push(CosmicElement::Reveal(over));
+-        under = Some(on_wallpaper);
+-    }
+-
+     let shell = shell.read();
+     let overview = shell.overview_mode();
+     let (resize_mode, resize_indicator) = shell.resize_mode();
+@@ -926,6 +913,33 @@ where
+         )
+     };
+ 
++    // right after a login: under the pointer lies the login screen's pane of glass, and the desktop is beneath it
++    let mut on_wallpaper = Vec::new();
++    if element_filter != ElementFilter::ExcludeWorkspaceOverview {
++        if reveal::is_greeter() {
++            on_wallpaper.extend(
++                reveal::pane(renderer, output, &theme, blur_strength, 0.0)
++                    .into_iter()
++                    .filter_map(|elem| crop_to_output(NamespacedElement::new(elem, 0).into()))
++                    .map(Into::into),
++            );
++        } else if let Some(scene) = reveal::scene(output) {
++            if let Some(over) = scene.over {
++                let clock = reveal::clock(renderer, output, blur_strength, scene.gone);
++                let pane = reveal::pane(renderer, output, &theme, blur_strength, scene.gone);
++                elements.extend(
++                    clock
++                        .into_iter()
++                        .chain(pane)
++                        .filter_map(|elem| crop_to_output(NamespacedElement::new(elem, 0).into()))
++                        .map(Into::into),
++                );
++                elements.push(CosmicElement::Reveal(over));
++            }
++            on_wallpaper.push(CosmicElement::Reveal(scene.under));
++        }
++    }
++
+     render_input_order::<()>(&shell, output, previous, current, element_filter, |stage| {
+         match stage {
+             Stage::ZoomUI => {
+@@ -997,10 +1011,8 @@ where
+                     layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
+                 );
+                 let is_clock = layer.namespace() == glass::CLOCK;
+-                if (is_clock || layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background)
+-                    && let Some(under) = under.take()
+-                {
+-                    elements.push(CosmicElement::Reveal(under));
++                if layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background {
++                    elements.append(&mut on_wallpaper);
+                 }
+                 let mut geometry = layer.geometry().as_global();
+                 geometry.loc += location;
+diff --git a/src/backend/render/reveal.rs b/src/backend/render/reveal.rs
+index 074fa0dc9..a3fe34f68 100644
+--- a/src/backend/render/reveal.rs
++++ b/src/backend/render/reveal.rs
+@@ -1,21 +1,25 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+-//! From the login screen to the desktop without a cut: a wipe with the edge of a pane of glass (the lens of liquidGL).
++//! From the login screen to the desktop without a cut: a pane of glass lies on the login screen's picture and slides away.
++//!
++//! The pane is what an empty terminal would be if it filled the display: the same element, material, frost, tint, corners
++//! and shadow as every glass window, so it looks as the user has set their glass.
+ //!
+ //! `mesmer-login` runs the login screen with this same compositor, video wallpaper and clock, and leaves a note when
+ //! someone has logged in. A compositor that starts right after that
+ //! 1. draws nothing until the wallpaper goes on, so the login screen's last picture stays on the display,
+-//! 2. shows only the wallpaper and the clock, as the login screen did, while the desktop starts beneath,
+-//! 3. once the panel is there, takes the glass across the display; behind it is the desktop.
++//! 2. shows only the wallpaper, the pane and the clock, as the login screen did, while the desktop starts beneath,
++//! 3. once the panel is there, lets the pane slide off the display; behind it is the desktop.
+ //!
+-//! Two elements do it. `Under` lies right above the wallpaper and the clock and draws nothing: it takes a picture of
+-//! them. `Over` lies on everything but the pointer and draws that picture where the glass has not been yet.
++//! From the top: the clock once more (only as far as the pane reaches), the pane, `Over`, the desktop, `Under`, the
++//! wallpaper. `Under` draws nothing: it takes a picture of the wallpaper. `Over` puts that picture where the pane still
++//! is, so the pane has the bare wallpaper behind it and not the desktop.
+ 
+ use std::{
+-    borrow::{Borrow, BorrowMut},
++    borrow::BorrowMut,
+     collections::HashMap,
+     path::Path,
+     sync::{
+-        Arc, Mutex,
++        Arc, LazyLock, Mutex,
+         atomic::{AtomicBool, Ordering},
+     },
+     time::{Duration, Instant},
+@@ -23,28 +27,30 @@ use std::{
+ 
+ use smithay::{
+     backend::renderer::{
+-        Frame, FrameContext, Offscreen, Renderer, Texture,
++        Frame, FrameContext, ImportAll, Offscreen, Renderer, Texture,
+         element::{Element, Id, Kind, RenderElement},
+-        gles::{
+-            GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType,
+-            UniformValue, ffi,
+-        },
++        gles::{GlesFrame, GlesTexture},
+         utils::{CommitCounter, DamageSet, with_renderer_surface_state},
+     },
+     desktop::layer_map_for_output,
+     output::Output,
+-    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
+-    wayland::shell::wlr_layer::Layer,
++    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
++    wayland::{compositor::with_states, shell::wlr_layer::Layer},
+ };
+-use tracing::{info, warn};
++use tracing::info;
+ 
+ use super::{
+     element::AsGlowRenderer,
+     glass,
+-    wayland::blur_effect::{blit_from_active_fb, capture_format},
++    shadow::{ShadowElement, ShadowShader},
++    wayland::{
++        SurfaceRenderElement,
++        blur_effect::{BlurElement, BlurState, blit_from_active_fb, capture_format},
++    },
+ };
++use crate::utils::{geometry::RectExt, prelude::*};
+ 
+-/// How long the glass takes across the display.
++/// How long the pane takes to leave the display.
+ const WIPE: Duration = Duration::from_millis(1000);
+ /// The panel has been there this long: its applets and the desktop's cards are there too.
+ const SETTLE: Duration = Duration::from_millis(500);
+@@ -55,18 +61,24 @@ const SCENE_AT_MOST: Duration = Duration::from_millis(6000);
+ const NOTE: &str = "/run/mesmer-login/state/handoff";
+ /// Older than this it is about another login.
+ const NOTE_LASTS: f64 = 20.0;
+-/// How wide the glass is, as a part of the display's height.
+-const BAR: f32 = 0.16;
++/// Logical px behind the pane that its shadow reaches: it has left the display with that.
++const TAIL: f64 = 72.0;
++/// The pane fills the display and has square corners like any such window. They are round after this part of the way.
++const ROUNDED: f32 = 0.04;
+ 
+ /// The login screen: this compositor runs it (`mesmer-login greeter`), not a desktop.
+ pub fn is_greeter() -> bool {
+-    static GREETER: std::sync::LazyLock<bool> =
+-        std::sync::LazyLock::new(|| crate::utils::env::bool_var("MESMERIZE_GREETER").unwrap_or(false));
++    static GREETER: LazyLock<bool> =
++        LazyLock::new(|| crate::utils::env::bool_var("MESMERIZE_GREETER").unwrap_or(false));
+     *GREETER
+ }
+ 
+ type Shared = Arc<Mutex<Option<GlesTexture>>>;
+ 
++/// What the pane of one display and the clock on it were last drawn with.
++type Panes = HashMap<String, (BlurState, BlurState)>;
++static PANES: LazyLock<Mutex<Panes>> = LazyLock::new(Default::default);
++
+ struct Face {
+     under: Id,
+     over: Id,
+@@ -159,9 +171,23 @@ fn ease(t: f32) -> f32 {
+     0.4 * t + 0.6 * t * t * (3.0 - 2.0 * t)
+ }
+ 
+-/// The two elements for this frame of `output`: what goes over everything, and what goes on the wallpaper and the
+-/// clock. `None` when there is nothing to reveal (any more).
+-pub fn elements<R: AsGlowRenderer>(renderer: &R, output: &Output) -> Option<(RevealElement, RevealElement)> {
++/// The desktop in the making, for one frame.
++pub struct Scene {
++    /// How far the pane has gone, 0 to 1.
++    pub gone: f32,
++    /// Goes on everything but the pane, if the pane is still on the display.
++    pub over: Option<RevealElement>,
++    /// Goes right on the wallpaper.
++    pub under: RevealElement,
++}
++
++/// Logical px from the left where the pane begins.
++fn front(gone: f32, width: f64) -> f64 {
++    f64::from(gone) * (width + TAIL)
++}
++
++/// `None` when there is nothing to reveal (any more).
++pub fn scene(output: &Output) -> Option<Scene> {
+     // Reconfiguring displays asks too, long before there is a wallpaper. That is not the scene's first frame.
+     if !going() || hold(output).is_some() {
+         return None;
+@@ -184,10 +210,14 @@ pub fn elements<R: AsGlowRenderer>(renderer: &R, output: &Output) -> Option<(Rev
+     if progress.is_some_and(|t| t >= 1.0) {
+         *guard = None;
+         ACTIVE.store(false, Ordering::Release);
++        PANES.lock().unwrap().clear();
+         return None;
+     }
++    let gone = progress.map_or(0.0, ease);
+     let mode = output.current_mode()?.size;
+     let size = output.current_transform().transform_size(mode);
++    let logical = output.geometry().size.to_f64();
++    let from = (front(gone, logical.w) * f64::from(size.w) / logical.w.max(1.0)).round() as i32;
+     let face = reveal.faces.entry(output.name()).or_insert_with(|| Face {
+         under: Id::new(),
+         over: Id::new(),
+@@ -196,40 +226,69 @@ pub fn elements<R: AsGlowRenderer>(renderer: &R, output: &Output) -> Option<(Rev
+         before: Shared::default(),
+     });
+     face.commit.increment();
+-    let gles = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer());
+-    let program = gles.egl_context().user_data().get::<RevealShader>().and_then(|shader| shader.0.clone());
+-    let element = |id: &Id, commit, over| RevealElement {
+-        id: id.clone(),
+-        commit,
+-        size,
+-        before: face.before.clone(),
+-        over,
+-        program: program.clone(),
+-    };
+-    let wipe = progress.map_or(0.0, ease);
+-    Some((element(&face.over, face.commit, Some(wipe)), element(&face.under, face.under_commit, None)))
++    let element = |id: &Id, commit, from| RevealElement { id: id.clone(), commit, size, before: face.before.clone(), from };
++    Some(Scene {
++        gone,
++        over: (from < size.w).then(|| element(&face.over, face.commit, Some(from))),
++        under: element(&face.under, face.under_commit, None),
++    })
+ }
+ 
+-/// `None`: it does not compile here, and the desktop is simply there.
+-pub struct RevealShader(Option<GlesTexProgram>);
+-
+-impl RevealShader {
+-    pub fn compile(renderer: &mut GlesRenderer) -> Self {
+-        let names = [
+-            ("before", UniformType::_1i),
+-            ("size", UniformType::_2f),
+-            ("front", UniformType::_1f),
+-            ("bar", UniformType::_1f),
+-            ("fringe", UniformType::_1f),
+-        ]
+-        .map(|(name, ty)| UniformName::new(name, ty));
+-        RevealShader(
+-            renderer
+-                .compile_custom_texture_shader(include_str!("shaders/reveal.frag"), &names)
+-                .inspect_err(|err| warn!("The desktop appears without a wipe: {err}"))
+-                .ok(),
+-        )
++/// The pane when `gone` of it is off the display, and its shadow.
++pub fn pane<R>(renderer: &mut R, output: &Output, theme: &cosmic::Theme, frost: usize, gone: f32) -> Vec<SurfaceRenderElement<R>>
++where
++    R: AsGlowRenderer + ImportAll,
++    R::TextureId: Send + Clone + 'static,
++{
++    let cosmic = theme.cosmic();
++    let size = output.geometry().size.as_logical().to_f64();
++    let scale = output.current_scale().fractional_scale();
++    let geometry = Rectangle::new(Point::from((front(gone, size.w), 0.0)), size);
++    // as `surface_corners` and the shadow of windows have them
++    let round = (gone / ROUNDED).clamp(0.0, 1.0);
++    let radii = cosmic.radius_s().map(|r| (if r < 4.0 { r } else { r + 4.0 } * round).round() as u8);
++    let tint = cosmic.background(true).base;
++    let look = glass::Look::tinted([tint.red, tint.green, tint.blue, tint.alpha]);
++    let mut panes = PANES.lock().unwrap();
++    let state = &mut panes.entry(output.name()).or_default().0;
++    let mut elements = Vec::new();
++    if let Ok(Some(body)) = BlurElement::pane(renderer, state, geometry, scale, radii, frost.max(1), look) {
++        elements.push(body.into());
++    }
++    let strength = glass::current().shadow_strength();
++    if gone > 0.0 && strength > 0.0 {
++        let shadow = ShadowShader::free_element(renderer, geometry.to_i32_round().as_local(), radii, strength, scale);
++        elements.push(ShadowElement::from(shadow).into());
+     }
++    elements
++}
++
++/// The clock on the pane: where the pane is, and nothing beside it.
++pub fn clock<R>(renderer: &mut R, output: &Output, frost: usize, gone: f32) -> Option<SurfaceRenderElement<R>>
++where
++    R: AsGlowRenderer + ImportAll,
++    R::TextureId: Send + Clone + 'static,
++{
++    let (surface, geometry) = {
++        let map = layer_map_for_output(output);
++        let layer = map.layers_on(Layer::Bottom).find(|layer| layer.namespace() == glass::CLOCK)?;
++        (layer.wl_surface().clone(), map.layer_geometry(layer)?)
++    };
++    let region = beside(geometry, front(gone, output.geometry().size.w as f64))?;
++    let scale = output.current_scale().fractional_scale();
++    let mut panes = PANES.lock().unwrap();
++    let state = &mut panes.entry(output.name()).or_default().1;
++    let clock = with_states(&surface, |states| {
++        BlurElement::clock_on(renderer, states, state, geometry.to_f64(), region, scale, frost.max(1))
++    });
++    clock.ok().flatten().map(Into::into)
++}
++
++/// The part of `geometry` right of `front`, in its own coordinates.
++fn beside(geometry: Rectangle<i32, Logical>, front: f64) -> Option<Rectangle<i32, Logical>> {
++    let cut = (front.round() as i32 - geometry.loc.x).max(0);
++    (cut < geometry.size.w)
++        .then(|| Rectangle::new((cut, 0).into(), (geometry.size.w - cut, geometry.size.h).into()))
+ }
+ 
+ pub struct RevealElement {
+@@ -237,14 +296,14 @@ pub struct RevealElement {
+     commit: CommitCounter,
+     size: Size<i32, Physical>,
+     before: Shared,
+-    /// `None`: takes the picture. Otherwise draws it, with the glass this far.
+-    over: Option<f32>,
+-    program: Option<GlesTexProgram>,
++    /// `None`: takes the picture. Otherwise draws it, from this column to the right.
++    from: Option<i32>,
+ }
+ 
+ impl RevealElement {
+-    fn whole(&self) -> Rectangle<i32, Physical> {
+-        Rectangle::from_size(self.size)
++    fn place(&self) -> Rectangle<i32, Physical> {
++        let from = self.from.unwrap_or(0);
++        Rectangle::new((from, 0).into(), (self.size.w - from, self.size.h).into())
+     }
+ }
+ 
+@@ -258,16 +317,17 @@ impl Element for RevealElement {
+     }
+ 
+     fn src(&self) -> Rectangle<f64, Buffer> {
+-        Rectangle::from_size(Size::from((self.size.w as f64, self.size.h as f64)))
++        let place = self.place().to_f64();
++        Rectangle::new((place.loc.x, place.loc.y).into(), (place.size.w, place.size.h).into())
+     }
+ 
+     fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+-        self.whole()
++        self.place()
+     }
+ 
+     fn damage_since(&self, _scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+         if self.commit.distance(commit).is_none_or(|d| d > 0) {
+-            DamageSet::from_slice(&[self.whole()])
++            DamageSet::from_slice(&[Rectangle::from_size(self.place().size)])
+         } else {
+             DamageSet::default()
+         }
+@@ -278,7 +338,7 @@ impl Element for RevealElement {
+     }
+ 
+     fn is_framebuffer_effect(&self) -> bool {
+-        true
++        self.from.is_none()
+     }
+ }
+ 
+@@ -292,19 +352,14 @@ where
+         frame: &mut R::Frame<'_, '_>,
+         src: Rectangle<f64, Buffer>,
+         dst: Rectangle<i32, Physical>,
+-        cache: &UserDataMap,
++        _cache: &UserDataMap,
+     ) -> Result<(), R::Error> {
+         let transform = frame.transformation();
+         let glow_frame = <R as AsGlowRenderer>::glow_frame_mut(frame);
+         let gles_frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(glow_frame);
+         let format = capture_format();
+         let size = Size::<i32, Buffer>::from((self.size.w, self.size.h));
+-        let target = if self.over.is_some() {
+-            cache.get_or_insert_threadsafe(Shared::default).clone()
+-        } else {
+-            self.before.clone()
+-        };
+-        let mut target = target.lock().unwrap();
++        let mut target = self.before.lock().unwrap();
+         if target.as_ref().is_some_and(|tex| tex.size() != size || tex.format() != Some(format)) {
+             target.take();
+         }
+@@ -323,49 +378,26 @@ where
+         src: Rectangle<f64, Buffer>,
+         dst: Rectangle<i32, Physical>,
+         damage: &[Rectangle<i32, Physical>],
+-        opaque_regions: &[Rectangle<i32, Physical>],
+-        cache: Option<&UserDataMap>,
++        _opaque_regions: &[Rectangle<i32, Physical>],
++        _cache: Option<&UserDataMap>,
+     ) -> Result<(), R::Error> {
+-        let (Some(wipe), Some(program)) = (self.over, self.program.as_ref()) else { return Ok(()) };
+-        let desktop = cache.and_then(|cache| cache.get::<Shared>()).and_then(|tex| tex.lock().unwrap().clone());
+-        let before = self.before.lock().unwrap().clone();
+-        let (Some(desktop), Some(before)) = (desktop, before) else { return Ok(()) };
++        if self.from.is_none() {
++            return Ok(());
++        }
++        let Some(before) = self.before.lock().unwrap().clone() else { return Ok(()) };
+         let gles_frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
+-        gles_frame
+-            .with_context(|gl| unsafe {
+-                gl.ActiveTexture(ffi::TEXTURE1);
+-                gl.BindTexture(ffi::TEXTURE_2D, before.tex_id());
+-                for (what, value) in [
+-                    (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
+-                    (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
+-                    (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
+-                    (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
+-                ] {
+-                    gl.TexParameteri(ffi::TEXTURE_2D, what, value as i32);
+-                }
+-                gl.ActiveTexture(ffi::TEXTURE0);
+-            })
+-            .map_err(R::from_gles_error)?;
+-        let (w, h) = (self.size.w as f32, self.size.h as f32);
+-        let bar = BAR * h;
++        // a copy of what was drawn: it needs no conversion, and all of it is opaque
+         gles_frame
+             .render_texture_from_to(
+-                &desktop,
++                &before,
+                 src,
+                 dst,
+                 damage,
+-                opaque_regions,
++                &[Rectangle::from_size(dst.size)],
+                 Transform::Normal,
+                 1.0,
+-                Some(program),
+-                &[
+-                    Uniform::new("before", UniformValue::_1i(1)),
+-                    Uniform::new("size", (w, h)),
+-                    // at 0 nothing of the glass or of its shadow is on the display, at 1 it has left it
+-                    Uniform::new("front", -0.45 * bar + wipe * (w + 1.75 * bar)),
+-                    Uniform::new("bar", bar),
+-                    Uniform::new("fringe", glass::current().aberration.max(0.25)),
+-                ],
++                None,
++                &[],
+             )
+             .map_err(R::from_gles_error)
+     }
+@@ -391,4 +423,18 @@ mod tests {
+         assert!(ease(0.1) < 0.06 && ease(0.9) > 0.94);
+         assert!((1..100).all(|i| ease(i as f32 / 100.0) >= ease((i - 1) as f32 / 100.0)));
+     }
++
++    #[test]
++    fn the_pane_fills_the_display_and_leaves_it_with_its_shadow() {
++        assert_eq!(front(0.0, 1920.0), 0.0);
++        assert_eq!(front(1.0, 1920.0), 1920.0 + TAIL);
++    }
++
++    #[test]
++    fn the_clock_on_the_pane_ends_where_the_pane_does() {
++        let clock = Rectangle::new((800, 40).into(), (300, 100).into());
++        assert_eq!(beside(clock, 0.0), Some(Rectangle::from_size(clock.size)));
++        assert_eq!(beside(clock, 900.4), Some(Rectangle::new((100, 0).into(), (200, 100).into())));
++        assert_eq!(beside(clock, 1100.0), None);
++    }
+ }
+diff --git a/src/backend/render/shaders/reveal.frag b/src/backend/render/shaders/reveal.frag
+deleted file mode 100644
+index a8e394e00..000000000
+--- a/src/backend/render/shaders/reveal.frag
++++ /dev/null
+@@ -1,63 +0,0 @@
+-#version 100
+-
+-//_DEFINES_
+-
+-precision highp float;
+-
+-varying vec2 v_coords;
+-
+-// The desktop, and what was on the display before it: the login screen's wallpaper and clock.
+-uniform sampler2D tex;
+-uniform sampler2D before;
+-// px
+-uniform vec2 size;
+-// Where the front of the glass is, and how wide the glass is, in px. Right of the front there is still the old picture.
+-uniform float front;
+-uniform float bar;
+-// Colour fringe, 0 to 1.
+-uniform float fringe;
+-
+-uniform float alpha;
+-#if defined(DEBUG_FLAGS)
+-uniform float tint;
+-#endif
+-
+-vec3 desktop(float x, float y) {
+-    // mirrored at the edge of the display instead of smeared
+-    float u = abs(x) / size.x;
+-    return texture2D(tex, vec2(1.0 - abs(1.0 - u), y)).rgb;
+-}
+-
+-void main() {
+-    float x = v_coords.x * size.x;
+-    float y = v_coords.y;
+-    float behind = front - x;
+-    vec3 color;
+-    if (behind < 0.0) {
+-        color = texture2D(before, v_coords).rgb;
+-        // the glass lies on the old picture
+-        float shade = 1.0 - clamp(-behind / (0.45 * bar), 0.0, 1.0);
+-        color *= 1.0 - 0.38 * shade * shade;
+-    } else if (behind < bar) {
+-        // The lens of liquidGL (naughtyduk/liquidGL, MIT): bent outwards at both rims, clear in the middle.
+-        float half_bar = 0.5 * bar;
+-        float side = (half_bar - behind) / half_bar;
+-        float inside = half_bar - abs(side) * half_bar;
+-        float edge = 1.0 - smoothstep(0.0, 0.62 * half_bar, inside);
+-        float bend = sign(side) * (0.55 * edge + 0.75 * pow(edge, 10.0)) * bar;
+-        // and it enlarges a little
+-        bend -= side * half_bar * 0.18 * (1.0 - edge);
+-        float split = 0.16 * fringe * bend + 0.012 * bar * fringe * side;
+-        color = vec3(desktop(x + bend - split, y).r, desktop(x + bend, y).g, desktop(x + bend + split, y).b);
+-        float line = max(0.012 * bar, 1.0);
+-        float rim = 1.0 - smoothstep(0.5 * line, 2.2 * line, inside);
+-        float sheen = pow(max(0.0, 1.0 - abs(side - 0.55) * 2.6), 2.0);
+-        color = mix(color, vec3(1.0), 0.05 + 0.10 * sheen + rim * (side > 0.0 ? 0.62 : 0.34));
+-        color *= 1.0 - 0.16 * edge * (1.0 - rim) * step(side, 0.0);
+-    } else {
+-        color = texture2D(tex, v_coords).rgb;
+-        float shade = 1.0 - clamp((behind - bar) / (0.30 * bar), 0.0, 1.0);
+-        color *= 1.0 - 0.22 * shade * shade;
+-    }
+-    gl_FragColor = vec4(color, 1.0) * alpha;
+-}
+diff --git a/src/backend/render/shadow.rs b/src/backend/render/shadow.rs
+index 47b39e4bd..5c43366fb 100644
+--- a/src/backend/render/shadow.rs
++++ b/src/backend/render/shadow.rs
+@@ -201,6 +201,17 @@ impl ShadowShader {
+         kept.as_ref().unwrap().1.clone()
+     }
+ 
++    /// The same shadow for glass that is no surface; made anew each time, for something that moves.
++    pub fn free_element<R: AsGlowRenderer>(
++        renderer: &R,
++        geo: Rectangle<i32, Local>,
++        radius: [u8; 4],
++        alpha: f32,
++        scale: f64,
++    ) -> PixelShaderElement {
++        Self::build(renderer, &ShadowParameters { geo, scale, alpha, radius, look: ShadowLook::GLASS })
++    }
++
+     fn build<R: AsGlowRenderer>(renderer: &R, params: &ShadowParameters) -> PixelShaderElement {
+         let ShadowParameters {
+             geo,
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index db9578829..c5927b2bd 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -490,6 +490,9 @@ pub struct BlurElement {
+     offset: f64,
+     passes: usize,
+     uniforms: Vec<Uniform<'static>>,
++    /// Logical px along the display's edges that the lens does not show: many videos are encoded with a dark border, and
++    /// mirrored into a pane that crosses the display it is a line.
++    rim: f64,
+ }
+ 
+ impl BlurElement {
+@@ -605,6 +608,21 @@ impl BlurElement {
+         Ok(element)
+     }
+ 
++    /// Glass that belongs to no surface.
++    pub fn pane<R: ImportAll + AsGlowRenderer>(
++        renderer: &mut R,
++        state: &mut BlurState,
++        geometry: Rectangle<f64, Logical>,
++        output_scale: f64,
++        radii: [u8; 4],
++        strength: usize,
++        look: glass::Look,
++    ) -> Result<Option<Self>, R::Error> {
++        let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
++        let pane = Self::internal_look(renderer, state, geometry, &region, output_scale, radii, strength, look)?;
++        Ok(pane.map(|pane| Self { rim: 8.0, ..pane }))
++    }
++
+     /// The clock: `geometry` is that of its surface, whose buffer is the shape of the digits, not a picture (see
+     /// `glass::CLOCK`).
+     pub fn clock<R: ImportAll + AsGlowRenderer>(
+@@ -614,6 +632,24 @@ impl BlurElement {
+         output_scale: f64,
+         strength: usize,
+     ) -> Result<Option<Self>, R::Error>
++    where
++        R::TextureId: Clone + 'static,
++    {
++        let state = states.data_map.get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
++        let whole = Rectangle::from_size(geometry.size.to_i32_ceil());
++        Self::clock_on(renderer, states, &mut state.lock().unwrap(), geometry, whole, output_scale, strength)
++    }
++
++    /// The clock where `part` of it is, drawn a second time: `state` is not that of its surface.
++    pub fn clock_on<R: ImportAll + AsGlowRenderer>(
++        renderer: &mut R,
++        states: &SurfaceData,
++        state: &mut BlurState,
++        geometry: Rectangle<f64, Logical>,
++        part: Rectangle<i32, Logical>,
++        output_scale: f64,
++        strength: usize,
++    ) -> Result<Option<Self>, R::Error>
+     where
+         R::TextureId: Clone + 'static,
+     {
+@@ -634,16 +670,13 @@ impl BlurElement {
+                 gl.BindTexture(ffi::TEXTURE_2D, 0);
+             })
+             .map_err(R::from_gles_error)?;
+-        let state = states.data_map.get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
+-        let mut state = state.lock().unwrap();
+         if state.digits != Some(commit) {
+             state.digits = Some(commit);
+             state.commit.increment();
+         }
+-        let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
+         let look = glass::Look::clock(geometry.size.h);
+         let mut element =
+-            Self::internal_look(renderer, &mut state, geometry, &region, output_scale, [0; 4], strength, look)?;
++            Self::internal_look(renderer, state, geometry, &vec![part], output_scale, [0; 4], strength, look)?;
+         if let Some(element) = element.as_mut() {
+             element.textures.push(mask);
+             element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
+@@ -816,6 +849,7 @@ impl BlurElement {
+                 })
+                 .collect(),
+             uniforms,
++            rim: 0.0,
+         }))
+     }
+ }
+@@ -991,10 +1025,10 @@ where
+             uniforms.push(Uniform::new(
+                 "lens5",
+                 [
+-                    left as f32,
+-                    top as f32,
+-                    (left + display.w / scale.x) as f32,
+-                    (top + display.h / scale.y) as f32,
++                    (left + self.rim) as f32,
++                    (top + self.rim) as f32,
++                    (left + display.w / scale.x - self.rim) as f32,
++                    (top + display.h / scale.y - self.rim) as f32,
+                 ],
+             ));
+             if !self.textures.is_empty() {
+-- 
+2.98.0
+

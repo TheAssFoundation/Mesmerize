@@ -1,0 +1,288 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""mesmer-gtk: GTK programs with the desktop's title bar and glass.
+
+  mesmer-gtk status             what is covered, and whether it is on
+  mesmer-gtk off [PROGRAM...]   programs look as their makers meant (all, or these); for programs started from now on
+  mesmer-gtk on [PROGRAM...]    and back
+  mesmer-gtk session            at login: programs that are started over D-Bus, and Flatpaks
+  mesmer-gtk scan               as root, by the package manager: finds the programs again
+"""
+import configparser, functools, mmap, os, pathlib, re, shutil, struct, subprocess, sys
+
+ROOT = pathlib.Path(os.environ.get("MESMER_GTK_ROOT", "/"))  # for the tests
+LIB = "/opt/mesmer-gtk"  # a copy of /usr/lib/mesmer-gtk/*.so: Flatpaks cannot see /usr
+LAUNCH = "/usr/lib/mesmer-gtk/launch"
+STATE = ROOT / "var/lib/mesmer-gtk"
+SYSTEM_SKIP = [ROOT / "usr/share/mesmer-gtk/skip", ROOT / "etc/mesmer-gtk/skip"]
+CONF = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "mesmer-gtk"
+GTK = re.compile(r"lib(?:gtk-3|gtk-4|adwaita-1|handy-1)\.so\.\d")
+# not worth a look: these are not built on GTK
+COMMON = ("libc.", "libm.", "libgcc", "libstdc++", "libQt", "libKF", "libglib", "libgio", "libgobject", "libcairo", "libpango",
+          "libX", "libxcb", "libwayland", "ld-linux", "libav", "libssl", "libcrypto")
+SCRIPT = re.compile(r"""(?m)require_version\(\s*['"](?:Gtk|Adw|Handy)['"]|gi\.repository\s+import\s[^\n]*\bGtk\b|imports\.gi\.(?:Gtk|Adw)|gi://(?:Gtk|Adw)""")
+VARIABLES = {"LD_PRELOAD": f"{LIB}/libgtk-nocsd.so:{LIB}/libmesmer-gtk.so"}
+
+
+def lines(path):
+    try:
+        return [l.strip() for l in path.read_text().splitlines() if l.strip() and not l.startswith("#")]
+    except OSError:
+        return []
+
+
+def needed(path):
+    """The libraries a 64-bit little-endian ELF file is linked against (DT_NEEDED). A name that is only somewhere in the
+    program, as in Chromium or Qt, which may load GTK for their file dialog, is not one."""
+    try:
+        with path.open("rb") as f:
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    except (OSError, ValueError):
+        return []
+    try:
+        if data[:6] != b"\x7fELF\x02\x01":
+            return []
+        offset, size, count = struct.unpack_from("<Q", data, 32)[0], *struct.unpack_from("<HH", data, 54)
+        segments = [struct.unpack_from("<IIQQQQQQ", data, offset + n * size) for n in range(count)]
+        loads = [(vaddr, off, length) for kind, _, off, vaddr, _, length, _, _ in segments if kind == 1]
+        names, table = [], None
+        for kind, _, off, _, _, length, _, _ in segments:
+            if kind != 2:
+                continue
+            for at in range(off, off + length, 16):
+                tag, value = struct.unpack_from("<qQ", data, at)
+                if tag == 0:
+                    break
+                if tag == 1:
+                    names.append(value)
+                elif tag == 5:
+                    table = next((value - vaddr + start for vaddr, start, len_ in loads if vaddr <= value < vaddr + len_), None)
+        if table is None:
+            return []
+        return [data[table + n:data.find(b"\0", table + n)].decode("ascii", "replace") for n in names]
+    except (struct.error, ValueError):
+        return []
+    finally:
+        data.close()
+
+
+@functools.cache
+def links_gtk(path, depth=0):
+    names = needed(path)
+    return any(GTK.fullmatch(name) for name in names) or (
+        depth < 2 and any(links_gtk(ROOT / "usr/lib" / name, depth + 1) for name in names if not name.startswith(COMMON)))
+
+
+def is_gtk(path, depth=0):
+    """A program linked against GTK, a script that uses it, or a small shell script that starts either."""
+    try:
+        if not path.is_file():
+            return False
+        with path.open("rb") as f:
+            head = f.read(4)
+            if head == b"\x7fELF":
+                return links_gtk(path)
+            if head[:2] != b"#!":
+                return False
+            text = (head + f.read(1 << 20)).decode("utf-8", "replace")
+    except OSError:
+        return False
+    if SCRIPT.search(text):
+        return True
+    if depth == 0 and "sh" in text.split("\n", 1)[0] and len(text) < 8000:
+        for name, value in re.findall(r"(?m)^(\w+)=[\"']?([/\w.+-]+)", text):
+            text = text.replace("${%s}" % name, value).replace(f"${name}/", f"{value}/")
+        for other in re.findall(r"(?m)^\s*exec\s+(?:python3?\s+)?[\"']?(/usr/[\w./+-]+)", text):
+            if is_gtk(ROOT / other[1:], 1):
+                return True
+    return False
+
+
+def program_of(entry):
+    """The program in /usr/bin that a desktop file starts, or None."""
+    in_entry = False
+    for line in entry.read_text(errors="replace").splitlines():
+        if line.startswith("["):
+            in_entry = line.strip() == "[Desktop Entry]"
+        elif in_entry and line.startswith("Exec="):
+            words = line[5:].replace('"', "").split()
+            while words and (words[0] in ("env", "/usr/bin/env") or "=" in words[0]):
+                words.pop(0)
+            if not words:
+                return None
+            name = words[0].removeprefix("/usr/bin/")
+            return name if name and "/" not in name else None
+    return None
+
+
+def scan():
+    skip = {name for path in SYSTEM_SKIP for name in lines(path)}
+    also = set(lines(ROOT / "usr/share/mesmer-gtk/also"))
+    found, absolute = set(), {}
+    applications = ROOT / "usr/share/applications"
+    for entry in sorted(applications.glob("*.desktop")):
+        name = program_of(entry)
+        if name and name not in skip and is_gtk(ROOT / "usr/bin" / name):
+            found.add(name)
+            text = entry.read_text(errors="replace")
+            if re.search(rf"(?m)^Exec=/usr/bin/{re.escape(name)}\b", text):
+                absolute[entry.name] = text.replace(f"Exec=/usr/bin/{name}", f"Exec=/var/lib/mesmer-gtk/bin/{name}")
+    found |= {name for name in also - skip if (ROOT / "usr/bin" / name).is_file()}
+
+    new = STATE.with_name("mesmer-gtk.new")
+    shutil.rmtree(new, ignore_errors=True)
+    (new / "bin").mkdir(parents=True)
+    (new / "services").mkdir()
+    # first in XDG_DATA_DIRS of the session, so these count instead of the ones with a full path
+    (new / "share/applications").mkdir(parents=True)
+    for name, text in absolute.items():
+        (new / "share/applications" / name).write_text(text)
+    for name in sorted(found):
+        (new / "bin" / name).symlink_to(LAUNCH)
+    for service in sorted((ROOT / "usr/share/dbus-1/services").glob("*.service")):
+        text = service.read_text(errors="replace")
+        match = re.search(r"(?m)^Exec=/usr/bin/([^\s/]+)", text)
+        if match and match[1] in found:
+            text = text.replace(f"Exec=/usr/bin/{match[1]}", f"Exec=/var/lib/mesmer-gtk/bin/{match[1]}", 1)
+            (new / "services" / service.name).write_text(text)
+    (new / "programs").write_text("".join(f"{name}\n" for name in sorted(found)))
+    old = STATE.with_name("mesmer-gtk.old")
+    shutil.rmtree(old, ignore_errors=True)
+    if STATE.exists():
+        STATE.rename(old)
+    new.rename(STATE)
+    shutil.rmtree(old, ignore_errors=True)
+    print(f"mesmer-gtk: {len(found)} GTK programs get the desktop's title bar and glass")
+
+
+def is_on():
+    return not (CONF / "off").exists()
+
+
+def session():
+    """D-Bus starts programs by their full path: for this login it gets service files that name the launcher."""
+    folder = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "dbus-1/services"
+    mine = folder / ".mesmer-gtk"
+    for name in lines(mine):
+        (folder / name).unlink(missing_ok=True)
+    put = []
+    if is_on():
+        folder.mkdir(parents=True, exist_ok=True)
+        for service in sorted((STATE / "services").glob("*.service")):
+            if not (folder / service.name).exists():
+                shutil.copyfile(service, folder / service.name)
+                put.append(service.name)
+    if folder.exists():
+        mine.write_text("".join(f"{name}\n" for name in put))
+        subprocess.run(["busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                        "ReloadConfig"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    flatpaks(is_on())
+
+
+def flatpaks(on):
+    """Flatpaks on GNOME's runtime, with an override for each that is taken back when this is off. Only the two settings made
+    here are touched; a program whose LD_PRELOAD someone else has set is left alone."""
+    if not shutil.which("flatpak"):
+        return
+    done = CONF / "flatpaks"
+    ours = set(lines(done))
+    skip = {name for path in [*SYSTEM_SKIP, CONF / "skip"] for name in lines(path)}
+    listed = subprocess.run(["flatpak", "list", "--app", "--columns=application,runtime"], capture_output=True, text=True).stdout
+    wanted = set()
+    for line in listed.splitlines():
+        app, _, runtime = line.partition("\t")
+        if on and runtime.startswith("org.gnome.Platform/") and app not in skip:
+            wanted.add(app)
+    folder = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share") / "flatpak/overrides"
+    for app in sorted(wanted ^ ours | wanted):
+        path = folder / app
+        conf = configparser.RawConfigParser(delimiters=("=",), strict=False)
+        conf.optionxform = str
+        if path.exists():
+            conf.read_string(path.read_text())
+        old = conf.get("Environment", "LD_PRELOAD", fallback=None)
+        files = [f for f in conf.get("Context", "filesystems", fallback="").split(";") if f]
+        if app in wanted:
+            if app not in ours and old is not None:
+                wanted.discard(app)
+                continue
+            if old == VARIABLES["LD_PRELOAD"] and f"{LIB}:ro" in files:
+                continue
+            files = [f for f in files if f != f"{LIB}:ro"] + [f"{LIB}:ro"]
+            change = [f"--env=LD_PRELOAD={VARIABLES['LD_PRELOAD']}"]
+        elif app in ours:
+            if old != VARIABLES["LD_PRELOAD"]:
+                continue
+            files = [f for f in files if f != f"{LIB}:ro"]
+            conf.remove_option("Environment", "LD_PRELOAD")
+            change = None
+        else:
+            continue
+        # `flatpak override` can set a value and forbid it, but not take one back: the file is written here for that
+        for section in ("Context", "Environment"):
+            if not conf.has_section(section):
+                conf.add_section(section)
+        if files:
+            conf.set("Context", "filesystems", ";".join(files) + ";")
+        else:
+            conf.remove_option("Context", "filesystems")
+        if change:
+            conf.set("Environment", "LD_PRELOAD", VARIABLES["LD_PRELOAD"])
+        for section in ("Context", "Environment"):
+            if not conf.items(section):
+                conf.remove_section(section)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if conf.sections():
+            new = path.with_name(f".{app}.new")
+            with new.open("w") as f:
+                conf.write(f, space_around_delimiters=False)
+            new.rename(path)
+        else:
+            path.unlink(missing_ok=True)
+    if wanted:
+        CONF.mkdir(parents=True, exist_ok=True)
+        done.write_text("".join(f"{app}\n" for app in sorted(wanted)))
+    else:
+        done.unlink(missing_ok=True)
+
+
+def switch(on, names):
+    CONF.mkdir(parents=True, exist_ok=True)
+    if not names:
+        if on:
+            (CONF / "off").unlink(missing_ok=True)
+        else:
+            (CONF / "off").touch()
+    else:
+        skip = [n for n in lines(CONF / "skip") if n not in names] + ([] if on else names)
+        (CONF / "skip").write_text("".join(f"{n}\n" for n in skip))
+    session()
+    print("On" if on else "Off", "for", ", ".join(names) if names else "all programs", "from their next start.")
+
+
+def status():
+    skip = lines(CONF / "skip")
+    print("On." if is_on() else "Off (mesmer-gtk on switches it on).")
+    first = any(p == "/var/lib/mesmer-gtk/bin" for p in os.environ.get("PATH", "").split(":")[:3])
+    print("This session starts programs through it." if first else "This session does not start programs through it yet: log out and in.")
+    for name in lines(STATE / "programs"):
+        print(f"  {name}{'  (off)' if name in skip else ''}")
+    for app in lines(CONF / "flatpaks"):
+        print(f"  {app}  (Flatpak)")
+
+
+def main(args):
+    match args:
+        case ["scan"]: scan()
+        case ["session"]: session()
+        case ["on", *names]: switch(True, names)
+        case ["off", *names]: switch(False, names)
+        case ["status"] | []: status()
+        case _:
+            print(__doc__.strip())
+            return 0 if args in (["--help"], ["-h"], ["help"]) else 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

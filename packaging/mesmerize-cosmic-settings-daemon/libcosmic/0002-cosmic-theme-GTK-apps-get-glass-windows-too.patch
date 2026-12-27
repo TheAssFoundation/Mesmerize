@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:58:37 -0500
+Subject: [PATCH] cosmic-theme: GTK apps get glass windows too
+
+With glass windows on, a second stylesheet with the see-through colours of COSMIC's own apps is written and linked for
+GTK 4, which asks the compositor for the glass with backdrop-filter. One for GTK 3 is written beside it for programs
+that have something to ask for them. With glass off everything is as before.
+
+Assisted-by: Claude
+---
+ cosmic-theme/src/output/gtk4_output.rs | 163 +++++++++++++++++++++----
+ 1 file changed, 141 insertions(+), 22 deletions(-)
+
+diff --git a/cosmic-theme/src/output/gtk4_output.rs b/cosmic-theme/src/output/gtk4_output.rs
+index 4f6d56e9..e283f4cc 100644
+--- a/cosmic-theme/src/output/gtk4_output.rs
++++ b/cosmic-theme/src/output/gtk4_output.rs
+@@ -10,6 +10,10 @@ use std::path::Path;
+ 
+ use super::{OutputError, to_rgba};
+ 
++/// After `dark` or `light`: the files that are there while glass windows are on.
++const GTK4_GLASS: &str = "-gtk4.css";
++const GTK3_GLASS: &str = "-gtk3.css";
++
+ impl Theme {
+     #[must_use]
+     #[cold]
+@@ -142,6 +146,75 @@ impl Theme {
+         css
+     }
+ 
++    /// The CSS for GTK 4 with glass windows on: windows, bars, lists and menus are as see-through as those of COSMIC's own
++    /// apps, and `backdrop-filter` makes GTK ask the compositor for the glass behind them.
++    #[must_use]
++    #[cold]
++    pub fn as_gtk4_glass(&self) -> String {
++        let mut css = self.glass_colors();
++        let (menu, dialog) = self.glass_popups();
++        css.push_str(&format!(
++            r#"
++window.background, popover.background > contents {{ backdrop-filter: blur(20px); }}
++popover.background > contents, popover.background > arrow {{ background-color: {menu}; }}
++window.dialog-window.background, window.dialog.background, window.messagedialog {{ background-color: {dialog}; }}
++dialog-host > dialog sheet {{ background-color: @dialog_bg_color; }}
++"#
++        ));
++        css
++    }
++
++    /// The same for GTK 3. It cannot ask for glass, so this is only for programs with something that does (Mesmerize's
++    /// mesmer-gtk). Its popovers are part of the window they belong to and stay solid.
++    #[must_use]
++    #[cold]
++    pub fn as_gtk3_glass(&self) -> String {
++        let mut css = self.glass_colors();
++        let (menu, _) = self.glass_popups();
++        // A page of text is only see-through when the colour is on the outer node: on `text` GTK mixes it with white.
++        css.push_str(&format!(
++            r#"
++window.popup > menu, menu > arrow {{ background-color: {menu}; }}
++textview {{ background-color: @view_bg_color; }}
++textview text {{ background-color: transparent; background-image: none; }}
++"#
++        ));
++        css
++    }
++
++    /// `as_gtk4` with the see-through colours after it: the last definition of a name counts.
++    fn glass_colors(&self) -> String {
++        let window = to_rgba(self.background(true).base);
++        let view = to_rgba(self.primary(true).base);
++        let second = to_rgba(self.secondary(true).base);
++        let card = to_rgba(self.background(true).component.base);
++        let mut css = self.as_gtk4();
++        css.push_str(&format!(
++            r#"
++@define-color window_bg_color {window};
++@define-color view_bg_color {view};
++@define-color headerbar_bg_color transparent;
++@define-color headerbar_backdrop_color transparent;
++@define-color sidebar_bg_color {view};
++@define-color sidebar_backdrop_color {view};
++@define-color secondary_sidebar_bg_color {second};
++@define-color secondary_sidebar_backdrop_color {second};
++@define-color card_bg_color {card};
++@define-color thumbnail_bg_color {card};
++"#
++        ));
++        css
++    }
++
++    /// Menus and dialogs lie over other text: as dense as a list, not as clear as a window.
++    fn glass_popups(&self) -> (String, String) {
++        let list = self.primary(true).base;
++        (
++            to_rgba(self.background(true).component.base.with_alpha(list.alpha)),
++            to_rgba(list),
++        )
++    }
++
+     /// write the CSS to the appropriate directory
+     /// Should be written in the XDG config directory for gtk-4.0
+     ///
+@@ -150,34 +223,29 @@ impl Theme {
+     /// Returns an `OutputError` if there is an error writing the CSS file.
+     #[cold]
+     pub fn write_gtk4(&self) -> Result<(), OutputError> {
+-        let css_str = self.as_gtk4();
+         let Some(mut config_dir) = dirs::config_dir() else {
+             return Err(OutputError::MissingConfigDir);
+         };
+ 
+-        let name = if self.is_dark {
+-            "dark.css"
+-        } else {
+-            "light.css"
+-        };
+-
+         config_dir.extend(["gtk-4.0", "cosmic"]);
+         if !config_dir.exists() {
+             std::fs::create_dir_all(&config_dir).map_err(OutputError::Io)?;
+         }
+ 
+-        let file_path = config_dir.join(name);
+-        let tmp_file_path = config_dir.join(name.to_owned() + "~");
+-
+-        // Write to tmp_file_path first, then move it to file_path
+-        let mut tmp_file = File::create(&tmp_file_path).map_err(OutputError::Io)?;
+-        let res = tmp_file
+-            .write_all(css_str.as_bytes())
+-            .and_then(|_| tmp_file.flush())
+-            .and_then(|_| std::fs::rename(&tmp_file_path, file_path));
+-        if let Err(e) = res {
+-            _ = std::fs::remove_file(&tmp_file_path);
+-            return Err(OutputError::Io(e));
++        let mode = if self.is_dark { "dark" } else { "light" };
++        write_css(&config_dir, &format!("{mode}.css"), &self.as_gtk4())?;
++        let glass = [
++            (format!("{mode}{GTK4_GLASS}"), Self::as_gtk4_glass as fn(&Self) -> String),
++            (format!("{mode}{GTK3_GLASS}"), Self::as_gtk3_glass),
++        ];
++        for (name, css) in glass {
++            if self.frosted_windows {
++                write_css(&config_dir, &name, &css(self))?;
++            } else if let Err(e) = fs::remove_file(config_dir.join(&name))
++                && e.kind() != io::ErrorKind::NotFound
++            {
++                return Err(OutputError::Io(e));
++            }
+         }
+ 
+         Ok(())
+@@ -201,13 +269,17 @@ impl Theme {
+         fs::create_dir_all(&gtk3).map_err(OutputError::Io)?;
+ 
+         let cosmic_css_dir = gtk4.join("cosmic");
+-        let cosmic_css = cosmic_css_dir.join(if is_dark { "dark.css" } else { "light.css" });
++        let mode = if is_dark { "dark" } else { "light" };
++        let cosmic_css = cosmic_css_dir.join(format!("{mode}.css"));
++        // there while glass windows are on
++        let glass = cosmic_css_dir.join(format!("{mode}{GTK4_GLASS}"));
++        let cosmic_css4 = if glass.exists() { &glass } else { &cosmic_css };
+ 
+         gtk4.push("gtk.css");
+         gtk3.push("gtk.css");
+ 
+         #[cfg(target_family = "unix")]
+-        for gtk_dest in [&gtk4, &gtk3] {
++        for (gtk_dest, css) in [(&gtk4, cosmic_css4), (&gtk3, &cosmic_css)] {
+             use std::os::unix::fs::symlink;
+             Self::backup_non_cosmic_css(gtk_dest, &cosmic_css_dir).map_err(OutputError::Io)?;
+ 
+@@ -215,7 +287,7 @@ impl Theme {
+                 fs::remove_file(gtk_dest).map_err(OutputError::Io)?;
+             }
+ 
+-            symlink(&cosmic_css, gtk_dest).map_err(OutputError::Io)?;
++            symlink(css, gtk_dest).map_err(OutputError::Io)?;
+         }
+         Ok(())
+     }
+@@ -278,6 +350,21 @@ impl Theme {
+     }
+ }
+ 
++/// Written to a file beside it first, then moved to its place.
++fn write_css(dir: &Path, name: &str, css: &str) -> Result<(), OutputError> {
++    let tmp_file_path = dir.join(name.to_owned() + "~");
++    let mut tmp_file = File::create(&tmp_file_path).map_err(OutputError::Io)?;
++    let res = tmp_file
++        .write_all(css.as_bytes())
++        .and_then(|_| tmp_file.flush())
++        .and_then(|_| std::fs::rename(&tmp_file_path, dir.join(name)));
++    if let Err(e) = res {
++        _ = std::fs::remove_file(&tmp_file_path);
++        return Err(OutputError::Io(e));
++    }
++    Ok(())
++}
++
+ fn component_gtk4_css(prefix: &str, c: &Component) -> String {
+     format!(
+         r#"
+@@ -313,3 +400,35 @@ fn color_css(prefix: &str, c_3: Srgba) -> String {
+ "#
+     )
+ }
++
++#[cfg(test)]
++mod tests {
++    use crate::Theme;
++
++    fn last<'a>(css: &'a str, name: &str) -> &'a str {
++        let start = format!("@define-color {name} ");
++        css.lines().filter_map(|line| line.strip_prefix(&start)).last().unwrap()
++    }
++
++    #[test]
++    fn glass_only_adds_to_the_solid_stylesheet() {
++        for theme in [Theme::dark_default(), Theme::light_default()] {
++            let solid = theme.as_gtk4();
++            assert!(theme.as_gtk4_glass().starts_with(&solid));
++            assert!(theme.as_gtk3_glass().starts_with(&solid));
++            assert!(!solid.contains("backdrop-filter"));
++            // GTK 3 would complain about a property it does not know
++            assert!(!theme.as_gtk3_glass().contains("backdrop-filter"));
++            assert!(last(&solid, "window_bg_color").ends_with("1.00);"));
++            assert_eq!(last(&theme.as_gtk4_glass(), "headerbar_bg_color"), "transparent;");
++        }
++    }
++
++    #[test]
++    fn text_colours_stay_solid() {
++        let css = Theme::dark_default().as_gtk4_glass();
++        for name in ["window_fg_color", "view_fg_color", "popover_fg_color", "dialog_bg_color"] {
++            assert!(last(&css, name).ends_with("1.00);"), "{name}");
++        }
++    }
++}
+-- 
+2.98.0
+

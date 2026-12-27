@@ -1,0 +1,37 @@
+From 3eec3707b5db2fd9be7f4e4e0383da5d46982e6b Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:48:34 -0500
+Subject: [PATCH] Dialogs shown before their parent window keep their own size
+
+The size of a window that is not shown yet is 0, so a dialog presented with it got a content size of 0 and came out
+as small as possible.
+
+Assisted-by: Claude
+---
+ Source/GTK-NoCSD.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/Source/GTK-NoCSD.c b/Source/GTK-NoCSD.c
+index 784f077..eadfb92 100644
+--- a/Source/GTK-NoCSD.c
++++ b/Source/GTK-NoCSD.c
+@@ -5401,9 +5401,13 @@ void adw_dialog_present(AdwDialog *Child, GtkWidget *Parent) {
+ 				(GCallback) GTKNoCSDParentUnrealize, Child, 0);
+ 		}
+ 
+-		// Get size of parent window
+-		ParentWidth = o_gtk_widget_get_width((GtkWidget *) ParentWindow);
+-		ParentHeight = o_gtk_widget_get_height((GtkWidget *) ParentWindow);
++		// Get size of parent window, which has none before it is shown
++		int WindowWidth = o_gtk_widget_get_width((GtkWidget *) ParentWindow);
++		int WindowHeight = o_gtk_widget_get_height((GtkWidget *) ParentWindow);
++		if (WindowWidth > 0 && WindowHeight > 0) {
++			ParentWidth = WindowWidth;
++			ParentHeight = WindowHeight;
++		}
+ 	}
+ 
+ 	// Make windows at most as large as the parent, but resizeable
+-- 
+2.98.0
+

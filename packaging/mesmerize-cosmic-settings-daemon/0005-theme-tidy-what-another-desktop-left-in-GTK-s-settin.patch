@@ -1,0 +1,110 @@
+From 89b5d4df67af5477ccd32739c7d93cff7b55938c Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 21:58:37 -0500
+Subject: [PATCH 5/5] theme: tidy what another desktop left in GTK's
+ settings.ini
+
+A forced dark variant (libhandy and libadwaita warn about it) and the name of a theme that is not used any more.
+
+Assisted-by: Claude
+---
+ src/theme.rs | 63 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 62 insertions(+), 1 deletion(-)
+
+diff --git a/src/theme.rs b/src/theme.rs
+index 3555634..94111ba 100644
+--- a/src/theme.rs
++++ b/src/theme.rs
+@@ -651,7 +651,7 @@ fn set_gnome_desktop_interface(is_dark: bool) {
+         // Follow the mode with the GTK theme too: adw-gtk3 as before, and any theme installed as a
+         // "-Dark"/"-Light" pair (for example Mineral-Glass-Dark and Mineral-Glass-Light) switches to its twin.
+         // Other themes are left alone.
+-        let current = gnome_gtk_theme().await;
++        let mut current = gnome_gtk_theme().await;
+         if let Some(theme) = gtk_theme_for_mode(&current, is_dark, gtk_theme_installed) {
+             if theme != current {
+                 let _res = tokio::process::Command::new("gsettings")
+@@ -659,12 +659,55 @@ fn set_gnome_desktop_interface(is_dark: bool) {
+                     .status()
+                     .await;
+             }
++            current = theme;
+         }
++        tidy_gtk_settings(&current);
+ 
+         set_kde_color_scheme(is_dark).await;
+     });
+ }
+ 
++/// GTK's settings.ini may still say what another desktop wrote there: a forced dark variant, which libhandy and
++/// libadwaita complain about and which would win over the light mode, and a theme that is no longer in use, which GTK
++/// programs on X11 take. What was there is kept once, as settings.ini.before-cosmic.
++fn tidy_gtk_settings(gtk_theme: &str) {
++    let Some(config) = dirs::config_dir() else {
++        return;
++    };
++    for version in ["gtk-3.0", "gtk-4.0"] {
++        let path = config.join(version).join("settings.ini");
++        let Ok(old) = std::fs::read_to_string(&path) else {
++            continue;
++        };
++        let new = tidy_gtk_settings_text(&old, gtk_theme);
++        if new == old {
++            continue;
++        }
++        let kept = path.with_extension("ini.before-cosmic");
++        let new_path = path.with_extension("ini~");
++        let res = if kept.exists() { Ok(0) } else { std::fs::copy(&path, &kept) }
++            .and_then(|_| std::fs::write(&new_path, new))
++            .and_then(|()| std::fs::rename(&new_path, &path));
++        if let Err(err) = res {
++            log::error!("could not tidy {}: {err}", path.display());
++        }
++    }
++}
++
++fn tidy_gtk_settings_text(text: &str, gtk_theme: &str) -> String {
++    let key = |line: &str| line.split_once('=').map(|(key, _)| key.trim().to_owned());
++    text.split_inclusive('\n')
++        .filter(|line| key(line).as_deref() != Some("gtk-application-prefer-dark-theme"))
++        .map(|line| {
++            if !gtk_theme.is_empty() && key(line).as_deref() == Some("gtk-theme-name") {
++                format!("gtk-theme-name={gtk_theme}\n")
++            } else {
++                line.to_owned()
++            }
++        })
++        .collect()
++}
++
+ /// Mesmerize's "KDE and Qt apps follow the theme" switch in COSMIC Settings > Appearance.
+ fn kde_follow() -> bool {
+     dirs::config_dir()
+@@ -973,6 +1016,24 @@ fn set_flatpak_overrides() {
+     });
+ }
+ 
++#[cfg(test)]
++mod gtk_settings_tests {
++    use super::tidy_gtk_settings_text as tidy;
++
++    #[test]
++    fn only_the_forced_variant_and_the_theme_change() {
++        let old = "[Settings]\ngtk-application-prefer-dark-theme=true\ngtk-font-name=Sans 10\ngtk-theme-name=Old-Dark\n";
++        let new = "[Settings]\ngtk-font-name=Sans 10\ngtk-theme-name=adw-gtk3-dark\n";
++        assert_eq!(tidy(old, "adw-gtk3-dark"), new);
++        assert_eq!(tidy(new, "adw-gtk3-dark"), new);
++    }
++
++    #[test]
++    fn an_unknown_theme_leaves_the_name() {
++        assert_eq!(tidy("[Settings]\ngtk-theme-name=Old", ""), "[Settings]\ngtk-theme-name=Old");
++    }
++}
++
+ #[cfg(test)]
+ mod gtk_twin_tests {
+     use super::gtk_theme_for_mode;
+-- 
+2.98.0
+
