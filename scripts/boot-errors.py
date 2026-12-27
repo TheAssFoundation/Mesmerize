@@ -99,6 +99,38 @@ EXPLAINED = [
     (r"steam-runtime-steam-remote \| E: Steam is not running",
      "Steam's own starter asks a running Steam to take over and says this when there is none: once per start of "
      "Steam. Not the firewall, not Remote Play (checked 26 Dec 2026)."),
+    (r"kernel \| virt/tdx: TDX not supported",
+     "TDX is an Intel feature; this is an AMD processor (checked 27 Dec 2026)."),
+    (r"kernel \| sched_ext: Failed to register kfunc sets",
+     "The CachyOS kernel cannot load exchangeable CPU schedulers. None is installed, the normal one runs. Goes away with "
+     "another kernel (KERN28; checked 27 Dec 2026)."),
+    (r"(cosmic-comp|sddm-helper-start-wayland) \| .*Backend initialized without output",
+     "The computer started, or someone logged out, while no display was connected (television off or without power). The "
+     "login screen comes by itself when there is one, since mesmer-login-sddm-theme 0.1.0-5 (JRN27-H)."),
+    (r"bluetoothd \| plugins/policy\.c:policy_grace_timeout\(\) Fallback profile connection failed: No such file",
+     "BlueZ 5.88 looks for an audio profile two seconds after any paired device connects; a game controller has none "
+     "(checked in its source and with the Xbox controller, 27 Dec 2026)."),
+    (r"bluetoothd \| src/profile\.c:ext_io_disconnected\(\) Unable to get io data for Hands-Free",
+     "The headset was switched off or went out of reach: BlueZ asks for the address of a connection that has just ended "
+     "(checked in its source, 27 Dec 2026)."),
+    (r"pipewire-pulse \| mod\.protocol-pulse: .* profiles inconsistent",
+     "The same moment as the line above, from the sound server: the headset's profiles go one after the other "
+     "(27 Dec 2026)."),
+    (r"cosmic-comp \| \[libseat/backend/logind\.c:N\] Could not take device: No such device",
+     "An input device was gone before it could be opened. An Xbox controller does that each time it connects: the kernel "
+     "shows it with a general driver first and replaces that within 45 ms (checked 27 Dec 2026)."),
+    (r"cosmic-greeter \| failed to read wallpaper .*/var/cache/systemd/home/.*/login-background",
+     "The lock screen of an account without a wallpaper setting, as in safe mode, looks for one of systemd-homed "
+     "(checked in its source, 27 Dec 2026)."),
+    (r"bluetoothd \| profiles/input/device\.c:control_connect_cb\(\) connect to .*Host is down",
+     "Bluetooth called a paired keyboard, mouse or controller that is switched off or out of reach. It connects by itself "
+     "when it is on (27 Dec 2026)."),
+    (r"kernel \| overlayfs: upperdir is in-use",
+     "Two AssCode sandbox calls at the same moment: the kernel says busy, AssCode waits and tries again (JRN26-C, checked "
+     "26 Dec 2026)."),
+    (r"cosmic-comp \| Error reading from session socket",
+     "Only the stock compositor, which safe mode runs: cosmic-session has its answer and closes the connection. Mesmerize's "
+     "own compositor does not write it since mz38 (checked 27 Dec 2026)."),
 ]
 
 

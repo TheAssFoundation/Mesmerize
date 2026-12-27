@@ -14,7 +14,13 @@ if [ -z "${MESMERIZE_ALIVE:-}" ]; then     # never silent, also when only this f
 fi
 boot=0; [ "${1:-}" = -b ] && boot=$2
 echo "== errors this boot (journalctl -b $boot -p 3)"
-journalctl -b "$boot" -p 3 --no-pager
+# the same line again and again is shown once, with how often it came; nothing is left out
+journalctl -b "$boot" -p 3 --no-pager | awk '
+  function out() { if (n) print line (n > 1 ? "   (" n " times in a row)" : "") }
+  { key = $0; sub(/^[A-Z][a-z][a-z] +[0-9]+ [0-9:]+ /, "", key)
+    if (n && key == last) { n++; next }
+    out(); line = $0; last = key; n = 1 }
+  END { out() }'
 [ "$boot" = 0 ] || exit 0
 echo; echo "== error record (which lines are new, which keep coming back)"
 errors="$(dirname "$0")/boot-errors.py"   # beside this script, or in the repository when only this file was copied
