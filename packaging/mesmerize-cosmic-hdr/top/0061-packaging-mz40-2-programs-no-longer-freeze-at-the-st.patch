@@ -1,0 +1,38 @@
+From 430f92c2d177839b176b45c1f14ab20241d842c8 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:51:11 -0500
+Subject: [PATCH] packaging: mz40-2 (programs no longer freeze at the start in
+ tiling)
+
+Assisted-by: Claude
+---
+ packaging/arch-mesmerize/PKGBUILD | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/packaging/arch-mesmerize/PKGBUILD b/packaging/arch-mesmerize/PKGBUILD
+index 0617aaafb..9fb2352b8 100644
+--- a/packaging/arch-mesmerize/PKGBUILD
++++ b/packaging/arch-mesmerize/PKGBUILD
+@@ -20,7 +20,7 @@
+ 
+ pkgname=mesmerize-cosmic-hdr
+ pkgver=1.12.0+hdr1.mz40
+-pkgrel=1
++pkgrel=2
+ pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
+ arch=('x86_64')
+ url='https://github.com/FisiFla/cosmic-hdr'
+@@ -59,8 +59,8 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
+ # + glass clock, and the login screen that turns into the desktop 8f4562c01
+ # + the login screen's pane of glass, glass for GTK menus, cosmic-hdr try/keep/undo, night light 779d6036d
+ # + a window that closed before it was asked about is not an error 9b33681bd
+-# + glass tooltips of widgets, frame generation, one question about HDR, VSync 0280bf7a3
+-_comp=${COSMIC_HDR_COMP:-0280bf7a3aa474012f957aed4f390776021855c8}
++# + glass tooltips of widgets, frame generation, one question about HDR, VSync, no freeze at the start in tiling 0de20bca4
++_comp=${COSMIC_HDR_COMP:-0de20bca49563c7e38a8f682d91573536a5a00b8}
+ # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
+ # + the textures of a frame in flight survive their surface b0835e312
+ # + an output can be initialized without drawing to it 9fd3f63d3
+-- 
+2.98.0
+

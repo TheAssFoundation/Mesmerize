@@ -1,0 +1,170 @@
+From 0de20bca49563c7e38a8f682d91573536a5a00b8 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:51:03 -0500
+Subject: [PATCH] Tiling: programs no longer freeze at the start on a still
+ desktop
+
+A new window in the tiling layout has its commits held until it took its new
+size, or for 300 ms. Nothing looked at the clock after those 300 ms, so with
+nothing else moving on the display a program that waited for its pictures
+(Vulkan with fifo) and therefore never answered stayed frozen for good. An
+alarm now ends the wait.
+
+Assisted-by: Claude
+---
+ src/lib.rs                         | 21 +++++++++++++++++++
+ src/shell/layout/tiling/blocker.rs | 33 ++++++++++++++++++++++++++++--
+ src/shell/layout/tiling/mod.rs     | 10 +++++++++
+ src/shell/mod.rs                   |  8 ++++++++
+ 4 files changed, 70 insertions(+), 2 deletions(-)
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 0c898900e..59e742172 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -211,6 +211,10 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
+         warn!(?err, "Failed to watch termination signals");
+     }
+ 
++    // A layout holds the commits of its windows until they took their new size, or for a while. A program that waits for
++    // its pictures instead never answers, and with nothing else going on nobody would notice that the while is over.
++    let alarm = std::rc::Rc::new(std::cell::Cell::new(false));
++
+     // run the event loop
+     event_loop.run(None, &mut state, |state| {
+         // shall we shut down?
+@@ -241,6 +245,23 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
+             }
+         }
+ 
++        let blocked_for = state.common.shell.read().blocked_for();
++        if let Some(wait) = blocked_for.filter(|_| !alarm.get()) {
++            let rings = alarm.clone();
++            // a little later: the time has to be over by then
++            let timer = Timer::from_duration(wait + Duration::from_millis(1));
++            alarm.set(
++                state
++                    .common
++                    .event_loop_handle
++                    .insert_source(timer, move |_, _, _| {
++                        rings.set(false);
++                        TimeoutAction::Drop
++                    })
++                    .is_ok(),
++            );
++        }
++
+         // send out events
+         let _ = state.common.display_handle.flush_clients();
+ 
+diff --git a/src/shell/layout/tiling/blocker.rs b/src/shell/layout/tiling/blocker.rs
+index ccf947381..94061a168 100644
+--- a/src/shell/layout/tiling/blocker.rs
++++ b/src/shell/layout/tiling/blocker.rs
+@@ -18,6 +18,16 @@ pub struct TilingBlocker {
+     start: Instant,
+ }
+ 
++/// Commits no longer wait for the new size after this long.
++const READY: Duration = Duration::from_millis(300);
++/// The layout no longer waits for it to be drawn after this long.
++const PROCESSED: Duration = Duration::from_millis(500);
++
++/// How long until time alone changes the state again.
++fn next_change(waited: Duration, ready: bool) -> Duration {
++    (if ready { PROCESSED } else { READY }).saturating_sub(waited)
++}
++
+ impl Blocker for TilingBlocker {
+     fn state(&self) -> BlockerState {
+         if self.is_ready() {
+@@ -37,7 +47,7 @@ impl TilingBlocker {
+     }
+ 
+     pub fn is_ready(&self) -> bool {
+-        Instant::now().duration_since(self.start) >= Duration::from_millis(300)
++        Instant::now().duration_since(self.start) >= READY
+             || self
+                 .necessary_acks
+                 .iter()
+@@ -45,13 +55,18 @@ impl TilingBlocker {
+     }
+ 
+     pub fn is_processed(&self) -> bool {
+-        Instant::now().duration_since(self.start) >= Duration::from_millis(500)
++        Instant::now().duration_since(self.start) >= PROCESSED
+             || self
+                 .necessary_acks
+                 .iter()
+                 .all(|(surf, serial)| !surf.alive() || surf.serial_past(serial))
+     }
+ 
++    /// How long until this has to be looked at again, should no client say anything until then.
++    pub fn wait(&self) -> Option<Duration> {
++        (!self.is_processed()).then(|| next_change(self.start.elapsed(), self.is_ready()))
++    }
++
+     pub fn clients(&self) -> HashMap<ClientId, Client> {
+         self.necessary_acks
+             .iter()
+@@ -60,3 +75,17 @@ impl TilingBlocker {
+             .collect::<HashMap<ClientId, Client>>()
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn time_alone_ends_the_wait() {
++        let ms = Duration::from_millis;
++        assert_eq!(next_change(ms(0), false), ms(300));
++        assert_eq!(next_change(ms(299), false), ms(1));
++        assert_eq!(next_change(ms(300), true), ms(200));
++        assert_eq!(next_change(ms(700), true), Duration::ZERO);
++    }
++}
+diff --git a/src/shell/layout/tiling/mod.rs b/src/shell/layout/tiling/mod.rs
+index 7f36f3938..15d7c45b8 100644
+--- a/src/shell/layout/tiling/mod.rs
++++ b/src/shell/layout/tiling/mod.rs
+@@ -2351,6 +2351,16 @@ impl TilingLayout {
+         self.queue.animation_start.is_some()
+     }
+ 
++    /// How long until a layout that waits for its windows goes on without them.
++    pub fn blocked_for(&self) -> Option<Duration> {
++        self.queue
++            .trees
++            .iter()
++            .skip(1)
++            .filter_map(|(_, _, blocker)| blocker.as_ref()?.wait())
++            .min()
++    }
++
+     pub fn update_animation_state(&mut self) -> HashMap<ClientId, Client> {
+         let mut clients = HashMap::new();
+         let mut ready_trees = 0;
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index 2abffa0c9..7c2633121 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -2471,6 +2471,14 @@ impl Shell {
+             })
+     }
+ 
++    /// See [`TilingLayout::blocked_for`](layout::tiling::TilingLayout::blocked_for).
++    pub fn blocked_for(&self) -> Option<std::time::Duration> {
++        self.workspaces
++            .spaces()
++            .filter_map(|workspace| workspace.tiling_layer.blocked_for())
++            .min()
++    }
++
+     pub fn update_animations(&mut self) -> HashMap<ClientId, Client> {
+         let mut clients = HashMap::new();
+         for set in self.workspaces.sets.values_mut() {
+-- 
+2.98.0
+

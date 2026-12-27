@@ -1,4 +1,4 @@
-# mesmerize-cosmic-hdr 1.12.0+hdr1.mz40-1
+# mesmerize-cosmic-hdr 1.12.0+hdr1.mz40-2
 
 The HDR compositor Mesmerize runs is [cosmic-hdr](https://github.com/FisiFla/cosmic-hdr) by FisiFla (COSMIC's
 compositor, smithay and settings with HDR; GPL-3.0-only, the smithay part MIT) plus the commits below. They
@@ -41,6 +41,7 @@ mz8-1 package repacked without the entry (binaries unchanged); the `PKGBUILD` he
 - VSync (cosmic-comp 0054, cosmic-settings 0023, since mz40): one switch in Settings > Displays. On, every program is shown one new picture per refresh of the display, whatever it asks for (immediate, mailbox, X11 without waiting), so nothing draws thousands of pictures that are never seen. Off, nothing is held back.
 - Frame generation (cosmic-comp 0052, since mz40): a switch in Settings > Displays > Auto FSR; `mesmerize-auto-fsr` 0.3.0 makes the pictures between two of the game's own.
 - `cosmic-hdr try on|off` (cosmic-comp 0053, since mz40): switches HDR and has cosmic-osd ask whether to keep it; no answer in 15 seconds goes back. Settings, the panel applet and the desktop widget all use it.
+- A program that starts in the tiling layout on an otherwise still desktop no longer freezes at its first picture (cosmic-comp 0055, since mz40-2): the wait for its new size ends after 300 ms also when nothing else happens.
 - X11 windows are told the size of their frame before they are mapped (smithay 0010, since mz40); without it Java windows could stay blank in a tiled layout.
 - The material shaders come from Mineral Glass (GPL-3.0; with work adapted from MineralGL and OpalGL by LucipurrsDad).
 - The patches in this folder carry the licence of the file they change. Offered to cosmic-hdr in

@@ -16,7 +16,7 @@ Two differences come with building it for everybody: x86-64-v3 instead of "the p
 
 Build (about an hour; 27 GB, all in RAM, more than one RAM disk may give one user, so it gets a RAM disk of its own):
 
-    MZ_JOBS=8 unshare --map-current-user --keep-caps -m bash -c \
+    FAKEROOTDONTTRYCHOWN=1 MZ_JOBS=8 unshare --map-current-user --keep-caps -m bash -c \
       'mount -t tmpfs -o size=40G,mode=1777 none /dev/shm && exec bash scripts/build-package.sh mesmerize-kernel'
 
 `vmlinuz-test` appears beside the logs as soon as the kernel itself is built, for a first start in a virtual machine.
