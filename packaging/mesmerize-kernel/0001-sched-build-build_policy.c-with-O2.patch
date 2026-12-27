@@ -1,0 +1,22 @@
+sched: build build_policy.c with -O2
+
+With CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3 gcc passes the arguments of scx_bpf_error_bstr() in other registers than its
+prototype says. pahole leaves such a function out of BTF (consistent_func), resolve_btfids then writes the id 0 for it, and
+register_btf_kfunc_id_set() refuses the whole set:
+
+  sched_ext: Failed to register kfunc sets (-22)
+
+No sched_ext scheduler can be loaded on that kernel. The scheduler core itself (core.c, fair.c) keeps -O3.
+
+Assisted-by: Claude
+---
+--- a/kernel/sched/Makefile
++++ b/kernel/sched/Makefile
+@@ -40,3 +40,7 @@
+ obj-y += fair.o
+ obj-y += build_policy.o
+ obj-y += build_utility.o
++
++# -O3 moves parameters of BPF kernel functions between registers. pahole then leaves them out of BTF, and
++# sched_ext does not register at all ("Failed to register kfunc sets (-22)").
++CFLAGS_build_policy.o += -O2

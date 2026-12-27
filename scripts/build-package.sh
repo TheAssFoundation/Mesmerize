@@ -17,7 +17,7 @@ if [ "${MESMERIZE_BUILD_LOCK:-1}" != 0 ]; then
 fi
 mkdir -p /tmp/opencode "$D"
 w=$(mktemp -d "/dev/shm/mz-pkg-$n.XXXXXX"); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
-[ "$(findmnt -T "$w" -n -o FSTYPE)" = tmpfs ]
+[ "$(findmnt -T "$w" -n -o FSTYPE | tail -1)" = tmpfs ] || { echo "$w is not in RAM"; exit 1; }
 mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; cp -rL "$S/." "$w/pkgb/"
 grep -q text-outline.py "$S/PKGBUILD" && cp "$M/packaging/mesmerize-iced/text-outline.py" "$w/pkgb/" # shared by every recipe that draws text
 cd "$w/pkgb"; start=$(date +%s)
@@ -28,4 +28,4 @@ cd "$w/pkgb"; start=$(date +%s)
   || { echo "makepkg failed"; exit 1; }
 echo "makepkg $(( $(date +%s) - start )) s"
 grep -hE 'test result' "$D"/*-check.log 2>/dev/null || true
-cd "$D" && sha256sum ./*.pkg.tar.zst
+cd "$D" && sha256sum ./*.pkg.tar*

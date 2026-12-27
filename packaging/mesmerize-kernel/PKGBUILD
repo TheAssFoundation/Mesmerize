@@ -1,0 +1,195 @@
+# Mesmerize: CachyOS' kernel as it is, with two of its settings put right. Installs beside the one from CachyOS.
+#  - sched_ext registers (0001): on theirs it fails at every start ("Failed to register kfunc sets (-22)")
+#  - no Intel TDX in a kernel for everybody ("virt/tdx: TDX not supported by the host platform" on every AMD computer)
+#  - config is that of linux-cachyos-deckify 7.4.0-6 (/proc/config.gz); built for x86-64-v3, not for the processor of the computer that builds
+#
+# Derived from CachyOS' linux-cachyos-deckify PKGBUILD (Peter Jung, Vasiliy Stelmachenok, Piotr Gorski; before them Jan Alexander
+# Steffens, Tobias Powalowski, Thomas Baechler; https://github.com/CachyOS/linux-cachyos). The kernel is GPL-2.0-only.
+pkgbase=linux-mesmerize
+pkgname=(linux-mesmerize linux-mesmerize-headers)
+pkgver=7.4.0
+pkgrel=6.1
+_tag=cachyos-7.4.0-5
+_srcname=$_tag
+pkgdesc='Linux of CachyOS, with sched_ext working and without TDX (Mesmerize)'
+arch=(x86_64)
+url=https://github.com/CachyOS/linux-cachyos
+license=(GPL-2.0-only)
+options=('!strip' '!debug' '!lto')
+makedepends=(bc cpio gettext libelf openssl pahole perl python rust rust-bindgen rust-src tar xz zstd clang llvm)
+_patches=https://raw.githubusercontent.com/cachyos/kernel-patches/master/7.4
+source=("https://github.com/CachyOS/linux/releases/download/$_tag/$_tag.tar.gz"
+        "$_patches/misc/0001-acpi-call.patch" "$_patches/misc/0001-handheld.patch")
+# from CachyOS' recipe
+b2sums=('ecfed7f5cef61be6de6b21d0c19100f978a7e6350731ae4a28c02d0d0613f16ecbec3ed1bd0c5bb05c7d119cfc22687f6a9b00d11672150eb96ff8cb070e35f3'
+        '6c25279c3133e2a0f431bfb4b3e9b4a604cd4702ef0c0edd3ba87aa2d1b1362624def9ece86ae43c4010648f968d63607aeacb130628119db66f6e62aba8e4b5'
+        'e3e85bc2f1ac786247699dc2c8dadd4dc15cd3cc611b2535266d84bb742304ac147e1364bd7a3219e040c642f84bcb38e86eed90b91dba1d4fc0aa74ef204c27')
+export KBUILD_BUILD_HOST=mesmerize KBUILD_BUILD_USER=$pkgbase KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
+
+prepare() {
+    cd "$_srcname"
+    echo "-$pkgrel" > localversion.10-pkgrel
+    echo "${pkgbase#linux}" > localversion.20-pkgname
+    local p; for p in "$srcdir"/0001-{acpi-call,handheld}.patch "$startdir"/0*.patch; do echo "${p##*/}"; patch -Np1 < "$p"; done
+    cp "$startdir/config" .config
+    # compressed debug information: it is only there for BTF, and takes 20 GB otherwise
+    scripts/config -d INTEL_TDX_HOST -d KVM_INTEL_TDX -d X86_NATIVE_CPU -d MZEN4 -e GENERIC_CPU --set-val X86_64_VERSION 3 \
+        -d DEBUG_INFO_COMPRESSED_NONE -e DEBUG_INFO_COMPRESSED_ZSTD
+    make olddefconfig
+    diff -u "$startdir/config" .config > "$srcdir/config.diff" || cat "$srcdir/config.diff"
+    ! grep -qE '^CONFIG_(INTEL_TDX_HOST|X86_NATIVE_CPU)=' .config
+    grep -q '^CONFIG_RUST=y' .config
+    make -s kernelrelease > version
+}
+
+build() {
+    cd "$_srcname"
+    make -j"${MZ_JOBS:-12}" bzImage
+    cp "$(make -s image_name)" "${LOGDEST:-$srcdir}/vmlinuz-test" # for a first test while the modules are built
+    make -j"${MZ_JOBS:-12}" all
+    make -C tools/bpf/bpftool vmlinux.h feature-clang-bpf-co-re=1
+}
+
+package_linux-mesmerize() {
+    pkgdesc="$pkgdesc"
+    depends=('coreutils' 'kmod' 'initramfs')
+    optdepends=('wireless-regdb: to set the correct wireless channels of your country'
+                'linux-firmware: firmware images needed for some devices'
+                'scx-scheds: to use sched-ext schedulers')
+    provides=(VIRTUALBOX-GUEST-MODULES WIREGUARD-MODULE KSMBD-MODULE V4L2LOOPBACK-MODULE NTSYNC-MODULE VHBA-MODULE ADIOS-MODULE)
+
+    cd "$_srcname"
+
+    local modulesdir="$pkgdir/usr/lib/modules/$(<version)"
+
+    echo "Installing boot image..."
+    # systemd expects to find the kernel here to allow hibernation
+    # https://github.com/systemd/systemd/commit/edda44605f06a41fb86b7ab8128dcf99161d2344
+    install -Dm644 "$(make -s image_name)" "$modulesdir/vmlinuz"
+
+    # Used by mkinitcpio to name the kernel
+    echo "$pkgbase" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
+
+    echo "Installing modules..."
+    ZSTD_CLEVEL=19 make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 \
+        DEPMOD=/doesnt/exist  modules_install  # Suppress depmod
+
+    # remove build links
+    rm "$modulesdir"/build
+}
+
+package_linux-mesmerize-headers() {
+    pkgdesc="Headers and scripts for building modules for the $pkgdesc kernel"
+    depends=(binutils
+      glibc
+      libelf
+      libgcc
+      openssl
+      pahole
+      xxhash
+      zlib
+      zstd
+     "${pkgbase}")
+    provides=(LINUX-HEADERS)
+
+    cd "${_srcname}"
+    local builddir="$pkgdir/usr/lib/modules/$(<version)/build"
+
+    echo "Installing build files..."
+    install -Dt "$builddir" -m644 .config Makefile Module.symvers System.map \
+        localversion.* version vmlinux tools/bpf/bpftool/vmlinux.h
+    install -Dt "$builddir/kernel" -m644 kernel/Makefile
+    install -Dt "$builddir/arch/x86" -m644 arch/x86/Makefile
+    cp -t "$builddir" -a scripts
+    ln -srt "$builddir" "$builddir/scripts/gdb/vmlinux-gdb.py"
+
+    # required when STACK_VALIDATION is enabled
+    install -Dt "$builddir/tools/objtool" tools/objtool/objtool
+
+    # required when DEBUG_INFO_BTF_MODULES is enabled
+    if [ -f tools/bpf/resolve_btfids/resolve_btfids ]; then
+        install -Dt "$builddir/tools/bpf/resolve_btfids" tools/bpf/resolve_btfids/resolve_btfids
+    fi
+
+    echo "Installing headers..."
+    cp -t "$builddir" -a include
+    cp -t "$builddir/arch/x86" -a arch/x86/include
+    install -Dt "$builddir/arch/x86/kernel" -m644 arch/x86/kernel/asm-offsets.s
+
+    install -Dt "$builddir/drivers/md" -m644 drivers/md/*.h
+    install -Dt "$builddir/net/mac80211" -m644 net/mac80211/*.h
+
+    # https://bugs.archlinux.org/task/13146
+    install -Dt "$builddir/drivers/media/i2c" -m644 drivers/media/i2c/msp3400-driver.h
+
+    # https://bugs.archlinux.org/task/20402
+    install -Dt "$builddir/drivers/media/usb/dvb-usb" -m644 drivers/media/usb/dvb-usb/*.h
+    install -Dt "$builddir/drivers/media/dvb-frontends" -m644 drivers/media/dvb-frontends/*.h
+    install -Dt "$builddir/drivers/media/tuners" -m644 drivers/media/tuners/*.h
+
+    # https://bugs.archlinux.org/task/71392
+    install -Dt "$builddir/drivers/iio/common/hid-sensors" -m644 drivers/iio/common/hid-sensors/*.h
+
+    echo "Installing KConfig files..."
+    find -L . -name 'Kconfig*' -exec install -Dm644 {} "$builddir/{}" \;
+
+    # Install .rmeta files if they exist
+    if compgen -G "rust/*.rmeta" 1>/dev/null; then
+        install -Dt "$builddir/rust" -m644 rust/*.rmeta
+    fi
+
+    # Install .so files if they exist
+    if compgen -G "rust/*.so" 1>/dev/null; then
+        install -Dt "$builddir/rust" rust/*.so
+    fi
+
+    # Install generated Rust files
+    if [ -d rust/kernel ]; then
+        while IFS= read -r -d "" _gen; do
+            install -Dm644 "$_gen" "$builddir/$_gen"
+        done < <(find rust -type f -name 'generated_*.rs' -print0)
+    fi
+
+    echo "Installing unstripped VDSO..."
+    make INSTALL_MOD_PATH="$pkgdir/usr" vdso_install \
+      link=  # Suppress build-id symlinks
+
+    echo "Removing unneeded architectures..."
+    local arch
+    for arch in "$builddir"/arch/*/; do
+        [[ $arch = */x86/ ]] && continue
+        echo "Removing $(basename "$arch")"
+        rm -r "$arch"
+    done
+
+    echo "Removing documentation..."
+    rm -r "$builddir/Documentation"
+
+    echo "Removing broken symlinks..."
+    find -L "$builddir" -type l -printf 'Removing %P\n' -delete
+
+    echo "Removing loose objects..."
+    find "$builddir" -type f -name '*.o' -printf 'Removing %P\n' -delete
+
+    echo "Stripping build tools..."
+    local file
+    while read -rd '' file; do
+        case "$(file -Sib "$file")" in
+            application/x-sharedlib\;*)      # Libraries (.so)
+                strip -v $STRIP_SHARED "$file" ;;
+            application/x-archive\;*)        # Libraries (.a)
+                strip -v $STRIP_STATIC "$file" ;;
+            application/x-executable\;*)     # Binaries
+                strip -v $STRIP_BINARIES "$file" ;;
+            application/x-pie-executable\;*) # Relocatable binaries
+                strip -v $STRIP_SHARED "$file" ;;
+        esac
+    done < <(find "$builddir" -type f -perm -u+x ! -name vmlinux -print0)
+
+    echo "Stripping vmlinux..."
+    strip -v $STRIP_STATIC "$builddir/vmlinux"
+
+    echo "Adding symlink..."
+    mkdir -p "$pkgdir/usr/src"
+    ln -sr "$builddir" "$pkgdir/usr/src/$pkgbase"
+}
