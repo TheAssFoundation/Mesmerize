@@ -1,0 +1,49 @@
+# The glass clock and the login screen that turns into the desktop. Source: mesmer-login/ in this repository.
+pkgname=mesmer-login-sddm-theme
+pkgver=0.1.0
+pkgrel=2
+pkgdesc='Mesmerize: login screen with the live wallpaper and glass clock of the desktop, which it turns into (SDDM)'
+arch=('x86_64')
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=('GPL-3.0-only' 'GPL-3.0-or-later')
+depends=('sddm' 'layer-shell-qt' 'qt6-declarative' 'qt6-svg' 'qt6-virtualkeyboard' 'polkit' 'systemd' 'glibc' 'gcc-libs'
+         'ttf-opensans' 'fontconfig')
+makedepends=('cargo')
+options=('!lto' '!debug')
+install=$pkgname.install
+
+prepare() { # taken from the repository around the recipe, so there is one copy of every file
+  rm -rf "$srcdir/t"; cp -r "${MESMERIZE_REPO:?the Mesmerize checkout}/mesmer-login" "$srcdir/t"; rm -rf "$srcdir/t/target"
+  cd "$srcdir/t" && cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd t
+  export CARGO_TARGET_DIR="$srcdir/target" RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/usr/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/usr/src/cargo"
+  cargo build --frozen --release
+}
+
+check() {
+  cd t
+  export CARGO_TARGET_DIR="$srcdir/target" RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/usr/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/usr/src/cargo"
+  cargo test --frozen --release
+}
+
+package() {
+  # Not needed to build. An older compositor shows the raw shape of the digits, an older Flux does not start.
+  depends+=('mesmerize-cosmic-hdr>=1.12.0+hdr1.mz37' 'mesmerize-cosmic-session>=1:1.12.0.mz9' 'cosmic-ext-flux-git>=3.1.1.r34.cc9897d-10')
+  cd t
+  local units="$pkgdir/usr/lib/systemd"
+  install -Dm755 "$srcdir/target/release/mesmer-login" -t "$pkgdir/usr/bin"
+  install -d "$pkgdir/usr/share/sddm/themes"
+  cp -r theme "$pkgdir/usr/share/sddm/themes/mesmer-login-sddm-theme"
+  chmod -R u=rwX,go=rX "$pkgdir/usr/share/sddm/themes"
+  install -Dm644 system/sddm.conf -t "$pkgdir/usr/share/mesmer-login"
+  install -Dm644 system/mesmer-login-{prepare,fallback,boot}.service -t "$units/system"
+  install -Dm644 system/sddm.service.conf "$units/system/sddm.service.d/mesmer-login.conf"
+  install -Dm644 system/mesmer-clock.service -t "$units/user"
+  install -Dm644 system/flux.service.conf "$units/user/cosmic-ext-flux-daemon.service.d/mesmerize-zz-login.conf"
+  install -Dm644 system/mesmer-login.rules "$pkgdir/usr/share/polkit-1/rules.d/50-mesmer-login.rules"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 theme/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

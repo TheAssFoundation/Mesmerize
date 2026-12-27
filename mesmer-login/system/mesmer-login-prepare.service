@@ -1,0 +1,9 @@
+[Unit]
+Description=What the login screen shows of the last user: wallpaper, settings, pointer
+Documentation=file:///usr/share/doc/mesmer-login-sddm-theme/README.md
+
+[Service]
+# No sandboxing options: they give a service mounts of its own, and what this mounts is for the login screen.
+Type=oneshot
+ExecStart=/usr/bin/mesmer-login prepare
+TimeoutStartSec=5

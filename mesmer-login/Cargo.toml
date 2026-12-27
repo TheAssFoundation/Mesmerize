@@ -1,0 +1,18 @@
+[package]
+name = "mesmer-login"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Mesmerize: glass desktop clock, and the login screen that turns into the desktop"
+repository = "https://github.com/TheAssFoundation/Mesmerize"
+
+[dependencies]
+ab_glyph = "0.2.33"
+libc = "0.2"
+smithay-client-toolkit = { version = "0.20", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[profile.release]
+lto = "thin"
+strip = true

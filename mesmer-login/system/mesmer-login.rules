@@ -1,0 +1,8 @@
+// The login screen (user sddm) may start these two services of mesmer-login-sddm-theme, and nothing else.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "sddm" &&
+        action.lookup("verb") == "start" &&
+        ["mesmer-login-prepare.service", "mesmer-login-fallback.service"].indexOf(action.lookup("unit")) >= 0) {
+        return polkit.Result.YES;
+    }
+});

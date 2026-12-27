@@ -1,0 +1,10 @@
+[Unit]
+Description=Count starts without a login: after two the previous login screen is back
+Documentation=file:///usr/share/doc/mesmer-login-sddm-theme/README.md
+ConditionPathExists=/etc/sddm.conf.d/20-mesmer-login.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mesmer-login boot
+TimeoutStartSec=10

@@ -1,0 +1,7 @@
+post_install() {
+  echo 'Make it the login screen: sudo mesmer-login on      Back to the previous one: sudo mesmer-login off'
+}
+pre_remove() {
+  # SDDM must not be left with a theme that is gone
+  /usr/bin/mesmer-login off || true
+}

@@ -1,0 +1,44 @@
+# mesmer-login
+
+The glass clock of the Mesmerize desktop, and a login screen that turns into the desktop.
+
+* `mesmer-login clock` puts the time (digits only) in the top middle of every screen. It draws only the *shape* of the
+  digits; Mesmerize's compositor turns it into glass of the material chosen in Settings, over whatever is behind it.
+  12 or 24 hours follow the clock in the panel.
+* **Login screen** (`mesmer-login-sddm-theme` for SDDM): the last user's video wallpaper and the same clock, drawn by the
+  same compositor as the desktop, with the form of sddm-astronaut-theme on top.
+* **After the password** the form fades, the picture stays, the desktop's compositor takes over the display with the
+  same video at the same place and the same clock, and a glass edge uncovers panel and widgets in one second.
+
+## On and off
+
+    sudo mesmer-login on      # this login screen, from the next logout or restart on
+    sudo mesmer-login off     # the previous one; nothing of it was changed
+
+`on` puts one file in `/etc/sddm.conf.d`, `off` removes it.
+
+It switches itself off when it does not work: at once if the compositor ends within 8 s or SDDM gives up, and after two
+starts of the computer without a login (nothing but black, say). By hand from a text console (Ctrl+Alt+F3):
+`sudo mesmer-login off && sudo systemctl restart sddm`.
+
+## How the picture stays
+
+SDDM gives the session a terminal of its own and asks the login screen to stop. The login screen notes the moment and
+the position of the video, lets go of the display without clearing it, and lives on for four more seconds. The new
+compositor sees the note, waits with its first frame until the video (which skips ahead to that position) and the clock
+are drawn, and shows everything else only behind the glass edge. Between the two the video stands still for a moment:
+there is no program at that time that could draw it.
+
+## What the login screen may see
+
+Homes are closed to it. `prepare` (root, before each login screen) reads the few settings listed in `src/main.rs` and
+opens the video, the picture and the pointer theme **with the user's own rights**, and shows them read only below
+`/run/mesmer-login` (memory, gone at shutdown). The video must be readable by others (`chmod o+r`); its folders need not
+be. A polkit rule lets the user `sddm` start `prepare` and `fallback`, nothing else.
+
+## Credits
+
+Form, icons and layout: [sddm-astronaut-theme](https://github.com/Keyitdev/sddm-astronaut-theme) by Keyitdev, based on
+[sddm-sugar-dark](https://github.com/MarianArlt/sddm-sugar-dark) by MarianArlt (GPL-3.0-or-later, `theme/LICENSE`).
+Video: [Flux](https://github.com/franz-net/cosmic-ext-flux) by franz-net. Glass: Mineral Glass (Mesmerize).
+Written with the help of an AI (Claude).

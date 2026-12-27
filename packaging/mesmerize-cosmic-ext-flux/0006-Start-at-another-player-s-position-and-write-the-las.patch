@@ -1,0 +1,605 @@
+From b757f4c7ede2c5baa2a53f0deb02afaaa66b6926 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:31:13 -0500
+Subject: [PATCH] Start at another player's position, and write the last frame
+ to disk less often
+
+--source and --at start the daemon with a video at the place where another
+instance (a login screen) left it, --publish tells that place, --remember
+keeps the path of the current video. The last frame, 14.7 MB for 4K, was
+written every 10 s while playing, about 5 GB an hour: now every 30 minutes.
+
+Assisted-by: Claude
+---
+ daemon/src/decoder.rs |  87 ++++++++++++++++-------
+ daemon/src/main.rs    |  21 ++++--
+ daemon/src/resume.rs  | 156 ++++++++++++++++++++++++++++++++++++++++++
+ daemon/src/wayland.rs | 100 +++++++++++++++++++++++++--
+ 4 files changed, 329 insertions(+), 35 deletions(-)
+ create mode 100644 daemon/src/resume.rs
+
+diff --git a/daemon/src/decoder.rs b/daemon/src/decoder.rs
+index f417ecc..c5a9fc9 100644
+--- a/daemon/src/decoder.rs
++++ b/daemon/src/decoder.rs
+@@ -7,7 +7,7 @@ use gstreamer as gst;
+ use gstreamer::prelude::*;
+ use gstreamer_app as gst_app;
+ use std::sync::{
+-    atomic::{AtomicBool, Ordering},
++    atomic::{AtomicBool, AtomicU64, Ordering},
+     Arc, Mutex,
+ };
+ 
+@@ -17,6 +17,8 @@ pub struct DecoderPipeline {
+     error_message: Arc<Mutex<Option<String>>>,
+     source_fps: Arc<Mutex<f32>>,
+     shutdown: Arc<AtomicBool>,
++    /// Where in the source the newest frame is, in ns.
++    position: Arc<AtomicU64>,
+ }
+ 
+ impl DecoderPipeline {
+@@ -30,6 +32,7 @@ impl DecoderPipeline {
+         width: u32,
+         height: u32,
+         fps_cap: u32,
++        start: Option<std::time::Duration>,
+     ) -> Result<Self> {
+         // Validate that path points to a regular file (not a FIFO, device, symlink to /proc, etc.)
+         let metadata = std::fs::metadata(path)
+@@ -165,32 +168,46 @@ impl DecoderPipeline {
+             // Audio pads are intentionally ignored — wallpapers should not produce sound
+         });
+ 
++        let position = Arc::new(AtomicU64::new(0));
++        // Until the pipeline is where it shall start, its frames are not the ones to show.
++        let there = Arc::new(AtomicBool::new(start.is_none()));
++
+         // AppSink callback: copies decoded frames into shared buffer
++        let store = {
++            let (position, there) = (Arc::clone(&position), Arc::clone(&there));
++            Arc::new(move |sample: gst::Sample| {
++                if !there.load(Ordering::Acquire) {
++                    return Ok(gst::FlowSuccess::Ok);
++                }
++                let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
++                let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
++
++                let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
++                match fb.as_mut() {
++                    Some(existing) if existing.len() == map.len() => {
++                        existing.copy_from_slice(&map);
++                    }
++                    _ => {
++                        *fb = Some(map.to_vec());
++                    }
++                }
++                drop(fb);
++                let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
++                if let (Some(segment), Some(pts)) = (segment, buffer.pts())
++                    && let Some(time) = segment.to_stream_time(pts)
++                {
++                    position.store(time.nseconds(), Ordering::Relaxed);
++                }
++                frame_dirty.store(true, Ordering::Release);
++                Ok(gst::FlowSuccess::Ok)
++            })
++        };
++        let store_preroll = Arc::clone(&store);
+         appsink.set_callbacks(
+             gst_app::AppSinkCallbacks::builder()
+-                .new_sample(move |sink| {
+-                    let sample = match sink.pull_sample() {
+-                        Ok(s) => s,
+-                        Err(_) => return Err(gst::FlowError::Eos),
+-                    };
+-
+-                    let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+-                    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+-
+-                    let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
+-                    match fb.as_mut() {
+-                        Some(existing) if existing.len() == map.len() => {
+-                            existing.copy_from_slice(&map);
+-                        }
+-                        _ => {
+-                            *fb = Some(map.to_vec());
+-                        }
+-                    }
+-                    drop(fb);
+-                    frame_dirty.store(true, Ordering::Relaxed);
+-
+-                    Ok(gst::FlowSuccess::Ok)
+-                })
++                // the first frame of a pipeline that is still paused
++                .new_preroll(move |sink| store_preroll(sink.pull_preroll().map_err(|_| gst::FlowError::Eos)?))
++                .new_sample(move |sink| store(sink.pull_sample().map_err(|_| gst::FlowError::Eos)?))
+                 .build(),
+         );
+ 
+@@ -200,6 +217,22 @@ impl DecoderPipeline {
+         let error_message: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+         let shutdown = Arc::new(AtomicBool::new(false));
+ 
++        if let Some(start) = start {
++            let pipeline = pipeline.clone();
++            std::thread::spawn(move || {
++                // paused, it decodes up to the first frame; from there it can be told where to go
++                let ready = pipeline.set_state(gst::State::Paused).is_ok()
++                    && pipeline.state(gst::ClockTime::from_seconds(10)).0.is_ok();
++                there.store(true, Ordering::Release);
++                let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
++                let start = gst::ClockTime::from_nseconds(start.as_nanos() as u64);
++                if !ready || pipeline.seek_simple(flags, start).is_err() {
++                    tracing::warn!("Cannot go on at {start}, playing from the beginning");
++                    let _ = pipeline.seek_simple(gst::SeekFlags::FLUSH, gst::ClockTime::ZERO);
++                }
++            });
++        }
++
+         let bus = pipeline.bus().expect("pipeline has no bus");
+         let pipeline_weak = pipeline.downgrade();
+         let err_flag = Arc::clone(&has_error);
+@@ -245,9 +278,15 @@ impl DecoderPipeline {
+             error_message,
+             source_fps,
+             shutdown,
++            position,
+         })
+     }
+ 
++    /// Where in the source the newest frame is.
++    pub fn position(&self) -> std::time::Duration {
++        std::time::Duration::from_nanos(self.position.load(Ordering::Relaxed))
++    }
++
+     /// Whether the pipeline has encountered an error.
+     pub fn has_error(&self) -> bool {
+         self.has_error.load(Ordering::Relaxed)
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 9084b9e..1e4e578 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -4,6 +4,7 @@ mod battery;
+ mod cover;
+ mod dbus;
+ mod decoder;
++mod resume;
+ mod wayland;
+ 
+ use anyhow::Result;
+@@ -26,6 +27,12 @@ fn main() -> Result<()> {
+         .init();
+ 
+     tracing::info!("Starting cosmic-ext-flux-daemon");
++    let options = resume::Options::parse(std::env::args_os().skip(1)).map_err(anyhow::Error::msg)?;
++    // The same rules as for a source that comes over D-Bus, except that a login screen's may lie under /run.
++    let source = options.source.as_deref().filter(|path| path.is_file()).and_then(|path| path.to_str()).map(String::from);
++    if options.source.is_some() && source.is_none() {
++        tracing::warn!("--source is not a file, going on without it");
++    }
+ 
+     // Initialize GStreamer once for the entire process
+     gstreamer::init()?;
+@@ -71,10 +78,13 @@ fn main() -> Result<()> {
+     migrate_legacy_dirs();
+ 
+     // Auto-restore: read applet config and queue commands if autostart is enabled
+-    restore_from_config(&command_tx);
++    restore_from_config(&command_tx, source.is_some());
+ 
+     // Load cached frame so there's something to display immediately on restart
+-    if let Some((cached_frame, _w, _h)) = wayland::load_frame_cache() {
++    // (not when there is a source to go on with: the picture before it is another one)
++    if source.is_none()
++        && let Some((cached_frame, _w, _h)) = wayland::load_frame_cache()
++    {
+         if let Ok(mut fb) = frame_buffer.lock() {
+             *fb = Some(cached_frame);
+         }
+@@ -83,13 +93,13 @@ fn main() -> Result<()> {
+     }
+ 
+     // Wayland event loop runs on the main thread (blocking)
+-    wayland::run(frame_buffer, frame_dirty, state, command_rx)?;
++    wayland::run(frame_buffer, frame_dirty, state, command_rx, source, options)?;
+ 
+     Ok(())
+ }
+ 
+ /// Read the applet's cosmic-config and queue startup commands if autostart is enabled.
+-fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>) {
++fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>, has_source: bool) {
+     let config_dir = match dirs_config_path() {
+         Some(p) => p,
+         None => return,
+@@ -106,6 +116,9 @@ fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>) {
+     let pause_on_battery = read_config_bool(&config_dir, "pause_on_battery").unwrap_or(false);
+     let _ = tx.send(Command::SetPauseOnBattery(pause_on_battery));
+ 
++    if has_source {
++        return;
++    }
+     let autostart = read_config_bool(&config_dir, "autostart").unwrap_or(false);
+     if !autostart {
+         tracing::info!("Autostart disabled, skipping restore");
+diff --git a/daemon/src/resume.rs b/daemon/src/resume.rs
+new file mode 100644
+index 0000000..639d27b
+--- /dev/null
++++ b/daemon/src/resume.rs
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Going on where another daemon left off: a login screen shows the video too, and the session's daemon takes over at
++//! the frame that is on the display. All of it is optional and off without these arguments:
++//!
++//!   --source FILE     play FILE from the start, whatever the applet's settings say
++//!   --at FILE         begin at the position in FILE (written by --publish)
++//!   --publish FILE    keep the position of the frame on the display in FILE
++//!   --remember FILE   keep the path of the current source in FILE
++
++use std::{
++    ffi::OsString,
++    os::unix::fs::FileExt,
++    path::{Path, PathBuf},
++    time::Duration,
++};
++
++/// Where a source was, and the size it was decoded at.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Position {
++    pub time: Duration,
++    pub width: u32,
++    pub height: u32,
++}
++
++impl Position {
++    /// One line, always equally long, so that it can be overwritten in place.
++    fn line(&self) -> String {
++        format!("{:020} {:05} {:05}\n", self.time.as_nanos(), self.width, self.height)
++    }
++
++    fn parse(text: &str) -> Option<Self> {
++        let mut words = text.split_whitespace();
++        let time = Duration::from_nanos(words.next()?.parse().ok()?);
++        let (width, height) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
++        ((1..=16384).contains(&width) && (1..=16384).contains(&height)).then_some(Position { time, width, height })
++    }
++
++    pub fn read(path: &Path) -> Option<Self> {
++        Self::parse(&std::fs::read_to_string(path).ok()?)
++    }
++}
++
++#[derive(Debug, Default)]
++pub struct Options {
++    pub source: Option<PathBuf>,
++    pub at: Option<PathBuf>,
++    pub publish: Option<PathBuf>,
++    pub remember: Option<PathBuf>,
++}
++
++impl Options {
++    pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, String> {
++        let mut options = Options::default();
++        let mut args = args;
++        while let Some(arg) = args.next() {
++            let slot = match arg.to_str() {
++                Some("--source") => &mut options.source,
++                Some("--at") => &mut options.at,
++                Some("--publish") => &mut options.publish,
++                Some("--remember") => &mut options.remember,
++                _ => return Err(format!("unknown argument {arg:?}")),
++            };
++            *slot = Some(args.next().ok_or(format!("{arg:?} needs a file"))?.into());
++        }
++        Ok(options)
++    }
++}
++
++/// Keeps the position in a file for as long as the daemon runs.
++pub struct Publisher(std::fs::File);
++
++impl Publisher {
++    pub fn new(path: &Path) -> Option<Self> {
++        std::fs::File::create(path)
++            .inspect_err(|e| tracing::warn!("Cannot publish the position in {}: {e}", path.display()))
++            .ok()
++            .map(Publisher)
++    }
++
++    pub fn publish(&self, position: Position) {
++        let _ = self.0.write_all_at(position.line().as_bytes(), 0);
++    }
++}
++
++/// Write the path of the source to `file`, if it is not in there yet.
++pub fn remember(file: &Path, source: &str) {
++    if std::fs::read_to_string(file).is_ok_and(|old| old.trim_end_matches('\n') == source) {
++        return;
++    }
++    let tmp = file.with_extension("new");
++    let _ = file.parent().map(std::fs::create_dir_all);
++    if let Err(e) = std::fs::write(&tmp, format!("{source}\n")).and_then(|()| std::fs::rename(&tmp, file)) {
++        tracing::warn!("Cannot keep the source in {}: {e}", file.display());
++    }
++}
++
++/// The compositor, which may still be starting. A service that starts together with the session does not know the
++/// name of its socket yet: then it is the one in the runtime directory that answers.
++pub fn connect() -> Result<wayland_client::Connection, wayland_client::ConnectError> {
++    let named = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some();
++    let mut tries = 0;
++    loop {
++        let result = wayland_client::Connection::connect_to_env();
++        if result.is_ok() || tries >= 1000 {
++            return result;
++        }
++        if !named
++            && let Some(stream) = std::env::var_os("XDG_RUNTIME_DIR").and_then(|dir| {
++                (0..10)
++                    .map(|n| Path::new(&dir).join(format!("wayland-{n}")))
++                    .find_map(|path| std::os::unix::net::UnixStream::connect(path).ok())
++            })
++            && let Ok(conn) = wayland_client::Connection::from_socket(stream)
++        {
++            return Ok(conn);
++        }
++        tries += 1;
++        std::thread::sleep(Duration::from_millis(20));
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_position_survives_the_file_and_rubbish_does_not() {
++        let position = Position { time: Duration::from_millis(83_417), width: 2560, height: 1440 };
++        assert_eq!(Position::parse(&position.line()), Some(position));
++        assert_eq!(position.line().len(), Position { time: Duration::ZERO, width: 1, height: 1 }.line().len());
++        for bad in ["", "12", "12 0 1440", "12 2560 99999", "x 1 1"] {
++            assert_eq!(Position::parse(bad), None, "{bad}");
++        }
++    }
++
++    #[test]
++    fn arguments() {
++        let parse = |args: &[&str]| Options::parse(args.iter().map(OsString::from));
++        assert!(parse(&[]).unwrap().source.is_none());
++        let options = parse(&["--source", "/a b.mp4", "--at", "/run/p"]).unwrap();
++        assert_eq!((options.source, options.at), (Some("/a b.mp4".into()), Some("/run/p".into())));
++        assert!(parse(&["--source"]).is_err() && parse(&["--loud"]).is_err());
++    }
++
++    #[test]
++    fn the_source_is_written_once() {
++        let file = std::env::temp_dir().join(format!("flux-remember-{}", std::process::id()));
++        remember(&file, "/v/ä 1.mp4");
++        assert_eq!(std::fs::read_to_string(&file).unwrap(), "/v/ä 1.mp4\n");
++        let written = std::fs::metadata(&file).unwrap().modified().unwrap();
++        remember(&file, "/v/ä 1.mp4");
++        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), written);
++        std::fs::remove_file(file).unwrap();
++    }
++}
+diff --git a/daemon/src/wayland.rs b/daemon/src/wayland.rs
+index 5797ea9..94c30c2 100644
+--- a/daemon/src/wayland.rs
++++ b/daemon/src/wayland.rs
+@@ -229,6 +229,14 @@ struct WallpaperRenderer {
+     // Frame cache for static fallback
+     last_cache_save: Option<std::time::Instant>,
+ 
++    /// A source given at the start whose first frame has not been drawn yet: nothing is drawn before it, and it is
++    /// paused until then. Since when.
++    resume_pending: Option<std::time::Instant>,
++    /// Where that source begins.
++    resume_at: std::time::Duration,
++    publisher: Option<crate::resume::Publisher>,
++    remember: Option<std::path::PathBuf>,
++
+     // Performance stats
+     frames_drawn: u32,
+     fps_last_update: std::time::Instant,
+@@ -252,8 +260,31 @@ pub fn run(
+     frame_dirty: DirtyFlag,
+     daemon_state: Arc<Mutex<DaemonState>>,
+     command_rx: std::sync::mpsc::Receiver<Command>,
++    source: Option<String>,
++    options: crate::resume::Options,
+ ) -> Result<()> {
+-    let conn = Connection::connect_to_env()?;
++    // Decoding can begin before there is a compositor, if the size is known.
++    let position = options.at.as_deref().filter(|_| source.is_some()).and_then(crate::resume::Position::read);
++    let resume_at = position.map(|p| p.time).unwrap_or_default();
++    let pipeline = position.zip(source.as_ref()).and_then(|(p, source)| {
++        tracing::info!("Going on with {source} at {:.3?}, {}x{}", p.time, p.width, p.height);
++        crate::decoder::DecoderPipeline::new(
++            source,
++            Arc::clone(&frame_buffer),
++            Arc::clone(&frame_dirty),
++            p.width,
++            p.height,
++            0,
++            Some(p.time),
++        )
++        .inspect_err(|e| tracing::warn!("Cannot start decoding early: {e}"))
++        .ok()
++    });
++    if let (Some(source), Ok(mut state)) = (source.as_ref(), daemon_state.lock()) {
++        state.source_path = source.clone();
++    }
++
++    let conn = crate::resume::connect()?;
+     let (globals, mut event_queue) = registry_queue_init(&conn)?;
+     let qh = event_queue.handle();
+ 
+@@ -270,13 +301,13 @@ pub fn run(
+         layer_shell,
+         outputs: Vec::new(),
+         span_mode: false,
+-        decode_width: 0,
+-        decode_height: 0,
++        decode_width: position.filter(|_| pipeline.is_some()).map_or(0, |p| p.width),
++        decode_height: position.filter(|_| pipeline.is_some()).map_or(0, |p| p.height),
+         frame_buffer,
+         frame_dirty,
+         daemon_state,
+         command_rx,
+-        pipeline: None,
++        pipeline,
+         is_playing: false,
+         exit: false,
+         user_intent: UserIntent::Playing,
+@@ -296,6 +327,10 @@ pub fn run(
+         fade_requested: None,
+         fade_drawn: None,
+         last_cache_save: None,
++        resume_pending: source.is_some().then(std::time::Instant::now),
++        resume_at,
++        publisher: options.publish.as_deref().and_then(crate::resume::Publisher::new),
++        remember: options.remember,
+         frames_drawn: 0,
+         fps_last_update: std::time::Instant::now(),
+         last_proc_stat: None,
+@@ -339,7 +374,8 @@ pub fn run(
+                 revents: 0,
+             };
+             // Safety: calling poll on a valid fd with proper pollfd struct
+-            let poll_ret = unsafe { libc::poll(&mut pollfd, 1, 100) };
++            let wait = if renderer.resume_pending.is_some() { 4 } else { 100 };
++            let poll_ret = unsafe { libc::poll(&mut pollfd, 1, wait) };
+             if poll_ret > 0 && pollfd.revents & libc::POLLIN != 0 {
+                 match guard.read() {
+                     Ok(_) => {}
+@@ -363,6 +399,7 @@ pub fn run(
+         // If commands arrived after output configure (race between Wayland events
+         // and D-Bus commands), try starting the deferred pipeline now.
+         renderer.try_deferred_start(&qh);
++        renderer.try_resume(&qh);
+ 
+         if renderer.exit {
+             break;
+@@ -702,9 +739,11 @@ impl WallpaperRenderer {
+ 
+     /// Save the current frame to disk cache periodically.
+     fn maybe_save_cache(&mut self, frame: &[u8], src_w: u32, src_h: u32) {
++        // A whole picture, 15 MB on a 4K display: every 10 seconds, as it was, these came to 5 GB an hour written to
++        // the disk. One of the last half hour does as well for the moment before the first frame.
+         let should_save = self
+             .last_cache_save
+-            .map(|t| t.elapsed().as_secs() >= 10)
++            .map(|t| t.elapsed().as_secs() >= 1800)
+             .unwrap_or(true);
+         if should_save && src_w > 0 && src_h > 0 {
+             self.last_cache_save = Some(std::time::Instant::now());
+@@ -717,7 +756,35 @@ impl WallpaperRenderer {
+         }
+     }
+ 
++    /// Draw the first frame of the source given at the start as soon as it is there, and play from it.
++    fn try_resume(&mut self, qh: &QueueHandle<Self>) {
++        let Some(since) = self.resume_pending else { return };
++        if !self.outputs.iter().any(|os| os.configured) {
++            return;
++        }
++        let failed = self.pipeline.as_ref().is_none_or(|p| p.has_error()) || since.elapsed().as_secs() >= 15;
++        if !failed && !self.frame_dirty.load(Ordering::Acquire) {
++            return;
++        }
++        self.resume_pending = None;
++        self.frame_dirty.store(false, Ordering::Relaxed);
++        tracing::info!("First picture {:?} after the start", since.elapsed());
++        // playing first, so that the frames after this one are asked for
++        self.reconcile_playback(qh);
++        self.draw_all_outputs(qh);
++    }
++
+     fn draw_all_outputs(&mut self, qh: &QueueHandle<Self>) {
++        if self.resume_pending.is_some() {
++            return;
++        }
++        if let (Some(publisher), Some(pipeline)) = (&self.publisher, &self.pipeline) {
++            publisher.publish(crate::resume::Position {
++                time: pipeline.position(),
++                width: self.decode_width,
++                height: self.decode_height,
++            });
++        }
+         self.update_stats();
+         let src_w = self.decode_width;
+         let src_h = self.decode_height;
+@@ -857,6 +924,9 @@ impl WallpaperRenderer {
+         surface: &wl_surface::WlSurface,
+         qh: &QueueHandle<Self>,
+     ) {
++        if self.resume_pending.is_some() {
++            return;
++        }
+         let src_w = self.decode_width;
+         let src_h = self.decode_height;
+         let span = self.span_mode;
+@@ -899,6 +969,10 @@ impl WallpaperRenderer {
+     fn handle_command(&mut self, cmd: Command, qh: &QueueHandle<Self>) {
+         match cmd {
+             Command::SetSource(path) => {
++                self.resume_pending = None;
++                if let Some(file) = &self.remember {
++                    crate::resume::remember(file, &path);
++                }
+                 // The old source stops first, so that the next frame in the shared buffer can only
+                 // come from the new one.
+                 if let Some(p) = self.pipeline.take() {
+@@ -935,6 +1009,7 @@ impl WallpaperRenderer {
+                     self.decode_width,
+                     self.decode_height,
+                     self.fps_cap,
++                    None,
+                 ) {
+                     Ok(pipeline) => {
+                         let desired = self.desired_playing();
+@@ -1060,6 +1135,9 @@ impl WallpaperRenderer {
+     /// frame-callback chain.
+     fn reconcile_playback(&mut self, qh: &QueueHandle<Self>) {
+         let desired = self.desired_playing();
++        if self.resume_pending.is_some() {
++            return; // `try_resume` does it
++        }
+         if desired == self.is_playing {
+             return;
+         }
+@@ -1279,9 +1357,12 @@ impl WallpaperRenderer {
+             self.decode_width,
+             self.decode_height,
+             self.fps_cap,
++            self.resume_pending.map(|_| self.resume_at),
+         ) {
+             Ok(pipeline) => {
+-                if self.desired_playing() {
++                if self.resume_pending.is_some() {
++                    // it gets itself ready, and plays from the first picture that is drawn
++                } else if self.desired_playing() {
+                     pipeline.play();
+                 } else {
+                     pipeline.pause();
+@@ -1319,8 +1400,13 @@ impl WallpaperRenderer {
+             self.decode_width,
+             self.decode_height,
+             self.fps_cap,
++            self.resume_pending.map(|_| self.resume_at),
+         ) {
+             Ok(pipeline) => {
++                if self.resume_pending.is_some() {
++                    self.pipeline = Some(pipeline);
++                    return;
++                }
+                 let desired = self.desired_playing();
+                 if desired {
+                     pipeline.play();
+-- 
+2.98.0
+

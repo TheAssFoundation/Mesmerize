@@ -1,0 +1,10 @@
+[Unit]
+Description=Glass desktop clock
+Documentation=file:///usr/share/doc/mesmer-login-sddm-theme/README.md
+# Started by start-mesmerize, before the desktop; other desktops would show its raw shape instead of glass.
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/mesmer-login clock
+Restart=on-failure
+RestartSec=1

@@ -1,0 +1,1393 @@
+From 8f4562c01cbd5fedfa44db616a64426b40e9b3b1 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:31:13 -0500
+Subject: [PATCH] Glass clock, and the login screen turns into the desktop
+
+A layer surface named mesmer-clock is drawn as glass digits in the chosen
+material, lowest of the bottom layer. MESMERIZE_GREETER runs the compositor
+as a login screen: no shortcuts but the keyboard layout, and its last picture
+stays on the display until the desktop has one. After such a login the
+desktop starts as wallpaper and clock, and the rest of it is uncovered by a
+moving edge of glass, one second across the screen.
+
+Assisted-by: Claude
+---
+ cosmic-comp-color/tests/material_shaders.rs   |  92 +++-
+ src/backend/kms/device.rs                     |   4 +
+ src/backend/kms/mod.rs                        |  15 +
+ src/backend/kms/surface/mod.rs                |  22 +-
+ src/backend/render/element.rs                 |  22 +-
+ src/backend/render/glass.rs                   |  27 +-
+ src/backend/render/materials.rs               |   4 +-
+ src/backend/render/mod.rs                     |  33 ++
+ src/backend/render/reveal.rs                  | 394 ++++++++++++++++++
+ .../render/shaders/glass_uniforms.glsl        |  40 +-
+ src/backend/render/shaders/lens.glsl          |   4 +-
+ src/backend/render/shaders/reveal.frag        |  63 +++
+ src/backend/render/wayland/blur_effect.rs     |  59 ++-
+ src/input/actions.rs                          |   9 +
+ src/lib.rs                                    |   1 +
+ src/logger/mod.rs                             |   2 +
+ src/shell/focus/order.rs                      |   4 +-
+ src/shell/mod.rs                              |   2 +-
+ src/utils/quirks.rs                           |  10 +
+ 19 files changed, 784 insertions(+), 23 deletions(-)
+ create mode 100644 src/backend/render/reveal.rs
+ create mode 100644 src/backend/render/shaders/reveal.frag
+
+diff --git a/cosmic-comp-color/tests/material_shaders.rs b/cosmic-comp-color/tests/material_shaders.rs
+index 0d2378185..179a11601 100644
+--- a/cosmic-comp-color/tests/material_shaders.rs
++++ b/cosmic-comp-color/tests/material_shaders.rs
+@@ -37,6 +37,8 @@ struct Pane {
+     pointer: bool,
+     /// The pointer is not the arrow: the thickness of the shape in `Gpu::mask`.
+     shape: Option<f32>,
++    /// Digits: how many px deep `Gpu::mask` is.
++    text: Option<f32>,
+     /// Clear glass (LiquidGL) instead of a material, with this refraction and no colour fringe.
+     clear: Option<f32>,
+     /// How much of the backdrop above the pane is on the display, in px.
+@@ -50,7 +52,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
+ 
+ impl Pane {
+     fn new(material: Option<Material>) -> Self {
+-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4, magnify: 2.0 }
++        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, text: None, clear: None, above: 1.0e4, magnify: 2.0 }
+     }
+ 
+     /// The pane over `backdrop`, which reaches `margin` px further on every side.
+@@ -63,11 +65,12 @@ impl Pane {
+         let off = DecodeUniforms::OFF;
+         // as KITE_GRAIN and KITE_GRAIN_LABRADORITE in glass.rs
+         let grain = match self.name() {
++            _ if self.text.is_some() => 1.5,
+             _ if !self.pointer => 1.0,
+             "labradorite" => 9.0,
+             _ => 4.0,
+         };
+-        let radius = if self.pointer { 0.0 } else { 24.0 };
++        let radius = if self.pointer || self.text.is_some() { 0.0 } else { 24.0 };
+         let values = vec![
+             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
+             ("corner_radius", UniformValue::_4f(radius, radius, radius, radius)),
+@@ -75,8 +78,9 @@ impl Pane {
+             ("noise", UniformValue::_1f(0.0)),
+             ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12 * self.refraction), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
+             ("lens2", UniformValue::_4f(self.magnify, 0.0, 0.0, m)),
+-            ("lens3", UniformValue::_4f(1.0, if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
+-            ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
++            ("lens3", UniformValue::_4f(1.0, if let Some(d) = self.text { 10.0 + d } else if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
++            ("lens4", if self.text.is_some() { UniformValue::_4f(0.18, 0.18, 0.18, 0.18) } else { UniformValue::_4f(0.0, 0.0, 0.0, 0.0) }),
++            ("glass_shadow", UniformValue::_1f(0.55)),
+             ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
+             ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
+             ("mat_noise", UniformValue::_1i(1)),
+@@ -407,6 +411,86 @@ fn the_pointer_is_made_of_every_material() {
+     });
+ }
+ 
++/// The clock's digits are the chosen glass, stand out from what is behind them and have a shadow only close by.
++/// `CLOCK_MAP=FILE` takes them from the clock (`CLOCK_MAP` in mesmer-login's tests), otherwise two bars and a ring stand
++/// in. `CLOCK_PICTURES=DIR` writes them.
++#[test]
++#[ignore = "requires EGL"]
++fn the_clock_is_made_of_every_material() {
++    let _guard = common::lock();
++    let (w, h, deep, mask) = match std::env::var("CLOCK_MAP") {
++        Ok(file) => {
++            let data = std::fs::read(file).unwrap();
++            let size = [0, 4].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as i32);
++            let rgba = data[8..].chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
++            (size[0], size[1], size[1] as f32 * 0.125 * 0.20 / 0.19, rgba)
++        }
++        Err(_) => {
++            let (w, h, deep) = (600, 200, 26.0f32);
++            let ring = |x: f32, y: f32| ((x - 300.0).hypot(y - 100.0) - 60.0).abs() - 18.0;
++            let far = |x: f32, y: f32| ((x - 100.0).abs() - 18.0).min((x - 480.0).abs() - 18.0).max((y - 100.0).abs() - 70.0).min(ring(x, y));
++            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
++            let rgba: Vec<u8> = (0..w * h)
++                .map(|i| ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5))
++                .flat_map(|(x, y)| {
++                    let n = [far(x + 0.5, y) - far(x - 0.5, y), far(x, y + 0.5) - far(x, y - 0.5)].map(|v| byte(0.5 + 0.5 * v));
++                    [byte(far(x, y).abs() / deep), n[0], n[1], byte(0.5 - far(x, y))]
++                })
++                .collect();
++            (w, h, deep, rgba)
++        }
++    };
++    let count = Gpu::on_every_node(|_, gpu| {
++        for key in std::iter::once(None).chain(Material::all().map(|m| Some(m.key()))) {
++            for flat in [None, Some(0.03), Some(0.97)] {
++                gpu.table = table();
++                gpu.mask = Some((mask.clone(), (w, h)));
++                let pane = Pane {
++                    size: (w, h),
++                    margin: 50,
++                    text: Some(deep),
++                    baked: false,
++                    magnify: 1.33,
++                    clear: key.is_none().then_some(0.0),
++                    ..Pane::new(key.and_then(Material::from_key))
++                };
++                let behind = flat.map_or_else(|| pane.wallpaper(), |g: f32| vec![[g, g, g, 1.0]; ((w + 100) * (h + 100)) as usize]);
++                let picture = pane.draw(gpu, &behind, 1).0;
++                let (mut stands, mut body) = (0, 0);
++                for (i, (p, b)) in picture.iter().zip(&behind).enumerate() {
++                    assert!(p.iter().all(|c| c.is_finite()), "{key:?}");
++                    let (x, y) = (i as i32 % (w + 100) - 50, i as i32 / (w + 100) - 50);
++                    let inside = (0..w).contains(&x) && (0..h).contains(&y);
++                    let m = if inside { &mask[((y * w + x) * 4) as usize..][..4] } else { &[255, 128, 128, 0] };
++                    if m[3] == 255 {
++                        assert!(p[3] > 0.99, "{key:?}: a hole at {x}, {y}: {}", p[3]);
++                        let apart = luminance([0, 1, 2, 3].map(|i| p[i])).powf(1.0 / 2.2) - luminance(*b).powf(1.0 / 2.2);
++                        (body, stands) = (body + 1, stands + usize::from(apart.abs() > 0.12));
++                    } else if !inside {
++                        assert_eq!(*p, [0.0; 4], "{key:?} at {x}, {y}");
++                    } else if m[3] == 0 {
++                        assert!(p[..3].iter().all(|c| *c < 0.004) && p[3] < 0.56, "{key:?}: not a shadow at {x}, {y}: {p:?}");
++                    }
++                }
++                let part = stands as f32 / body as f32;
++                if let Some(flat) = flat {
++                    println!("{key:?} on {flat}: {:.0} % of the digits stand out", 100.0 * part);
++                    assert!(part > 0.10, "{key:?} on {flat}: {part}");
++                }
++                if let Ok(dir) = std::env::var("CLOCK_PICTURES") {
++                    let mut out = format!("P6\n{} {}\n255\n", w + 100, h + 100).into_bytes();
++                    for (p, b) in picture.iter().zip(&behind) {
++                        out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
++                    }
++                    let on = flat.map_or("wallpaper", |g| if g > 0.5 { "bright" } else { "dark" });
++                    std::fs::write(format!("{dir}/{}-{on}.ppm", key.unwrap_or("liquid")), out).unwrap();
++                }
++            }
++        }
++    });
++    assert!(count > 0);
++}
++
+ /// The pictures of the X cursor file `data` whose nominal size is `size`: width, hot spot and B, G, R, A bytes.
+ fn cursor_pictures(data: &[u8], size: u32) -> Vec<(usize, Vec<u8>)> {
+     let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+diff --git a/src/backend/kms/device.rs b/src/backend/kms/device.rs
+index cc25850ea..5e2879b87 100644
+--- a/src/backend/kms/device.rs
++++ b/src/backend/kms/device.rs
+@@ -946,6 +946,10 @@ impl LockedDevice<'_> {
+                     Some((output, true)) => Some(output),
+                     None => None,
+                 };
++                // the login screen's picture: this frame would be empty
++                if output.is_some_and(|o| crate::backend::render::reveal::hold(o).is_some()) {
++                    continue;
++                }
+                 let hdr = output.is_some_and(super::hdr::engaged);
+                 let elements = match output.filter(|_| !hdr) {
+                     Some(output) => output_elements(
+diff --git a/src/backend/kms/mod.rs b/src/backend/kms/mod.rs
+index 881d6b5a4..1790dc5ab 100644
+--- a/src/backend/kms/mod.rs
++++ b/src/backend/kms/mod.rs
+@@ -439,6 +439,11 @@ impl State {
+         }
+         // active drm, resume leases
+         for device in backend.drm_devices.values_mut() {
++            if crate::backend::render::reveal::is_greeter() {
++                for surface in device.inner.surfaces.values() {
++                    surface.release();
++                }
++            }
+             if let Err(err) = device.drm.lock().activate(true) {
+                 error!(?err, "Failed to resume drm device");
+                 continue;
+@@ -1283,6 +1288,10 @@ impl KmsGuard<'_> {
+                                 .with_context(|| "Failed to create renderer")?;
+ 
+                             let mut elements = DrmOutputRenderElements::default();
++                            // the login screen's picture stays until the wallpaper goes on
++                            if crate::backend::render::reveal::hold(&surface.output).is_some() {
++                                elements.leave_alone(crtc);
++                            }
+                             for (crtc, output) in output_map.iter() {
+                                 if hdr::engaged(output) {
+                                     elements.add_output(crtc, hdr::BLACK, Vec::new());
+@@ -1504,6 +1513,12 @@ impl KmsGuard<'_> {
+                     )
+                     .context("Failed to switch primary-plane scanout flags")?;
+ 
++                // It draws every display, which would take the login screen's picture away. The next change of a
++                // display's settings does it.
++                if output_map.values().any(|output| crate::backend::render::reveal::hold(output).is_some()) {
++                    continue;
++                }
++
+                 let mut elements = DrmOutputRenderElements::default();
+                 for (crtc, output) in output_map.iter() {
+                     if hdr::engaged(output) {
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index 06a18052a..48bae2a6b 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -179,6 +179,8 @@ pub struct SurfaceThreadState {
+     retest_automatic: bool,
+     frame_flags: FrameFlags,
+     compositor: Option<GbmDrmOutput>,
++    /// The login screen's output after it lost the display: its last frame stays there while this lives.
++    kept: Option<GbmDrmOutput>,
+ 
+     state: QueueState,
+     paused: bool,
+@@ -282,6 +284,7 @@ impl QueueState {
+ #[derive(Debug)]
+ pub enum ThreadCommand {
+     Suspend(SyncSender<()>),
++    Release(SyncSender<()>),
+     Pause(SyncSender<()>),
+     Unpause(SyncSender<()>),
+     Resume {
+@@ -601,6 +604,13 @@ impl Surface {
+         let _ = rx.recv();
+     }
+ 
++    /// Let go of what `suspend` kept on the display, before the display is used again.
++    pub fn release(&self) {
++        let (tx, rx) = std::sync::mpsc::sync_channel(1);
++        let _ = self.thread_command.send(ThreadCommand::Release(tx));
++        let _ = rx.recv();
++    }
++
+     pub fn pause(&self) {
+         let (tx, rx) = std::sync::mpsc::sync_channel(1);
+         let _ = self.thread_command.send(ThreadCommand::Pause(tx));
+@@ -739,6 +749,7 @@ fn surface_thread(
+         target_node,
+         active,
+         compositor: None,
++        kept: None,
+         frame_flags: FrameFlags::DEFAULT,
+         vrr_mode: AdaptiveSync::Disabled,
+         retest_automatic: false,
+@@ -786,6 +797,10 @@ fn surface_thread(
+         .handle()
+         .insert_source(thread_receiver, move |command, _, state| match command {
+             Event::Msg(ThreadCommand::Suspend(tx)) => state.suspend(tx),
++            Event::Msg(ThreadCommand::Release(tx)) => {
++                state.kept = None;
++                let _ = tx.send(());
++            }
+             Event::Msg(ThreadCommand::Pause(sync)) => {
+                 state.pause();
+                 let _ = sync.send(());
+@@ -938,7 +953,8 @@ fn surface_thread(
+ impl SurfaceThreadState {
+     fn suspend(&mut self, tx: SyncSender<()>) {
+         self.active.store(false, Ordering::SeqCst);
+-        let _ = self.compositor.take();
++        // Dropping this takes its last frame off the display. The login screen's stays: the desktop goes on from it.
++        self.kept = self.compositor.take().filter(|_| crate::backend::render::reveal::is_greeter());
+         // the colour state lived in the surface that was just dropped
+         self.hdr = HdrThreadState::default();
+         hdr::set_engaged(&self.output, None, false);
+@@ -1549,6 +1565,10 @@ impl SurfaceThreadState {
+         let token = self
+             .loop_handle
+             .insert_source(timer, move |_time, _, state| {
++                // right after a login: what is on the display stays until there is something to go on with
++                if let Some(wait) = crate::backend::render::reveal::hold(&state.output) {
++                    return TimeoutAction::ToDuration(wait);
++                }
+                 if let Err(err) = state.redraw(estimated_presentation) {
+                     let name = state.output.name();
+                     warn!(?name, "Failed to submit rendering: {:?}", err);
+diff --git a/src/backend/render/element.rs b/src/backend/render/element.rs
+index cd2fb5c2d..3d759338d 100644
+--- a/src/backend/render/element.rs
++++ b/src/backend/render/element.rs
+@@ -30,7 +30,7 @@ use smithay::{
+     },
+ };
+ 
+-use super::{GlMultiRenderer, cursor::CursorRenderElement};
++use super::{GlMultiRenderer, cursor::CursorRenderElement, reveal::RevealElement};
+ 
+ pub enum CosmicElement<R>
+ where
+@@ -51,6 +51,8 @@ where
+     ),
+     Zoom(IcedRenderElement<R>),
+     Damage(DamageElement),
++    /// The wipe from the login screen to the desktop.
++    Reveal(RevealElement),
+     #[cfg(feature = "debug")]
+     Egui(TextureRenderElement<GlesTexture>),
+ }
+@@ -70,6 +72,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.id(),
+             CosmicElement::Zoom(elem) => elem.id(),
+             CosmicElement::Damage(elem) => elem.id(),
++            CosmicElement::Reveal(elem) => elem.id(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.id(),
+         }
+@@ -84,6 +87,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.current_commit(),
+             CosmicElement::Zoom(elem) => elem.current_commit(),
+             CosmicElement::Damage(elem) => elem.current_commit(),
++            CosmicElement::Reveal(elem) => elem.current_commit(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.current_commit(),
+         }
+@@ -98,6 +102,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.src(),
+             CosmicElement::Zoom(elem) => elem.src(),
+             CosmicElement::Damage(elem) => elem.src(),
++            CosmicElement::Reveal(elem) => elem.src(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.src(),
+         }
+@@ -112,6 +117,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.geometry(scale),
+             CosmicElement::Zoom(elem) => elem.geometry(scale),
+             CosmicElement::Damage(elem) => elem.geometry(scale),
++            CosmicElement::Reveal(elem) => elem.geometry(scale),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.geometry(scale),
+         }
+@@ -126,6 +132,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.location(scale),
+             CosmicElement::Zoom(elem) => elem.location(scale),
+             CosmicElement::Damage(elem) => elem.location(scale),
++            CosmicElement::Reveal(elem) => elem.location(scale),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.location(scale),
+         }
+@@ -140,6 +147,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.transform(),
+             CosmicElement::Zoom(elem) => elem.transform(),
+             CosmicElement::Damage(elem) => elem.transform(),
++            CosmicElement::Reveal(elem) => elem.transform(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.transform(),
+         }
+@@ -158,6 +166,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.damage_since(scale, commit),
+             CosmicElement::Zoom(elem) => elem.damage_since(scale, commit),
+             CosmicElement::Damage(elem) => elem.damage_since(scale, commit),
++            CosmicElement::Reveal(elem) => elem.damage_since(scale, commit),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.damage_since(scale, commit),
+         }
+@@ -172,6 +181,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.opaque_regions(scale),
+             CosmicElement::Zoom(elem) => elem.opaque_regions(scale),
+             CosmicElement::Damage(elem) => elem.opaque_regions(scale),
++            CosmicElement::Reveal(elem) => elem.opaque_regions(scale),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.opaque_regions(scale),
+         }
+@@ -186,6 +196,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.alpha(),
+             CosmicElement::Zoom(elem) => elem.alpha(),
+             CosmicElement::Damage(elem) => elem.alpha(),
++            CosmicElement::Reveal(elem) => elem.alpha(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.alpha(),
+         }
+@@ -200,6 +211,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.kind(),
+             CosmicElement::Zoom(elem) => elem.kind(),
+             CosmicElement::Damage(elem) => elem.kind(),
++            CosmicElement::Reveal(elem) => elem.kind(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.kind(),
+         }
+@@ -214,6 +226,7 @@ where
+             CosmicElement::Postprocess(elem) => elem.is_framebuffer_effect(),
+             CosmicElement::Zoom(elem) => elem.is_framebuffer_effect(),
+             CosmicElement::Damage(elem) => elem.is_framebuffer_effect(),
++            CosmicElement::Reveal(elem) => elem.is_framebuffer_effect(),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => elem.is_framebuffer_effect(),
+         }
+@@ -263,6 +276,9 @@ where
+             CosmicElement::Damage(elem) => {
+                 RenderElement::<R>::draw(elem, frame, src, dst, damage, opaque_regions, cache)
+             }
++            CosmicElement::Reveal(elem) => {
++                RenderElement::<R>::draw(elem, frame, src, dst, damage, opaque_regions, cache)
++            }
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => {
+                 let glow_frame = R::glow_frame_mut(frame);
+@@ -292,6 +308,7 @@ where
+             }
+             CosmicElement::Zoom(elem) => elem.underlying_storage(renderer),
+             CosmicElement::Damage(elem) => elem.underlying_storage(renderer),
++            CosmicElement::Reveal(elem) => elem.underlying_storage(renderer),
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => {
+                 let glow_renderer = renderer.glow_renderer_mut();
+@@ -323,6 +340,9 @@ where
+             CosmicElement::Damage(elem) => {
+                 RenderElement::<R>::capture_framebuffer(elem, frame, src, dst, cache)
+             }
++            CosmicElement::Reveal(elem) => {
++                RenderElement::<R>::capture_framebuffer(elem, frame, src, dst, cache)
++            }
+             #[cfg(feature = "debug")]
+             CosmicElement::Egui(elem) => {
+                 let glow_frame = R::glow_frame_mut(frame);
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 884ddf2ea..138a82ba8 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -74,6 +74,14 @@ pub struct Glass {
+     pub widget_radius: u8,
+ }
+ 
++/// The layer-shell namespace of the clock (`mesmer-login clock`). Its buffer is not a picture but the shape of its digits,
++/// as `glass_mask` in glass_uniforms.glsl wants it: the glass is cut to it.
++pub const CLOCK: &str = "mesmer-clock";
++/// How deep the clock's mask is where it is 1, as a part of its surface's height: `DEPTH` * `SIZE` / `HEIGHT` there.
++const TEXT_DEPTH: f32 = 0.125 * 0.20 / 0.19;
++/// The grain of a stone on the clock's digits.
++const TEXT_GRAIN: f32 = 1.5;
++
+ /// The cursor theme whose pointer is glass: the Mesmerize default.
+ pub const KITE_THEME: &str = "MineralKiteMesh";
+ 
+@@ -86,6 +94,8 @@ pub struct Look {
+     pub kite: bool,
+     /// The pointer is not the arrow: its outline is in a mask, and it is this thick (`pointer_glass::Mask`).
+     pub mask: Option<f32>,
++    /// Digits, whose shape is in a mask that is this many logical px deep.
++    pub text: Option<f32>,
+ }
+ 
+ impl Look {
+@@ -95,7 +105,12 @@ impl Look {
+         Look { tint: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a], ..Look::default() }
+     }
+ 
+-    pub const KITE: Look = Look { tint: [0.0; 4], kite: true, mask: None };
++    pub const KITE: Look = Look { tint: [0.0; 4], kite: true, mask: None, text: None };
++
++    /// The clock's digits, on a surface `height` high.
++    pub fn clock(height: f64) -> Self {
++        Look { tint: [0.18, 0.18, 0.18, 0.18], text: Some(height as f32 * TEXT_DEPTH), ..Look::default() }
++    }
+ }
+ 
+ /// How much of the pointer image's body stays when the body is clear glass.
+@@ -168,6 +183,12 @@ impl Glass {
+         self.shadow * self.reveal
+     }
+ 
++    /// The shadow around the clock's digits: also without shadows elsewhere there is a little, or they are lost on
++    /// something bright.
++    pub fn text_shadow(&self) -> f32 {
++        0.25 + 0.30 * self.shadow
++    }
++
+     /// Whether this glass moves by itself.
+     pub fn sweeping(&self) -> bool {
+         self.sweep && self.material.is_some_and(|material| material.key() == "labradorite")
+@@ -177,6 +198,7 @@ impl Glass {
+     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
+         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
+         let shape = match look.mask {
++            _ if look.text.is_some() => 10.0 + look.text.unwrap_or_default(),
+             Some(thickness) if look.kite => 2.0 + thickness.clamp(0.0, 1.0),
+             _ if look.kite => 1.0,
+             _ => 0.0,
+@@ -193,12 +215,13 @@ impl Glass {
+ 
+     /// The pointer has the material of all glass; where that is plain blur it is the lens.
+     pub fn for_look(self, look: Look) -> Self {
+-        if look.kite && self.material.is_none() { Glass { lens: true, ..self } } else { self }
++        if (look.kite || look.text.is_some()) && self.material.is_none() { Glass { lens: true, ..self } } else { self }
+     }
+ 
+     /// How much finer than on a panel the grain of the stone is.
+     fn grain(&self, look: Look) -> f32 {
+         match self.material {
++            Some(_) if look.text.is_some() => TEXT_GRAIN,
+             _ if !look.kite => 1.0,
+             Some(material) if material.key() == "labradorite" => KITE_GRAIN_LABRADORITE,
+             _ => KITE_GRAIN,
+diff --git a/src/backend/render/materials.rs b/src/backend/render/materials.rs
+index df52a3563..0f60bec56 100644
+--- a/src/backend/render/materials.rs
++++ b/src/backend/render/materials.rs
+@@ -234,9 +234,9 @@ const STAGE: &str = r"    {
+             // The pointer is small: its rim takes up more of it, and the grain is finer.
+             vec4 shape = pointer_shape(local, geo_size);
+             // a thin stroke has the rim of the arrow, not one as thick as itself
+-            box = vec3(-shape.x / pointer_thickness(), shape.yz);
++            box = vec3(glass_text() ? -shape.x : -shape.x / pointer_thickness(), shape.yz);
+             clip = shape.w;
+-            size *= 3.0;
++            size = glass_text() ? vec2(4.5 * (lens3.y - 10.0)) : 3.0 * size;
+         } else {
+             box = mat_box(p, 0.5 * geo_size, corner_radius);
+         }
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 7fbbeb3ca..fe8d1ccae 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -97,6 +97,7 @@ pub mod element;
+ pub mod glass;
+ pub mod materials;
+ pub mod pointer_glass;
++pub mod reveal;
+ pub mod shadow;
+ pub mod wayland;
+ use self::element::{AsGlowRenderer, CosmicElement};
+@@ -516,6 +517,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         ],
+     )?;
+     let blur_shaders = BlurShaders::compile(renderer)?;
++    let reveal_shader = reveal::going().then(|| reveal::RevealShader::compile(renderer));
+ 
+     let egl_context = renderer.egl_context();
+     egl_context
+@@ -540,6 +542,9 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         .user_data()
+         .insert_if_missing(|| ShadowShader(shadow_shader));
+     egl_context.user_data().insert_if_missing(|| blur_shaders);
++    if let Some(shader) = reveal_shader {
++        egl_context.user_data().insert_if_missing(|| shader);
++    }
+     egl_context
+         .user_data()
+         .insert_if_missing(MaterialShaders::default);
+@@ -841,6 +846,15 @@ where
+         &mut |elem| elements.push(elem),
+     );
+ 
++    // right after a login: everything under the pointer appears from behind the login screen's wallpaper and clock
++    let mut under = None;
++    if element_filter != ElementFilter::ExcludeWorkspaceOverview
++        && let Some((over, on_wallpaper)) = reveal::elements(renderer, output)
++    {
++        elements.push(CosmicElement::Reveal(over));
++        under = Some(on_wallpaper);
++    }
++
+     let shell = shell.read();
+     let overview = shell.overview_mode();
+     let (resize_mode, resize_indicator) = shell.resize_mode();
+@@ -982,6 +996,12 @@ where
+                 let _auto_hdr = auto_hdr::OwnerGuard::layer(
+                     layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
+                 );
++                let is_clock = layer.namespace() == glass::CLOCK;
++                if (is_clock || layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background)
++                    && let Some(under) = under.take()
++                {
++                    elements.push(CosmicElement::Reveal(under));
++                }
+                 let mut geometry = layer.geometry().as_global();
+                 geometry.loc += location;
+                 let geometry = geometry.to_local(output).as_logical();
+@@ -1001,6 +1021,19 @@ where
+                     .map(|id| id.namespace_for_workspace(workspace_idx))
+                     .unwrap_or(workspace_idx);
+ 
++                if is_clock {
++                    let clock = with_states(layer.wl_surface(), |states| {
++                        BlurElement::clock(renderer, states, geometry.to_f64(), scale, blur_strength.max(1))
++                    });
++                    if let Ok(Some(clock)) = clock {
++                        let elem: SurfaceRenderElement<R> = clock.into();
++                        elements.extend(
++                            crop_to_output(NamespacedElement::new(elem, namespace).into()).map(Into::into),
++                        );
++                    }
++                    return ControlFlow::Continue(());
++                }
++
+                 push_render_elements_from_surface_tree(
+                     renderer,
+                     layer.wl_surface(),
+diff --git a/src/backend/render/reveal.rs b/src/backend/render/reveal.rs
+new file mode 100644
+index 000000000..074fa0dc9
+--- /dev/null
++++ b/src/backend/render/reveal.rs
+@@ -0,0 +1,394 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! From the login screen to the desktop without a cut: a wipe with the edge of a pane of glass (the lens of liquidGL).
++//!
++//! `mesmer-login` runs the login screen with this same compositor, video wallpaper and clock, and leaves a note when
++//! someone has logged in. A compositor that starts right after that
++//! 1. draws nothing until the wallpaper goes on, so the login screen's last picture stays on the display,
++//! 2. shows only the wallpaper and the clock, as the login screen did, while the desktop starts beneath,
++//! 3. once the panel is there, takes the glass across the display; behind it is the desktop.
++//!
++//! Two elements do it. `Under` lies right above the wallpaper and the clock and draws nothing: it takes a picture of
++//! them. `Over` lies on everything but the pointer and draws that picture where the glass has not been yet.
++
++use std::{
++    borrow::{Borrow, BorrowMut},
++    collections::HashMap,
++    path::Path,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
++    time::{Duration, Instant},
++};
++
++use smithay::{
++    backend::renderer::{
++        Frame, FrameContext, Offscreen, Renderer, Texture,
++        element::{Element, Id, Kind, RenderElement},
++        gles::{
++            GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType,
++            UniformValue, ffi,
++        },
++        utils::{CommitCounter, DamageSet, with_renderer_surface_state},
++    },
++    desktop::layer_map_for_output,
++    output::Output,
++    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
++    wayland::shell::wlr_layer::Layer,
++};
++use tracing::{info, warn};
++
++use super::{
++    element::AsGlowRenderer,
++    glass,
++    wayland::blur_effect::{blit_from_active_fb, capture_format},
++};
++
++/// How long the glass takes across the display.
++const WIPE: Duration = Duration::from_millis(1000);
++/// The panel has been there this long: its applets and the desktop's cards are there too.
++const SETTLE: Duration = Duration::from_millis(500);
++/// Never wait longer than this for the wallpaper, and then for the panel.
++const HOLD_AT_MOST: Duration = Duration::from_millis(4000);
++const SCENE_AT_MOST: Duration = Duration::from_millis(6000);
++/// Written by `mesmer-login` when someone has logged in: seconds since boot, and `video` or `still`.
++const NOTE: &str = "/run/mesmer-login/state/handoff";
++/// Older than this it is about another login.
++const NOTE_LASTS: f64 = 20.0;
++/// How wide the glass is, as a part of the display's height.
++const BAR: f32 = 0.16;
++
++/// The login screen: this compositor runs it (`mesmer-login greeter`), not a desktop.
++pub fn is_greeter() -> bool {
++    static GREETER: std::sync::LazyLock<bool> =
++        std::sync::LazyLock::new(|| crate::utils::env::bool_var("MESMERIZE_GREETER").unwrap_or(false));
++    *GREETER
++}
++
++type Shared = Arc<Mutex<Option<GlesTexture>>>;
++
++struct Face {
++    under: Id,
++    over: Id,
++    under_commit: CommitCounter,
++    commit: CommitCounter,
++    before: Shared,
++}
++
++struct Reveal {
++    /// The login screen had a video: wait for it, not for the plain wallpaper that is there before it.
++    video: bool,
++    born: Instant,
++    scene: Option<Instant>,
++    ready: Option<Instant>,
++    wipe: Option<Instant>,
++    faces: HashMap<String, Face>,
++}
++
++static ACTIVE: AtomicBool = AtomicBool::new(false);
++static REVEAL: Mutex<Option<Reveal>> = Mutex::new(None);
++
++/// Whether `note` was written within the last `NOTE_LASTS` seconds, and if so whether there is a video.
++fn read_note(note: &str, uptime: f64) -> Option<bool> {
++    let mut words = note.split_whitespace();
++    let age = uptime - words.next()?.parse::<f64>().ok()?;
++    (0.0..NOTE_LASTS).contains(&age).then(|| words.next() == Some("video"))
++}
++
++fn uptime() -> f64 {
++    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
++    // SAFETY: `time` is a valid timespec to write to.
++    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
++    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
++}
++
++/// Called once, before there is an output. `MESMERIZE_REVEAL=video` (or `still`) does it without a login screen.
++pub fn start() {
++    if is_greeter() {
++        return;
++    }
++    let video = match std::env::var("MESMERIZE_REVEAL") {
++        Ok(wanted) => Some(wanted == "video"),
++        Err(_) => std::fs::read_to_string(Path::new(NOTE)).ok().and_then(|note| read_note(&note, uptime())),
++    };
++    let Some(video) = video else { return };
++    info!(video, "The desktop appears from behind the login screen");
++    *REVEAL.lock().unwrap() =
++        Some(Reveal { video, born: Instant::now(), scene: None, ready: None, wipe: None, faces: HashMap::new() });
++    ACTIVE.store(true, Ordering::Release);
++}
++
++/// Frames are needed although nothing else may move.
++pub fn going() -> bool {
++    ACTIVE.load(Ordering::Acquire)
++}
++
++fn has_picture(output: &Output, wanted: impl Fn(&str) -> bool, layer: Layer) -> bool {
++    layer_map_for_output(output).layers_on(layer).any(|surface| {
++        wanted(surface.namespace())
++            && with_renderer_surface_state(surface.wl_surface(), |state| state.buffer().is_some()).unwrap_or(false)
++    })
++}
++
++/// Whether `output` keeps what the login screen left on it, and when to ask again.
++pub fn hold(output: &Output) -> Option<Duration> {
++    if !going() {
++        return None;
++    }
++    let (video, waited, showing) = {
++        let guard = REVEAL.lock().unwrap();
++        let reveal = guard.as_ref()?;
++        (reveal.video, reveal.born.elapsed(), reveal.faces.contains_key(&output.name()))
++    };
++    if showing || waited > HOLD_AT_MOST {
++        return None;
++    }
++    let wallpaper = has_picture(output, |name| !video || name != "wallpaper", Layer::Background);
++    let clock = has_picture(output, |name| name == glass::CLOCK, Layer::Bottom);
++    // the clock is a moment later than the wallpaper at most, and not everyone has it
++    if wallpaper && (clock || waited > HOLD_AT_MOST / 2) {
++        info!(output = output.name(), ?waited, clock, "The wallpaper goes on");
++        return None;
++    }
++    Some(Duration::from_millis(4))
++}
++
++/// Gentle at both ends, never in a hurry in between.
++fn ease(t: f32) -> f32 {
++    let t = t.clamp(0.0, 1.0);
++    0.4 * t + 0.6 * t * t * (3.0 - 2.0 * t)
++}
++
++/// The two elements for this frame of `output`: what goes over everything, and what goes on the wallpaper and the
++/// clock. `None` when there is nothing to reveal (any more).
++pub fn elements<R: AsGlowRenderer>(renderer: &R, output: &Output) -> Option<(RevealElement, RevealElement)> {
++    // Reconfiguring displays asks too, long before there is a wallpaper. That is not the scene's first frame.
++    if !going() || hold(output).is_some() {
++        return None;
++    }
++    let panel = has_picture(output, |_| true, Layer::Top);
++    let mut guard = REVEAL.lock().unwrap();
++    let reveal = guard.as_mut()?;
++    let now = Instant::now();
++    let scene = *reveal.scene.get_or_insert(now);
++    if panel {
++        reveal.ready.get_or_insert(now);
++    }
++    if reveal.wipe.is_none()
++        && (reveal.ready.is_some_and(|at| now - at > SETTLE) || now - scene > SCENE_AT_MOST)
++    {
++        info!(after = ?(now - scene), panel = reveal.ready.is_some(), "The desktop appears");
++        reveal.wipe = Some(now);
++    }
++    let progress = reveal.wipe.map(|at| (now - at).as_secs_f32() / WIPE.as_secs_f32());
++    if progress.is_some_and(|t| t >= 1.0) {
++        *guard = None;
++        ACTIVE.store(false, Ordering::Release);
++        return None;
++    }
++    let mode = output.current_mode()?.size;
++    let size = output.current_transform().transform_size(mode);
++    let face = reveal.faces.entry(output.name()).or_insert_with(|| Face {
++        under: Id::new(),
++        over: Id::new(),
++        under_commit: CommitCounter::default(),
++        commit: CommitCounter::default(),
++        before: Shared::default(),
++    });
++    face.commit.increment();
++    let gles = Borrow::<GlesRenderer>::borrow(renderer.glow_renderer());
++    let program = gles.egl_context().user_data().get::<RevealShader>().and_then(|shader| shader.0.clone());
++    let element = |id: &Id, commit, over| RevealElement {
++        id: id.clone(),
++        commit,
++        size,
++        before: face.before.clone(),
++        over,
++        program: program.clone(),
++    };
++    let wipe = progress.map_or(0.0, ease);
++    Some((element(&face.over, face.commit, Some(wipe)), element(&face.under, face.under_commit, None)))
++}
++
++/// `None`: it does not compile here, and the desktop is simply there.
++pub struct RevealShader(Option<GlesTexProgram>);
++
++impl RevealShader {
++    pub fn compile(renderer: &mut GlesRenderer) -> Self {
++        let names = [
++            ("before", UniformType::_1i),
++            ("size", UniformType::_2f),
++            ("front", UniformType::_1f),
++            ("bar", UniformType::_1f),
++            ("fringe", UniformType::_1f),
++        ]
++        .map(|(name, ty)| UniformName::new(name, ty));
++        RevealShader(
++            renderer
++                .compile_custom_texture_shader(include_str!("shaders/reveal.frag"), &names)
++                .inspect_err(|err| warn!("The desktop appears without a wipe: {err}"))
++                .ok(),
++        )
++    }
++}
++
++pub struct RevealElement {
++    id: Id,
++    commit: CommitCounter,
++    size: Size<i32, Physical>,
++    before: Shared,
++    /// `None`: takes the picture. Otherwise draws it, with the glass this far.
++    over: Option<f32>,
++    program: Option<GlesTexProgram>,
++}
++
++impl RevealElement {
++    fn whole(&self) -> Rectangle<i32, Physical> {
++        Rectangle::from_size(self.size)
++    }
++}
++
++impl Element for RevealElement {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++
++    fn current_commit(&self) -> CommitCounter {
++        self.commit
++    }
++
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        Rectangle::from_size(Size::from((self.size.w as f64, self.size.h as f64)))
++    }
++
++    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.whole()
++    }
++
++    fn damage_since(&self, _scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
++        if self.commit.distance(commit).is_none_or(|d| d > 0) {
++            DamageSet::from_slice(&[self.whole()])
++        } else {
++            DamageSet::default()
++        }
++    }
++
++    fn kind(&self) -> Kind {
++        Kind::Unspecified
++    }
++
++    fn is_framebuffer_effect(&self) -> bool {
++        true
++    }
++}
++
++impl<R> RenderElement<R> for RevealElement
++where
++    R: Renderer + AsGlowRenderer,
++    R::TextureId: Send + 'static,
++{
++    fn capture_framebuffer(
++        &self,
++        frame: &mut R::Frame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        cache: &UserDataMap,
++    ) -> Result<(), R::Error> {
++        let transform = frame.transformation();
++        let glow_frame = <R as AsGlowRenderer>::glow_frame_mut(frame);
++        let gles_frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(glow_frame);
++        let format = capture_format();
++        let size = Size::<i32, Buffer>::from((self.size.w, self.size.h));
++        let target = if self.over.is_some() {
++            cache.get_or_insert_threadsafe(Shared::default).clone()
++        } else {
++            self.before.clone()
++        };
++        let mut target = target.lock().unwrap();
++        if target.as_ref().is_some_and(|tex| tex.size() != size || tex.format() != Some(format)) {
++            target.take();
++        }
++        if target.is_none() {
++            let mut renderer = gles_frame.renderer();
++            *target = Some(renderer.as_mut().create_buffer(format, size).map_err(R::from_gles_error)?);
++        }
++        let texture = target.as_mut().unwrap();
++        let sync = blit_from_active_fb(gles_frame, src, dst, transform, texture).map_err(R::from_gles_error)?;
++        gles_frame.wait(&sync).map_err(R::from_gles_error)
++    }
++
++    fn draw(
++        &self,
++        frame: &mut R::Frame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
++        cache: Option<&UserDataMap>,
++    ) -> Result<(), R::Error> {
++        let (Some(wipe), Some(program)) = (self.over, self.program.as_ref()) else { return Ok(()) };
++        let desktop = cache.and_then(|cache| cache.get::<Shared>()).and_then(|tex| tex.lock().unwrap().clone());
++        let before = self.before.lock().unwrap().clone();
++        let (Some(desktop), Some(before)) = (desktop, before) else { return Ok(()) };
++        let gles_frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
++        gles_frame
++            .with_context(|gl| unsafe {
++                gl.ActiveTexture(ffi::TEXTURE1);
++                gl.BindTexture(ffi::TEXTURE_2D, before.tex_id());
++                for (what, value) in [
++                    (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
++                    (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
++                    (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
++                    (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
++                ] {
++                    gl.TexParameteri(ffi::TEXTURE_2D, what, value as i32);
++                }
++                gl.ActiveTexture(ffi::TEXTURE0);
++            })
++            .map_err(R::from_gles_error)?;
++        let (w, h) = (self.size.w as f32, self.size.h as f32);
++        let bar = BAR * h;
++        gles_frame
++            .render_texture_from_to(
++                &desktop,
++                src,
++                dst,
++                damage,
++                opaque_regions,
++                Transform::Normal,
++                1.0,
++                Some(program),
++                &[
++                    Uniform::new("before", UniformValue::_1i(1)),
++                    Uniform::new("size", (w, h)),
++                    // at 0 nothing of the glass or of its shadow is on the display, at 1 it has left it
++                    Uniform::new("front", -0.45 * bar + wipe * (w + 1.75 * bar)),
++                    Uniform::new("bar", bar),
++                    Uniform::new("fringe", glass::current().aberration.max(0.25)),
++                ],
++            )
++            .map_err(R::from_gles_error)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_a_fresh_note_counts() {
++        assert_eq!(read_note("100.5 video\n", 103.0), Some(true));
++        assert_eq!(read_note("100.5 still\n", 103.0), Some(false));
++        assert_eq!(read_note("100.5 video", 121.0), None);
++        // from before the last start of the computer
++        assert_eq!(read_note("5000 video", 30.0), None);
++        assert_eq!(read_note("", 30.0), None);
++    }
++
++    #[test]
++    fn the_glass_starts_and_ends_slowly() {
++        assert_eq!((ease(0.0), ease(0.5), ease(1.0), ease(2.0)), (0.0, 0.5, 1.0, 1.0));
++        assert!(ease(0.1) < 0.06 && ease(0.9) > 0.94);
++        assert!((1..100).all(|i| ease(i as f32 / 100.0) >= ease((i - 1) as f32 / 100.0)));
++    }
++}
+diff --git a/src/backend/render/shaders/glass_uniforms.glsl b/src/backend/render/shaders/glass_uniforms.glsl
+index 1136cc5d6..6e18e868b 100644
+--- a/src/backend/render/shaders/glass_uniforms.glsl
++++ b/src/backend/render/shaders/glass_uniforms.glsl
+@@ -3,8 +3,8 @@
+ // the blurred copy reaches past the surface.
+ uniform vec4 lens;
+ uniform vec4 lens2;
+-// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer, 2 to 3: glass_mask), view angle of the stone, how much
+-// finer its grain is.
++// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer, 2 to 3: glass_mask, from 10: the clock's digits, in
++// glass_mask, 10 less px deep where that is 1), view angle of the stone, how much finer its grain is.
+ uniform vec4 lens3;
+ // lens4: tint over the blurred backdrop, premultiplied.
+ uniform vec4 lens4;
+@@ -46,16 +46,48 @@ vec4 pointer_mask(vec2 q, vec2 size) {
+     return texture2D(glass_mask, uv) * vec4(1.0, 1.0, 1.0, in_picture.x * in_picture.y);
+ }
+ 
+-// The pointer shape at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
++// How dark the shadow around the digits is.
++uniform float glass_shadow;
++
++bool glass_text() {
++    return lens3.y > 9.5;
++}
++
++// The pointer shape, or the digits, at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
+ vec4 pointer_shape(vec2 q, vec2 size) {
+     vec4 mask = pointer_mask(q, size);
+     if (lens3.y < 1.5) return vec4(kite_shape(q, size), mask.a);
+-    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0, mask.a);
++    return vec4(mask.r * (glass_text() ? lens3.y - 10.0 : 0.5 * min(size.x, size.y)), 2.0 * mask.gb - 1.0, mask.a);
++}
++
++// The edge of the digits over their body `color` (premultiplied), lit from above on the left, and the shadow around them.
++// On something bright the edge is dark instead.
++vec4 text_finish(vec4 color, vec2 q, vec2 size, vec4 behind) {
++    float deep = lens3.y - 10.0;
++    vec4 mask = pointer_mask(q, size);
++    vec2 n = 2.0 * mask.gb - 1.0;
++    float inside = mask.r * deep;
++    float line = max(0.045 * deep, 1.0);
++    float lit = dot(n, normalize(vec2(-0.55, -0.85)));
++    float edge = 1.0 - smoothstep(0.6 * line, 1.8 * line, inside);
++    float slope = 1.0 - smoothstep(0.0, 0.42 * deep, inside);
++    float lum = dot(behind.rgb / max(behind.a, 0.02), vec3(0.2126, 0.7152, 0.0722));
++    float on_bright = smoothstep(0.55, 0.85, lum);
++    float light = edge * (0.34 + 0.62 * lit * lit) * (1.0 - 0.55 * on_bright) + 0.20 * slope * slope * max(lit, 0.0);
++    float dark = 0.42 * edge * on_bright + 0.16 * slope * slope * max(-lit, 0.0);
++    color = mix(color, vec4(0.0, 0.0, 0.0, 1.0) * mask.a, dark);
++    color = mix(color, vec4(1.0) * mask.a, clamp(light, 0.0, 1.0));
++    // the mask outside: how far away the digits are; from a little higher up, as if lit from there
++    vec4 above = pointer_mask(q - vec2(0.0, 0.12 * deep), size);
++    float near = above.a > 0.5 ? 1.0 : 1.0 - above.r;
++    float shadow = glass_shadow * near * near * near;
++    return color + vec4(0.0, 0.0, 0.0, shadow) * (1.0 - color.a);
+ }
+ 
+ // The pointer's outline over its body `color` (premultiplied): dark, and bright where `behind` is dark, or a dark
+ // stone would be lost there. In 24ths of the picture, as `outline` in pointer_glass.rs.
+ vec4 pointer_outline(vec4 color, vec2 q, vec2 size, vec4 behind) {
++    if (glass_text()) return text_finish(color, q, size, behind);
+     vec4 mask = pointer_mask(q, size);
+     float inside = 12.0 * mask.r;
+     float lum = dot(behind.rgb / max(behind.a, 0.02), vec3(0.2126, 0.7152, 0.0722));
+diff --git a/src/backend/render/shaders/lens.glsl b/src/backend/render/shaders/lens.glsl
+index 8a51b65e9..2a685e439 100644
+--- a/src/backend/render/shaders/lens.glsl
++++ b/src/backend/render/shaders/lens.glsl
+@@ -19,8 +19,8 @@
+         vec2 base;
+         vec2 bend;
+         if (lens3.y > 0.5) {
+-            // the pointer is small: the whole body bends, strongest at the rim
+-            float across = pointer_thickness() * short_side;
++            // the pointer is small: the whole body bends, strongest at the rim; so do the strokes of a digit
++            float across = glass_text() ? 1.6 * (lens3.y - 10.0) : pointer_thickness() * short_side;
+             float edge = 1.0 - smoothstep(0.0, 0.42 * across, kite_d);
+             base = lens_magnify(p, b, 1.0e6);
+             bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * across;
+diff --git a/src/backend/render/shaders/reveal.frag b/src/backend/render/shaders/reveal.frag
+new file mode 100644
+index 000000000..a8e394e00
+--- /dev/null
++++ b/src/backend/render/shaders/reveal.frag
+@@ -0,0 +1,63 @@
++#version 100
++
++//_DEFINES_
++
++precision highp float;
++
++varying vec2 v_coords;
++
++// The desktop, and what was on the display before it: the login screen's wallpaper and clock.
++uniform sampler2D tex;
++uniform sampler2D before;
++// px
++uniform vec2 size;
++// Where the front of the glass is, and how wide the glass is, in px. Right of the front there is still the old picture.
++uniform float front;
++uniform float bar;
++// Colour fringe, 0 to 1.
++uniform float fringe;
++
++uniform float alpha;
++#if defined(DEBUG_FLAGS)
++uniform float tint;
++#endif
++
++vec3 desktop(float x, float y) {
++    // mirrored at the edge of the display instead of smeared
++    float u = abs(x) / size.x;
++    return texture2D(tex, vec2(1.0 - abs(1.0 - u), y)).rgb;
++}
++
++void main() {
++    float x = v_coords.x * size.x;
++    float y = v_coords.y;
++    float behind = front - x;
++    vec3 color;
++    if (behind < 0.0) {
++        color = texture2D(before, v_coords).rgb;
++        // the glass lies on the old picture
++        float shade = 1.0 - clamp(-behind / (0.45 * bar), 0.0, 1.0);
++        color *= 1.0 - 0.38 * shade * shade;
++    } else if (behind < bar) {
++        // The lens of liquidGL (naughtyduk/liquidGL, MIT): bent outwards at both rims, clear in the middle.
++        float half_bar = 0.5 * bar;
++        float side = (half_bar - behind) / half_bar;
++        float inside = half_bar - abs(side) * half_bar;
++        float edge = 1.0 - smoothstep(0.0, 0.62 * half_bar, inside);
++        float bend = sign(side) * (0.55 * edge + 0.75 * pow(edge, 10.0)) * bar;
++        // and it enlarges a little
++        bend -= side * half_bar * 0.18 * (1.0 - edge);
++        float split = 0.16 * fringe * bend + 0.012 * bar * fringe * side;
++        color = vec3(desktop(x + bend - split, y).r, desktop(x + bend, y).g, desktop(x + bend + split, y).b);
++        float line = max(0.012 * bar, 1.0);
++        float rim = 1.0 - smoothstep(0.5 * line, 2.2 * line, inside);
++        float sheen = pow(max(0.0, 1.0 - abs(side - 0.55) * 2.6), 2.0);
++        color = mix(color, vec3(1.0), 0.05 + 0.10 * sheen + rim * (side > 0.0 ? 0.62 : 0.34));
++        color *= 1.0 - 0.16 * edge * (1.0 - rim) * step(side, 0.0);
++    } else {
++        color = texture2D(tex, v_coords).rgb;
++        float shade = 1.0 - clamp((behind - bar) / (0.30 * bar), 0.0, 1.0);
++        color *= 1.0 - 0.22 * shade * shade;
++    }
++    gl_FragColor = vec4(color, 1.0) * alpha;
++}
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index a6e685f1a..db9578829 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -19,7 +19,7 @@ use smithay::{
+                 UniformName, UniformType, UniformValue, ffi,
+             },
+             sync::SyncPoint,
+-            utils::{CommitCounter, DamageSet},
++            utils::{CommitCounter, DamageSet, RendererSurfaceStateUserData, import_surface},
+         },
+     },
+     utils::{
+@@ -153,6 +153,7 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
+         ("mat_bake_size", UniformType::_2f),
+         ("mat_layer", UniformType::_1f),
+         ("glass_mask", UniformType::_1i),
++        ("glass_shadow", UniformType::_1f),
+     ]
+     .into_iter()
+     .map(|(name, ty)| UniformName::new(name, ty))
+@@ -449,6 +450,8 @@ pub struct BlurState {
+     pub material: Option<Material>,
+     /// The mask of the pointer shape last drawn.
+     pub mask: Option<u32>,
++    /// The commit of the clock's surface last drawn.
++    pub digits: Option<CommitCounter>,
+     pub commit: CommitCounter,
+ }
+ 
+@@ -467,6 +470,7 @@ impl Default for BlurState {
+             lens: [[0.; 4]; 5],
+             material: None,
+             mask: None,
++            digits: None,
+             commit: CommitCounter::default(),
+         }
+     }
+@@ -601,6 +605,52 @@ impl BlurElement {
+         Ok(element)
+     }
+ 
++    /// The clock: `geometry` is that of its surface, whose buffer is the shape of the digits, not a picture (see
++    /// `glass::CLOCK`).
++    pub fn clock<R: ImportAll + AsGlowRenderer>(
++        renderer: &mut R,
++        states: &SurfaceData,
++        geometry: Rectangle<f64, Logical>,
++        output_scale: f64,
++        strength: usize,
++    ) -> Result<Option<Self>, R::Error>
++    where
++        R::TextureId: Clone + 'static,
++    {
++        import_surface(renderer, states)?;
++        let context = renderer.context_id();
++        let Some((mask, commit)) = states.data_map.get::<RendererSurfaceStateUserData>().and_then(|data| {
++            let data = data.lock().unwrap();
++            Some((data.texture(context)?.clone(), data.current_commit()))
++        }) else {
++            return Ok(None);
++        };
++        let gl_context = renderer.glow_renderer().context_id();
++        let Some(mask) = R::tex_to_gl(&gl_context, &mask) else { return Ok(None) };
++        BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut())
++            .with_context(|gl| unsafe {
++                gl.BindTexture(ffi::TEXTURE_2D, mask.tex_id());
++                texture_parameters(gl, ffi::LINEAR, ffi::CLAMP_TO_EDGE);
++                gl.BindTexture(ffi::TEXTURE_2D, 0);
++            })
++            .map_err(R::from_gles_error)?;
++        let state = states.data_map.get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
++        let mut state = state.lock().unwrap();
++        if state.digits != Some(commit) {
++            state.digits = Some(commit);
++            state.commit.increment();
++        }
++        let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
++        let look = glass::Look::clock(geometry.size.h);
++        let mut element =
++            Self::internal_look(renderer, &mut state, geometry, &region, output_scale, [0; 4], strength, look)?;
++        if let Some(element) = element.as_mut() {
++            element.textures.push(mask);
++            element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
++        }
++        Ok(element)
++    }
++
+     pub fn internal<R: ImportAll + AsGlowRenderer>(
+         renderer: &mut R,
+         state: &mut BlurState,
+@@ -664,7 +714,7 @@ impl BlurElement {
+         MaterialShaders::keep_only(renderer, glass.material);
+         if let Some(material) = glass.material {
+             let pixels = Size::from((geo.size.w.ceil() as i32, geo.size.h.ceil() as i32));
+-            match MaterialShaders::get(renderer, material, pixels, output_scale, !look.kite) {
++            match MaterialShaders::get(renderer, material, pixels, output_scale, !look.kite && look.text.is_none()) {
+                 Some(stone) => {
+                     render_shader = stone.program;
+                     textures = stone.textures;
+@@ -705,6 +755,7 @@ impl BlurElement {
+                 },
+             ),
+             Uniform::new("noise", UniformValue::_1f(NOISE)),
++            Uniform::new("glass_shadow", glass.text_shadow()),
+             Uniform::new("mat_noise", UniformValue::_1i(1)),
+             Uniform::new("mat_bake0", UniformValue::_1i(2)),
+             Uniform::new("mat_bake1", UniformValue::_1i(3)),
+@@ -970,7 +1021,7 @@ where
+ 
+ /// Format of the copies of the frame that get blurred: half float where the
+ /// frame is, so that what is brighter than SDR white stays so behind the blur.
+-fn capture_format() -> Fourcc {
++pub fn capture_format() -> Fourcc {
+     if color::target().extended {
+         Fourcc::Abgr16161616f
+     } else {
+@@ -978,7 +1029,7 @@ fn capture_format() -> Fourcc {
+     }
+ }
+ 
+-fn blit_from_active_fb(
++pub fn blit_from_active_fb(
+     frame: &mut GlesFrame<'_, '_>,
+     src: Rectangle<f64, Buffer>,
+     dst: Rectangle<i32, Physical>,
+diff --git a/src/input/actions.rs b/src/input/actions.rs
+index 3359d26fa..3a18f98e4 100644
+--- a/src/input/actions.rs
++++ b/src/input/actions.rs
+@@ -51,6 +51,15 @@ impl State {
+         pattern: shortcuts::Binding,
+         direction: Option<Direction>,
+     ) {
++        // Nobody has logged in: no shortcut may start or end anything (or show a window of someone's).
++        if crate::backend::render::reveal::is_greeter()
++            && !matches!(
++                action,
++                Action::Shortcut(shortcuts::Action::System(shortcuts::action::System::InputSourceSwitch))
++            )
++        {
++            return;
++        }
+         // TODO: Detect if started from login manager or tty, and only allow
+         // `Terminate` if it will return to login manager.
+         if (self.common.shell.read().session_lock.is_some()
+diff --git a/src/lib.rs b/src/lib.rs
+index d5356abf8..eb8eb87d7 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -153,6 +153,7 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
+     // setup logger
+     logger::init_logger()?;
+     info!("Cosmic starting up!");
++    backend::render::reveal::start();
+ 
+     profiling::register_thread!("Main Thread");
+     #[cfg(feature = "profile-with-tracy")]
+diff --git a/src/logger/mod.rs b/src/logger/mod.rs
+index ed8ad5f98..6f4c16b8f 100644
+--- a/src/logger/mod.rs
++++ b/src/logger/mod.rs
+@@ -31,6 +31,8 @@ pub fn init_logger() -> Result<()> {
+         .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap())
+         // HDR state changes are rare and worth having in a release build's journal.
+         .add_directive(Directive::from_str("cosmic_comp::hdr=info").unwrap())
++        // How the desktop took over from the login screen: a few lines per login.
++        .add_directive(Directive::from_str("cosmic_comp::backend::render::reveal=info").unwrap())
+         // VRR desktop pacing: its limits per mode, and the optional summary of
+         // the paced frames (MESMERIZE_VRR_GLIDE_LOG=1).
+         .add_directive(Directive::from_str("cosmic_comp::vrr=info").unwrap())
+diff --git a/src/shell/focus/order.rs b/src/shell/focus/order.rs
+index 6f08041c6..f61f14164 100644
+--- a/src/shell/focus/order.rs
++++ b/src/shell/focus/order.rs
+@@ -20,7 +20,7 @@ use crate::{
+     utils::{
+         geometry::*,
+         prelude::OutputExt,
+-        quirks::{BACKDROP_NAMESPACES, WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
++        quirks::{backdrop_order, WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
+     },
+     wayland::protocols::{session_lock_layer::layer_show_on_lock, workspace::WorkspaceHandle},
+ };
+@@ -523,7 +523,7 @@ fn layer_surfaces(
+             .rev()
+             .map(|s| (s.clone(), layer_map.layer_geometry(s).unwrap()))
+             .collect::<Vec<_>>();
+-        layers.sort_by_key(|(s, _)| BACKDROP_NAMESPACES.contains(&s.namespace()));
++        layers.sort_by_key(|(s, _)| backdrop_order(s.namespace()));
+         layers
+     };
+ 
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index c7dea0b02..2abffa0c9 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -2442,7 +2442,7 @@ impl Shell {
+     }
+ 
+     pub fn animations_going(&self) -> bool {
+-        self.workspaces.sets.values().any(|set| {
++        crate::backend::render::reveal::going() || self.workspaces.sets.values().any(|set| {
+             set.previously_active
+                 .as_ref()
+                 .is_some_and(|(_, delta)| delta.is_animating())
+diff --git a/src/utils/quirks.rs b/src/utils/quirks.rs
+index 59c980c6e..3b92be9bd 100644
+--- a/src/utils/quirks.rs
++++ b/src/utils/quirks.rs
+@@ -10,6 +10,16 @@ use smithay::{
+ /// wallpaper hides a video wallpaper, and the invisible icon surface takes the clicks meant for desktop widgets.
+ pub const BACKDROP_NAMESPACES: [&str; 2] = ["wallpaper", "cosmic-files-applet"];
+ 
++/// How far down on its own layer a layer surface is, whoever was started last: the backdrops beneath the others, and
++/// the clock, which is as good as painted on the wallpaper, beneath those.
++pub fn backdrop_order(namespace: &str) -> u8 {
++    if namespace == crate::backend::render::glass::CLOCK {
++        2
++    } else {
++        u8::from(BACKDROP_NAMESPACES.contains(&namespace))
++    }
++}
++
+ /// Layer shell namespace used by `cosmic-workspaces`
+ // TODO: Avoid special case, or add protocol to expose required behavior
+ pub const WORKSPACE_OVERVIEW_NAMESPACE: &str = "cosmic-workspace-overview";
+-- 
+2.98.0
+

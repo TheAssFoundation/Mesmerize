@@ -1,7 +1,7 @@
 # mesmerize-cosmic-ext-flux
 
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
-Built from upstream commit cc9897d with four patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
+Built from upstream commit cc9897d with six patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
 
 `0001-…patch` (written with AI assistance; offered upstream: https://github.com/franz-net/cosmic-ext-flux/issues/28):
 
@@ -37,9 +37,16 @@ Built from upstream commit cc9897d with four patches of ours (cross-fade at upst
 - Closing the only window while it was fullscreen left the wallpaper paused, because the window was still in the
   list when the player looked.
 
+`0005-…patch` (pkgrel 8, written with AI assistance, not offered yet): the applet leaves quietly when the panel is gone
+(logout); before, reporting the lost display on the closed log pipe aborted it, with a core dump each time.
+
+`0006-…patch` (pkgrel 10, written with AI assistance, not offered yet):
+
+- The last picture is kept on the disk every 30 minutes instead of every 10 seconds. On a 4K screen one picture is
+  about 15 MB, which came to about 5 GB an hour of writing.
+- For the login screen: `--source FILE` plays one video without reading or writing the user's settings, `--publish FILE`
+  keeps its position in a file, `--at FILE` starts at such a position, `--remember FILE` notes which video was last played.
+
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 
 Not in makedepends here: `wayland-protocols` (upstream AUR recipe lists it; the build does not use it, the protocol files come with the crates).
-
-`0005-…patch` (pkgrel 8, written with AI assistance, not offered yet): the applet leaves quietly when the panel is gone
-(logout); before, reporting the lost display on the closed log pipe aborted it, with a core dump each time.

@@ -1,0 +1,13 @@
+[SddmGreeterTheme]
+Name=mesmer-login-sddm-theme
+Description=Mesmerize login screen: the desktop's live wallpaper and glass clock
+Author=Keyitdev (sddm-astronaut-theme), changed for Mesmerize
+Website=https://github.com/Keyitdev/sddm-astronaut-theme
+License=GPL-3.0-or-later
+Type=sddm-theme
+Version=0.1.0
+ConfigFile=theme.conf
+MainScript=Main.qml
+Theme-Id=mesmer-login-sddm-theme
+Theme-API=2.0
+QtVersion=6

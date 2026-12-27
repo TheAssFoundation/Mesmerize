@@ -1,0 +1,7 @@
+[Unit]
+Description=Back to the previous login screen, because the Mesmerize one did not work
+Documentation=file:///usr/share/doc/mesmer-login-sddm-theme/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mesmer-login fallback
