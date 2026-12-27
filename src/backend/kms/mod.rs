@@ -439,6 +439,11 @@ impl State {
         }
         // active drm, resume leases
         for device in backend.drm_devices.values_mut() {
+            if crate::backend::render::reveal::is_greeter() {
+                for surface in device.inner.surfaces.values() {
+                    surface.release();
+                }
+            }
             if let Err(err) = device.drm.lock().activate(true) {
                 error!(?err, "Failed to resume drm device");
                 continue;
@@ -1283,6 +1288,10 @@ impl KmsGuard<'_> {
                                 .with_context(|| "Failed to create renderer")?;
 
                             let mut elements = DrmOutputRenderElements::default();
+                            // the login screen's picture stays until the wallpaper goes on
+                            if crate::backend::render::reveal::hold(&surface.output).is_some() {
+                                elements.leave_alone(crtc);
+                            }
                             for (crtc, output) in output_map.iter() {
                                 if hdr::engaged(output) {
                                     elements.add_output(crtc, hdr::BLACK, Vec::new());
@@ -1503,6 +1512,12 @@ impl KmsGuard<'_> {
                         &shell,
                     )
                     .context("Failed to switch primary-plane scanout flags")?;
+
+                // It draws every display, which would take the login screen's picture away. The next change of a
+                // display's settings does it.
+                if output_map.values().any(|output| crate::backend::render::reveal::hold(output).is_some()) {
+                    continue;
+                }
 
                 let mut elements = DrmOutputRenderElements::default();
                 for (crtc, output) in output_map.iter() {

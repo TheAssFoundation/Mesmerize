@@ -2442,7 +2442,7 @@ impl Shell {
     }
 
     pub fn animations_going(&self) -> bool {
-        self.workspaces.sets.values().any(|set| {
+        crate::backend::render::reveal::going() || self.workspaces.sets.values().any(|set| {
             set.previously_active
                 .as_ref()
                 .is_some_and(|(_, delta)| delta.is_animating())

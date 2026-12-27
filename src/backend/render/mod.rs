@@ -97,6 +97,7 @@ pub mod element;
 pub mod glass;
 pub mod materials;
 pub mod pointer_glass;
+pub mod reveal;
 pub mod shadow;
 pub mod wayland;
 use self::element::{AsGlowRenderer, CosmicElement};
@@ -516,6 +517,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         ],
     )?;
     let blur_shaders = BlurShaders::compile(renderer)?;
+    let reveal_shader = reveal::going().then(|| reveal::RevealShader::compile(renderer));
 
     let egl_context = renderer.egl_context();
     egl_context
@@ -540,6 +542,9 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         .user_data()
         .insert_if_missing(|| ShadowShader(shadow_shader));
     egl_context.user_data().insert_if_missing(|| blur_shaders);
+    if let Some(shader) = reveal_shader {
+        egl_context.user_data().insert_if_missing(|| shader);
+    }
     egl_context
         .user_data()
         .insert_if_missing(MaterialShaders::default);
@@ -841,6 +846,15 @@ where
         &mut |elem| elements.push(elem),
     );
 
+    // right after a login: everything under the pointer appears from behind the login screen's wallpaper and clock
+    let mut under = None;
+    if element_filter != ElementFilter::ExcludeWorkspaceOverview
+        && let Some((over, on_wallpaper)) = reveal::elements(renderer, output)
+    {
+        elements.push(CosmicElement::Reveal(over));
+        under = Some(on_wallpaper);
+    }
+
     let shell = shell.read();
     let overview = shell.overview_mode();
     let (resize_mode, resize_indicator) = shell.resize_mode();
@@ -982,6 +996,12 @@ where
                 let _auto_hdr = auto_hdr::OwnerGuard::layer(
                     layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background,
                 );
+                let is_clock = layer.namespace() == glass::CLOCK;
+                if (is_clock || layer.layer() == smithay::wayland::shell::wlr_layer::Layer::Background)
+                    && let Some(under) = under.take()
+                {
+                    elements.push(CosmicElement::Reveal(under));
+                }
                 let mut geometry = layer.geometry().as_global();
                 geometry.loc += location;
                 let geometry = geometry.to_local(output).as_logical();
@@ -1000,6 +1020,19 @@ where
                     .get::<OutputId>()
                     .map(|id| id.namespace_for_workspace(workspace_idx))
                     .unwrap_or(workspace_idx);
+
+                if is_clock {
+                    let clock = with_states(layer.wl_surface(), |states| {
+                        BlurElement::clock(renderer, states, geometry.to_f64(), scale, blur_strength.max(1))
+                    });
+                    if let Ok(Some(clock)) = clock {
+                        let elem: SurfaceRenderElement<R> = clock.into();
+                        elements.extend(
+                            crop_to_output(NamespacedElement::new(elem, namespace).into()).map(Into::into),
+                        );
+                    }
+                    return ControlFlow::Continue(());
+                }
 
                 push_render_elements_from_surface_tree(
                     renderer,

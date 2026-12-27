@@ -20,7 +20,7 @@ use crate::{
     utils::{
         geometry::*,
         prelude::OutputExt,
-        quirks::{BACKDROP_NAMESPACES, WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
+        quirks::{backdrop_order, WORKSPACE_OVERVIEW_NAMESPACE, workspace_overview_is_open},
     },
     wayland::protocols::{session_lock_layer::layer_show_on_lock, workspace::WorkspaceHandle},
 };
@@ -523,7 +523,7 @@ fn layer_surfaces(
             .rev()
             .map(|s| (s.clone(), layer_map.layer_geometry(s).unwrap()))
             .collect::<Vec<_>>();
-        layers.sort_by_key(|(s, _)| BACKDROP_NAMESPACES.contains(&s.namespace()));
+        layers.sort_by_key(|(s, _)| backdrop_order(s.namespace()));
         layers
     };
 

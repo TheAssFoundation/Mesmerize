@@ -19,7 +19,7 @@ use smithay::{
                 UniformName, UniformType, UniformValue, ffi,
             },
             sync::SyncPoint,
-            utils::{CommitCounter, DamageSet},
+            utils::{CommitCounter, DamageSet, RendererSurfaceStateUserData, import_surface},
         },
     },
     utils::{
@@ -153,6 +153,7 @@ fn draw_uniform_names() -> Vec<UniformName<'static>> {
         ("mat_bake_size", UniformType::_2f),
         ("mat_layer", UniformType::_1f),
         ("glass_mask", UniformType::_1i),
+        ("glass_shadow", UniformType::_1f),
     ]
     .into_iter()
     .map(|(name, ty)| UniformName::new(name, ty))
@@ -449,6 +450,8 @@ pub struct BlurState {
     pub material: Option<Material>,
     /// The mask of the pointer shape last drawn.
     pub mask: Option<u32>,
+    /// The commit of the clock's surface last drawn.
+    pub digits: Option<CommitCounter>,
     pub commit: CommitCounter,
 }
 
@@ -467,6 +470,7 @@ impl Default for BlurState {
             lens: [[0.; 4]; 5],
             material: None,
             mask: None,
+            digits: None,
             commit: CommitCounter::default(),
         }
     }
@@ -601,6 +605,52 @@ impl BlurElement {
         Ok(element)
     }
 
+    /// The clock: `geometry` is that of its surface, whose buffer is the shape of the digits, not a picture (see
+    /// `glass::CLOCK`).
+    pub fn clock<R: ImportAll + AsGlowRenderer>(
+        renderer: &mut R,
+        states: &SurfaceData,
+        geometry: Rectangle<f64, Logical>,
+        output_scale: f64,
+        strength: usize,
+    ) -> Result<Option<Self>, R::Error>
+    where
+        R::TextureId: Clone + 'static,
+    {
+        import_surface(renderer, states)?;
+        let context = renderer.context_id();
+        let Some((mask, commit)) = states.data_map.get::<RendererSurfaceStateUserData>().and_then(|data| {
+            let data = data.lock().unwrap();
+            Some((data.texture(context)?.clone(), data.current_commit()))
+        }) else {
+            return Ok(None);
+        };
+        let gl_context = renderer.glow_renderer().context_id();
+        let Some(mask) = R::tex_to_gl(&gl_context, &mask) else { return Ok(None) };
+        BorrowMut::<GlesRenderer>::borrow_mut(renderer.glow_renderer_mut())
+            .with_context(|gl| unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, mask.tex_id());
+                texture_parameters(gl, ffi::LINEAR, ffi::CLAMP_TO_EDGE);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            })
+            .map_err(R::from_gles_error)?;
+        let state = states.data_map.get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
+        let mut state = state.lock().unwrap();
+        if state.digits != Some(commit) {
+            state.digits = Some(commit);
+            state.commit.increment();
+        }
+        let region = vec![Rectangle::from_size(geometry.size.to_i32_ceil())];
+        let look = glass::Look::clock(geometry.size.h);
+        let mut element =
+            Self::internal_look(renderer, &mut state, geometry, &region, output_scale, [0; 4], strength, look)?;
+        if let Some(element) = element.as_mut() {
+            element.textures.push(mask);
+            element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
+        }
+        Ok(element)
+    }
+
     pub fn internal<R: ImportAll + AsGlowRenderer>(
         renderer: &mut R,
         state: &mut BlurState,
@@ -664,7 +714,7 @@ impl BlurElement {
         MaterialShaders::keep_only(renderer, glass.material);
         if let Some(material) = glass.material {
             let pixels = Size::from((geo.size.w.ceil() as i32, geo.size.h.ceil() as i32));
-            match MaterialShaders::get(renderer, material, pixels, output_scale, !look.kite) {
+            match MaterialShaders::get(renderer, material, pixels, output_scale, !look.kite && look.text.is_none()) {
                 Some(stone) => {
                     render_shader = stone.program;
                     textures = stone.textures;
@@ -705,6 +755,7 @@ impl BlurElement {
                 },
             ),
             Uniform::new("noise", UniformValue::_1f(NOISE)),
+            Uniform::new("glass_shadow", glass.text_shadow()),
             Uniform::new("mat_noise", UniformValue::_1i(1)),
             Uniform::new("mat_bake0", UniformValue::_1i(2)),
             Uniform::new("mat_bake1", UniformValue::_1i(3)),
@@ -970,7 +1021,7 @@ where
 
 /// Format of the copies of the frame that get blurred: half float where the
 /// frame is, so that what is brighter than SDR white stays so behind the blur.
-fn capture_format() -> Fourcc {
+pub fn capture_format() -> Fourcc {
     if color::target().extended {
         Fourcc::Abgr16161616f
     } else {
@@ -978,7 +1029,7 @@ fn capture_format() -> Fourcc {
     }
 }
 
-fn blit_from_active_fb(
+pub fn blit_from_active_fb(
     frame: &mut GlesFrame<'_, '_>,
     src: Rectangle<f64, Buffer>,
     dst: Rectangle<i32, Physical>,

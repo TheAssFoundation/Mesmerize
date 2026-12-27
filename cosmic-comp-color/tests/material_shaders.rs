@@ -37,6 +37,8 @@ struct Pane {
     pointer: bool,
     /// The pointer is not the arrow: the thickness of the shape in `Gpu::mask`.
     shape: Option<f32>,
+    /// Digits: how many px deep `Gpu::mask` is.
+    text: Option<f32>,
     /// Clear glass (LiquidGL) instead of a material, with this refraction and no colour fringe.
     clear: Option<f32>,
     /// How much of the backdrop above the pane is on the display, in px.
@@ -50,7 +52,7 @@ fn matrix(m: [f32; 9]) -> UniformValue {
 
 impl Pane {
     fn new(material: Option<Material>) -> Self {
-        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, clear: None, above: 1.0e4, magnify: 2.0 }
+        Pane { size: (640, 400), margin: 40, dark: true, refraction: 1.0, view: 0.0, frame: &BT709, material, baked: true, pointer: false, shape: None, text: None, clear: None, above: 1.0e4, magnify: 2.0 }
     }
 
     /// The pane over `backdrop`, which reaches `margin` px further on every side.
@@ -63,11 +65,12 @@ impl Pane {
         let off = DecodeUniforms::OFF;
         // as KITE_GRAIN and KITE_GRAIN_LABRADORITE in glass.rs
         let grain = match self.name() {
+            _ if self.text.is_some() => 1.5,
             _ if !self.pointer => 1.0,
             "labradorite" => 9.0,
             _ => 4.0,
         };
-        let radius = if self.pointer { 0.0 } else { 24.0 };
+        let radius = if self.pointer || self.text.is_some() { 0.0 } else { 24.0 };
         let values = vec![
             ("geo_size", UniformValue::_2f(geo.0, geo.1)),
             ("corner_radius", UniformValue::_4f(radius, radius, radius, radius)),
@@ -75,8 +78,9 @@ impl Pane {
             ("noise", UniformValue::_1f(0.0)),
             ("lens", UniformValue::_4f(self.clear.unwrap_or(0.12 * self.refraction), 0.03, 0.12, if self.clear.is_some() { 0.0 } else { 0.2 })),
             ("lens2", UniformValue::_4f(self.magnify, 0.0, 0.0, m)),
-            ("lens3", UniformValue::_4f(1.0, if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
-            ("lens4", UniformValue::_4f(0.0, 0.0, 0.0, 0.0)),
+            ("lens3", UniformValue::_4f(1.0, if let Some(d) = self.text { 10.0 + d } else if let Some(t) = self.shape { 2.0 + t } else if self.pointer { 1.0 } else { 0.0 }, self.view, grain)),
+            ("lens4", if self.text.is_some() { UniformValue::_4f(0.18, 0.18, 0.18, 0.18) } else { UniformValue::_4f(0.0, 0.0, 0.0, 0.0) }),
+            ("glass_shadow", UniformValue::_1f(0.55)),
             ("lens5", UniformValue::_4f(-1.0e5, -0.5 * geo.1 - self.above, 1.0e5, 1.0e5)),
             ("mat", UniformValue::_4f(self.refraction, 1.0, if self.dark { 1.0 } else { 0.0 }, grain)),
             ("mat_noise", UniformValue::_1i(1)),
@@ -405,6 +409,86 @@ fn the_pointer_is_made_of_every_material() {
             assert!(d.len() > 700 && mean > 0.01, "{}: {} px, {mean}", pane.name(), d.len());
         }
     });
+}
+
+/// The clock's digits are the chosen glass, stand out from what is behind them and have a shadow only close by.
+/// `CLOCK_MAP=FILE` takes them from the clock (`CLOCK_MAP` in mesmer-login's tests), otherwise two bars and a ring stand
+/// in. `CLOCK_PICTURES=DIR` writes them.
+#[test]
+#[ignore = "requires EGL"]
+fn the_clock_is_made_of_every_material() {
+    let _guard = common::lock();
+    let (w, h, deep, mask) = match std::env::var("CLOCK_MAP") {
+        Ok(file) => {
+            let data = std::fs::read(file).unwrap();
+            let size = [0, 4].map(|at| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as i32);
+            let rgba = data[8..].chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+            (size[0], size[1], size[1] as f32 * 0.125 * 0.20 / 0.19, rgba)
+        }
+        Err(_) => {
+            let (w, h, deep) = (600, 200, 26.0f32);
+            let ring = |x: f32, y: f32| ((x - 300.0).hypot(y - 100.0) - 60.0).abs() - 18.0;
+            let far = |x: f32, y: f32| ((x - 100.0).abs() - 18.0).min((x - 480.0).abs() - 18.0).max((y - 100.0).abs() - 70.0).min(ring(x, y));
+            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let rgba: Vec<u8> = (0..w * h)
+                .map(|i| ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5))
+                .flat_map(|(x, y)| {
+                    let n = [far(x + 0.5, y) - far(x - 0.5, y), far(x, y + 0.5) - far(x, y - 0.5)].map(|v| byte(0.5 + 0.5 * v));
+                    [byte(far(x, y).abs() / deep), n[0], n[1], byte(0.5 - far(x, y))]
+                })
+                .collect();
+            (w, h, deep, rgba)
+        }
+    };
+    let count = Gpu::on_every_node(|_, gpu| {
+        for key in std::iter::once(None).chain(Material::all().map(|m| Some(m.key()))) {
+            for flat in [None, Some(0.03), Some(0.97)] {
+                gpu.table = table();
+                gpu.mask = Some((mask.clone(), (w, h)));
+                let pane = Pane {
+                    size: (w, h),
+                    margin: 50,
+                    text: Some(deep),
+                    baked: false,
+                    magnify: 1.33,
+                    clear: key.is_none().then_some(0.0),
+                    ..Pane::new(key.and_then(Material::from_key))
+                };
+                let behind = flat.map_or_else(|| pane.wallpaper(), |g: f32| vec![[g, g, g, 1.0]; ((w + 100) * (h + 100)) as usize]);
+                let picture = pane.draw(gpu, &behind, 1).0;
+                let (mut stands, mut body) = (0, 0);
+                for (i, (p, b)) in picture.iter().zip(&behind).enumerate() {
+                    assert!(p.iter().all(|c| c.is_finite()), "{key:?}");
+                    let (x, y) = (i as i32 % (w + 100) - 50, i as i32 / (w + 100) - 50);
+                    let inside = (0..w).contains(&x) && (0..h).contains(&y);
+                    let m = if inside { &mask[((y * w + x) * 4) as usize..][..4] } else { &[255, 128, 128, 0] };
+                    if m[3] == 255 {
+                        assert!(p[3] > 0.99, "{key:?}: a hole at {x}, {y}: {}", p[3]);
+                        let apart = luminance([0, 1, 2, 3].map(|i| p[i])).powf(1.0 / 2.2) - luminance(*b).powf(1.0 / 2.2);
+                        (body, stands) = (body + 1, stands + usize::from(apart.abs() > 0.12));
+                    } else if !inside {
+                        assert_eq!(*p, [0.0; 4], "{key:?} at {x}, {y}");
+                    } else if m[3] == 0 {
+                        assert!(p[..3].iter().all(|c| *c < 0.004) && p[3] < 0.56, "{key:?}: not a shadow at {x}, {y}: {p:?}");
+                    }
+                }
+                let part = stands as f32 / body as f32;
+                if let Some(flat) = flat {
+                    println!("{key:?} on {flat}: {:.0} % of the digits stand out", 100.0 * part);
+                    assert!(part > 0.10, "{key:?} on {flat}: {part}");
+                }
+                if let Ok(dir) = std::env::var("CLOCK_PICTURES") {
+                    let mut out = format!("P6\n{} {}\n255\n", w + 100, h + 100).into_bytes();
+                    for (p, b) in picture.iter().zip(&behind) {
+                        out.extend((0..3).map(|i| ((p[i] + b[i] * (1.0 - p[3])).clamp(0.0, 1.0) * 255.0).round() as u8));
+                    }
+                    let on = flat.map_or("wallpaper", |g| if g > 0.5 { "bright" } else { "dark" });
+                    std::fs::write(format!("{dir}/{}-{on}.ppm", key.unwrap_or("liquid")), out).unwrap();
+                }
+            }
+        }
+    });
+    assert!(count > 0);
 }
 
 /// The pictures of the X cursor file `data` whose nominal size is `size`: width, hot spot and B, G, R, A bytes.

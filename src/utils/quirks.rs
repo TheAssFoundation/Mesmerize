@@ -10,6 +10,16 @@ use smithay::{
 /// wallpaper hides a video wallpaper, and the invisible icon surface takes the clicks meant for desktop widgets.
 pub const BACKDROP_NAMESPACES: [&str; 2] = ["wallpaper", "cosmic-files-applet"];
 
+/// How far down on its own layer a layer surface is, whoever was started last: the backdrops beneath the others, and
+/// the clock, which is as good as painted on the wallpaper, beneath those.
+pub fn backdrop_order(namespace: &str) -> u8 {
+    if namespace == crate::backend::render::glass::CLOCK {
+        2
+    } else {
+        u8::from(BACKDROP_NAMESPACES.contains(&namespace))
+    }
+}
+
 /// Layer shell namespace used by `cosmic-workspaces`
 // TODO: Avoid special case, or add protocol to expose required behavior
 pub const WORKSPACE_OVERVIEW_NAMESPACE: &str = "cosmic-workspace-overview";

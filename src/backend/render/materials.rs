@@ -234,9 +234,9 @@ const STAGE: &str = r"    {
             // The pointer is small: its rim takes up more of it, and the grain is finer.
             vec4 shape = pointer_shape(local, geo_size);
             // a thin stroke has the rim of the arrow, not one as thick as itself
-            box = vec3(-shape.x / pointer_thickness(), shape.yz);
+            box = vec3(glass_text() ? -shape.x : -shape.x / pointer_thickness(), shape.yz);
             clip = shape.w;
-            size *= 3.0;
+            size = glass_text() ? vec2(4.5 * (lens3.y - 10.0)) : 3.0 * size;
         } else {
             box = mat_box(p, 0.5 * geo_size, corner_radius);
         }

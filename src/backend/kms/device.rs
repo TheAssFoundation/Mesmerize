@@ -946,6 +946,10 @@ impl LockedDevice<'_> {
                     Some((output, true)) => Some(output),
                     None => None,
                 };
+                // the login screen's picture: this frame would be empty
+                if output.is_some_and(|o| crate::backend::render::reveal::hold(o).is_some()) {
+                    continue;
+                }
                 let hdr = output.is_some_and(super::hdr::engaged);
                 let elements = match output.filter(|_| !hdr) {
                     Some(output) => output_elements(

@@ -179,6 +179,8 @@ pub struct SurfaceThreadState {
     retest_automatic: bool,
     frame_flags: FrameFlags,
     compositor: Option<GbmDrmOutput>,
+    /// The login screen's output after it lost the display: its last frame stays there while this lives.
+    kept: Option<GbmDrmOutput>,
 
     state: QueueState,
     paused: bool,
@@ -282,6 +284,7 @@ impl QueueState {
 #[derive(Debug)]
 pub enum ThreadCommand {
     Suspend(SyncSender<()>),
+    Release(SyncSender<()>),
     Pause(SyncSender<()>),
     Unpause(SyncSender<()>),
     Resume {
@@ -601,6 +604,13 @@ impl Surface {
         let _ = rx.recv();
     }
 
+    /// Let go of what `suspend` kept on the display, before the display is used again.
+    pub fn release(&self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let _ = self.thread_command.send(ThreadCommand::Release(tx));
+        let _ = rx.recv();
+    }
+
     pub fn pause(&self) {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let _ = self.thread_command.send(ThreadCommand::Pause(tx));
@@ -739,6 +749,7 @@ fn surface_thread(
         target_node,
         active,
         compositor: None,
+        kept: None,
         frame_flags: FrameFlags::DEFAULT,
         vrr_mode: AdaptiveSync::Disabled,
         retest_automatic: false,
@@ -786,6 +797,10 @@ fn surface_thread(
         .handle()
         .insert_source(thread_receiver, move |command, _, state| match command {
             Event::Msg(ThreadCommand::Suspend(tx)) => state.suspend(tx),
+            Event::Msg(ThreadCommand::Release(tx)) => {
+                state.kept = None;
+                let _ = tx.send(());
+            }
             Event::Msg(ThreadCommand::Pause(sync)) => {
                 state.pause();
                 let _ = sync.send(());
@@ -938,7 +953,8 @@ fn surface_thread(
 impl SurfaceThreadState {
     fn suspend(&mut self, tx: SyncSender<()>) {
         self.active.store(false, Ordering::SeqCst);
-        let _ = self.compositor.take();
+        // Dropping this takes its last frame off the display. The login screen's stays: the desktop goes on from it.
+        self.kept = self.compositor.take().filter(|_| crate::backend::render::reveal::is_greeter());
         // the colour state lived in the surface that was just dropped
         self.hdr = HdrThreadState::default();
         hdr::set_engaged(&self.output, None, false);
@@ -1549,6 +1565,10 @@ impl SurfaceThreadState {
         let token = self
             .loop_handle
             .insert_source(timer, move |_time, _, state| {
+                // right after a login: what is on the display stays until there is something to go on with
+                if let Some(wait) = crate::backend::render::reveal::hold(&state.output) {
+                    return TimeoutAction::ToDuration(wait);
+                }
                 if let Err(err) = state.redraw(estimated_presentation) {
                     let name = state.output.name();
                     warn!(?name, "Failed to submit rendering: {:?}", err);

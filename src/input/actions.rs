@@ -51,6 +51,15 @@ impl State {
         pattern: shortcuts::Binding,
         direction: Option<Direction>,
     ) {
+        // Nobody has logged in: no shortcut may start or end anything (or show a window of someone's).
+        if crate::backend::render::reveal::is_greeter()
+            && !matches!(
+                action,
+                Action::Shortcut(shortcuts::Action::System(shortcuts::action::System::InputSourceSwitch))
+            )
+        {
+            return;
+        }
         // TODO: Detect if started from login manager or tty, and only allow
         // `Terminate` if it will return to login manager.
         if (self.common.shell.read().session_lock.is_some()

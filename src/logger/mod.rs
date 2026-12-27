@@ -31,6 +31,8 @@ pub fn init_logger() -> Result<()> {
         .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap())
         // HDR state changes are rare and worth having in a release build's journal.
         .add_directive(Directive::from_str("cosmic_comp::hdr=info").unwrap())
+        // How the desktop took over from the login screen: a few lines per login.
+        .add_directive(Directive::from_str("cosmic_comp::backend::render::reveal=info").unwrap())
         // VRR desktop pacing: its limits per mode, and the optional summary of
         // the paced frames (MESMERIZE_VRR_GLIDE_LOG=1).
         .add_directive(Directive::from_str("cosmic_comp::vrr=info").unwrap())

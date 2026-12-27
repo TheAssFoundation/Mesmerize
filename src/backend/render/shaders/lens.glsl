@@ -19,8 +19,8 @@
         vec2 base;
         vec2 bend;
         if (lens3.y > 0.5) {
-            // the pointer is small: the whole body bends, strongest at the rim
-            float across = pointer_thickness() * short_side;
+            // the pointer is small: the whole body bends, strongest at the rim; so do the strokes of a digit
+            float across = glass_text() ? 1.6 * (lens3.y - 10.0) : pointer_thickness() * short_side;
             float edge = 1.0 - smoothstep(0.0, 0.42 * across, kite_d);
             base = lens_magnify(p, b, 1.0e6);
             bend = kite_n * edge * max(lens.x, 0.12) * 2.2 * across;

@@ -153,6 +153,7 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
     // setup logger
     logger::init_logger()?;
     info!("Cosmic starting up!");
+    backend::render::reveal::start();
 
     profiling::register_thread!("Main Thread");
     #[cfg(feature = "profile-with-tracy")]

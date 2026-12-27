@@ -74,6 +74,14 @@ pub struct Glass {
     pub widget_radius: u8,
 }
 
+/// The layer-shell namespace of the clock (`mesmer-login clock`). Its buffer is not a picture but the shape of its digits,
+/// as `glass_mask` in glass_uniforms.glsl wants it: the glass is cut to it.
+pub const CLOCK: &str = "mesmer-clock";
+/// How deep the clock's mask is where it is 1, as a part of its surface's height: `DEPTH` * `SIZE` / `HEIGHT` there.
+const TEXT_DEPTH: f32 = 0.125 * 0.20 / 0.19;
+/// The grain of a stone on the clock's digits.
+const TEXT_GRAIN: f32 = 1.5;
+
 /// The cursor theme whose pointer is glass: the Mesmerize default.
 pub const KITE_THEME: &str = "MineralKiteMesh";
 
@@ -86,6 +94,8 @@ pub struct Look {
     pub kite: bool,
     /// The pointer is not the arrow: its outline is in a mask, and it is this thick (`pointer_glass::Mask`).
     pub mask: Option<f32>,
+    /// Digits, whose shape is in a mask that is this many logical px deep.
+    pub text: Option<f32>,
 }
 
 impl Look {
@@ -95,7 +105,12 @@ impl Look {
         Look { tint: [rgba[0] * a, rgba[1] * a, rgba[2] * a, a], ..Look::default() }
     }
 
-    pub const KITE: Look = Look { tint: [0.0; 4], kite: true, mask: None };
+    pub const KITE: Look = Look { tint: [0.0; 4], kite: true, mask: None, text: None };
+
+    /// The clock's digits, on a surface `height` high.
+    pub fn clock(height: f64) -> Self {
+        Look { tint: [0.18, 0.18, 0.18, 0.18], text: Some(height as f32 * TEXT_DEPTH), ..Look::default() }
+    }
 }
 
 /// How much of the pointer image's body stays when the body is clear glass.
@@ -168,6 +183,12 @@ impl Glass {
         self.shadow * self.reveal
     }
 
+    /// The shadow around the clock's digits: also without shadows elsewhere there is a little, or they are lost on
+    /// something bright.
+    pub fn text_shadow(&self) -> f32 {
+        0.25 + 0.30 * self.shadow
+    }
+
     /// Whether this glass moves by itself.
     pub fn sweeping(&self) -> bool {
         self.sweep && self.material.is_some_and(|material| material.key() == "labradorite")
@@ -177,6 +198,7 @@ impl Glass {
     pub fn uniforms3(&self, look: Look) -> [f32; 4] {
         let view = if self.sweeping() { view_angle(sweep_time()) } else { 0.0 };
         let shape = match look.mask {
+            _ if look.text.is_some() => 10.0 + look.text.unwrap_or_default(),
             Some(thickness) if look.kite => 2.0 + thickness.clamp(0.0, 1.0),
             _ if look.kite => 1.0,
             _ => 0.0,
@@ -193,12 +215,13 @@ impl Glass {
 
     /// The pointer has the material of all glass; where that is plain blur it is the lens.
     pub fn for_look(self, look: Look) -> Self {
-        if look.kite && self.material.is_none() { Glass { lens: true, ..self } } else { self }
+        if (look.kite || look.text.is_some()) && self.material.is_none() { Glass { lens: true, ..self } } else { self }
     }
 
     /// How much finer than on a panel the grain of the stone is.
     fn grain(&self, look: Look) -> f32 {
         match self.material {
+            Some(_) if look.text.is_some() => TEXT_GRAIN,
             _ if !look.kite => 1.0,
             Some(material) if material.key() == "labradorite" => KITE_GRAIN_LABRADORITE,
             _ => KITE_GRAIN,

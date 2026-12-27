@@ -3,8 +3,8 @@
 // the blurred copy reaches past the surface.
 uniform vec4 lens;
 uniform vec4 lens2;
-// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer, 2 to 3: glass_mask), view angle of the stone, how much
-// finer its grain is.
+// lens3: reveal (opacity of the glass layer), shape (1: the kite pointer, 2 to 3: glass_mask, from 10: the clock's digits, in
+// glass_mask, 10 less px deep where that is 1), view angle of the stone, how much finer its grain is.
 uniform vec4 lens3;
 // lens4: tint over the blurred backdrop, premultiplied.
 uniform vec4 lens4;
@@ -46,16 +46,48 @@ vec4 pointer_mask(vec2 q, vec2 size) {
     return texture2D(glass_mask, uv) * vec4(1.0, 1.0, 1.0, in_picture.x * in_picture.y);
 }
 
-// The pointer shape at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
+// How dark the shadow around the digits is.
+uniform float glass_shadow;
+
+bool glass_text() {
+    return lens3.y > 9.5;
+}
+
+// The pointer shape, or the digits, at `q`: distance inside its outline, outward normal, how much of the pixel it covers.
 vec4 pointer_shape(vec2 q, vec2 size) {
     vec4 mask = pointer_mask(q, size);
     if (lens3.y < 1.5) return vec4(kite_shape(q, size), mask.a);
-    return vec4(mask.r * 0.5 * min(size.x, size.y), 2.0 * mask.gb - 1.0, mask.a);
+    return vec4(mask.r * (glass_text() ? lens3.y - 10.0 : 0.5 * min(size.x, size.y)), 2.0 * mask.gb - 1.0, mask.a);
+}
+
+// The edge of the digits over their body `color` (premultiplied), lit from above on the left, and the shadow around them.
+// On something bright the edge is dark instead.
+vec4 text_finish(vec4 color, vec2 q, vec2 size, vec4 behind) {
+    float deep = lens3.y - 10.0;
+    vec4 mask = pointer_mask(q, size);
+    vec2 n = 2.0 * mask.gb - 1.0;
+    float inside = mask.r * deep;
+    float line = max(0.045 * deep, 1.0);
+    float lit = dot(n, normalize(vec2(-0.55, -0.85)));
+    float edge = 1.0 - smoothstep(0.6 * line, 1.8 * line, inside);
+    float slope = 1.0 - smoothstep(0.0, 0.42 * deep, inside);
+    float lum = dot(behind.rgb / max(behind.a, 0.02), vec3(0.2126, 0.7152, 0.0722));
+    float on_bright = smoothstep(0.55, 0.85, lum);
+    float light = edge * (0.34 + 0.62 * lit * lit) * (1.0 - 0.55 * on_bright) + 0.20 * slope * slope * max(lit, 0.0);
+    float dark = 0.42 * edge * on_bright + 0.16 * slope * slope * max(-lit, 0.0);
+    color = mix(color, vec4(0.0, 0.0, 0.0, 1.0) * mask.a, dark);
+    color = mix(color, vec4(1.0) * mask.a, clamp(light, 0.0, 1.0));
+    // the mask outside: how far away the digits are; from a little higher up, as if lit from there
+    vec4 above = pointer_mask(q - vec2(0.0, 0.12 * deep), size);
+    float near = above.a > 0.5 ? 1.0 : 1.0 - above.r;
+    float shadow = glass_shadow * near * near * near;
+    return color + vec4(0.0, 0.0, 0.0, shadow) * (1.0 - color.a);
 }
 
 // The pointer's outline over its body `color` (premultiplied): dark, and bright where `behind` is dark, or a dark
 // stone would be lost there. In 24ths of the picture, as `outline` in pointer_glass.rs.
 vec4 pointer_outline(vec4 color, vec2 q, vec2 size, vec4 behind) {
+    if (glass_text()) return text_finish(color, q, size, behind);
     vec4 mask = pointer_mask(q, size);
     float inside = 12.0 * mask.r;
     float lum = dot(behind.rgb / max(behind.a, 0.02), vec3(0.2126, 0.7152, 0.0722));
