@@ -1,7 +1,7 @@
 //! Device-wide synchronization helpers
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     marker::PhantomData,
     os::fd::AsFd,
@@ -931,6 +931,7 @@ where
     R::Error: Send + Sync + 'static,
 {
     render_elements: HashMap<crtc::Handle, (Vec<E>, Color32F)>,
+    left_alone: HashSet<crtc::Handle>,
     _renderer: PhantomData<R>,
 }
 
@@ -945,6 +946,7 @@ where
     pub fn new() -> Self {
         DrmOutputRenderElements {
             render_elements: HashMap::new(),
+            left_alone: HashSet::new(),
             _renderer: PhantomData,
         }
     }
@@ -954,6 +956,7 @@ where
     pub fn with_capacity(cap: usize) -> Self {
         DrmOutputRenderElements {
             render_elements: HashMap::with_capacity(cap),
+            left_alone: HashSet::new(),
             _renderer: PhantomData,
         }
     }
@@ -992,6 +995,12 @@ where
             .insert(*crtc, (elements.into_iter().collect(), clear_color));
     }
 
+    /// Do not draw to `crtc`: what is on it now, from whoever had the display before, stays until the first frame
+    /// the caller submits. That frame is then also the first one that can fail for lack of bandwidth.
+    pub fn leave_alone(&mut self, crtc: &crtc::Handle) {
+        self.left_alone.insert(*crtc);
+    }
+
     fn submit_composited_frame<A, F, U, G>(
         &self,
         compositor: &mut DrmCompositor<A, F, U, G>,
@@ -1011,6 +1020,9 @@ where
         G: AsFd + std::clone::Clone + 'static,
         U: 'static,
     {
+        if self.left_alone.contains(&compositor.crtc()) {
+            return Ok(());
+        }
         let (elements, clear_color) = self
             .render_elements
             .get(&compositor.crtc())
