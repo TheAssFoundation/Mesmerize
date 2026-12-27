@@ -2,19 +2,19 @@
 # The compositor and the settings page are in mesmerize-cosmic-hdr and work without this (the switches are then greyed out).
 # Build from a local clone: MESMERIZE_REPO=file:///path/to/Mesmerize makepkg
 pkgname=mesmerize-auto-fsr
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
-pkgdesc='Mesmerize: AMD FSR 4 for fullscreen games and video, in the compositor'
+pkgdesc='Mesmerize: AMD FSR 4 for fullscreen games and video, and frame generation, in the compositor'
 arch=('x86_64')
 url='https://github.com/TheAssFoundation/Mesmerize'
 license=('MIT' 'LicenseRef-AMD-FidelityFX-SDK')
 depends=('gcc-libs' 'glibc' 'libdrm' 'openssl' 'spirv-tools' 'vulkan-icd-loader' 'vulkan-driver')
-optdepends=('mesmerize-cosmic-hdr>=1.12.0+hdr1.mz30: the desktop that uses it')
+optdepends=('mesmerize-cosmic-hdr>=1.12.0+hdr1.mz40: the desktop that uses it')
 makedepends=('cmake' 'git' 'python' 'shaderc' 'vulkan-headers')
 # AMD's library is signed and installed exactly as AMD made it.
 options=('!strip' '!debug' '!lto')
 _fsr=https://raw.githubusercontent.com/TheAssFoundation/fsr4-unreal-linux/e4d51867123167c802f38fe376fa3b533bc8a1bd
-source=("mesmerize::git+${MESMERIZE_REPO:-$url.git}#commit=81cf4e2c9a59b65ddf43234fc567798aa7427f1d"
+source=("mesmerize::git+${MESMERIZE_REPO:-$url.git}#commit=aa7bc95d552d3e7976ef75167d391ea21e8e1e2f"
         'ffx-vk-linux::git+https://github.com/DuIslingr/ffx-vk-linux.git#commit=e1d5a415ed78dd5db7c6d00258d06acccb424307'
         'spirv-headers::git+https://github.com/KhronosGroup/SPIRV-Headers.git#commit=fb1379425b16e58dcbdda7be0f8604a7f5cdce78'
         "$_fsr/Native/ffx-vk-linux-rdna4.patch"

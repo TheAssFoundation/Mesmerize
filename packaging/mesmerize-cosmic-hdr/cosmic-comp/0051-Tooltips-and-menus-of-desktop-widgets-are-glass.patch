@@ -1,0 +1,70 @@
+From 9a7f1f4f1c3ba08e7af07e0ffc68c3dd1982031a Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:41:26 -0500
+Subject: [PATCH] Tooltips and menus of desktop widgets are glass
+
+Assisted-by: Claude
+---
+ src/backend/render/glass.rs |  2 ++
+ src/backend/render/mod.rs   | 32 +++++++++++++++++++++++++++++++-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 138a82ba8..f4e4bea6f 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -77,6 +77,8 @@ pub struct Glass {
+ /// The layer-shell namespace of the clock (`mesmer-login clock`). Its buffer is not a picture but the shape of its digits,
+ /// as `glass_mask` in glass_uniforms.glsl wants it: the glass is cut to it.
+ pub const CLOCK: &str = "mesmer-clock";
++/// Corners of the tooltips and menus of widgets, as `widgets/eww/eww.scss` draws their edge.
++pub const WIDGET_POPUP_RADIUS: i32 = 12;
+ /// How deep the clock's mask is where it is 1, as a part of its surface's height: `DEPTH` * `SIZE` / `HEIGHT` there.
+ const TEXT_DEPTH: f32 = 0.125 * 0.20 / 0.19;
+ /// The grain of a stone on the clock's digits.
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 8cfefbd0b..ac4c825b5 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -999,7 +999,37 @@ where
+                         )
+                     },
+                     None,
+-                )
++                );
++
++                // Mesmerize: tooltips and menus of desktop widgets are glass like the widgets
++                if glass::current().is_widget(layer.namespace()) {
++                    let geometry = geometry.to_local(output).as_logical();
++                    let radii = if radii == [0; 4] {
++                        [(geometry.size.h / 2).clamp(0, glass::WIDGET_POPUP_RADIUS) as u8; 4]
++                    } else {
++                        radii
++                    };
++                    let tint = theme.cosmic().background(true).base;
++                    let look = glass::Look::tinted([tint.red, tint.green, tint.blue, tint.alpha]);
++                    let forced = with_states(popup.wl_surface(), |states| {
++                        BlurElement::forced(
++                            renderer,
++                            states,
++                            geometry.to_f64(),
++                            scale,
++                            radii,
++                            blur_strength,
++                            look,
++                        )
++                    });
++                    if let Ok(Some(blur)) = forced {
++                        let elem: SurfaceRenderElement<R> = blur.into();
++                        elements.extend(
++                            crop_to_output(NamespacedElement::new(elem, namespace).into())
++                                .map(Into::into),
++                        );
++                    }
++                }
+             }
+             Stage::LayerSurface {
+                 layer,
+-- 
+2.98.0
+

@@ -141,10 +141,28 @@
   background-color: white;
 }
 
+/* Tooltips and menus: the desktop draws the same glass behind them as behind the cards. */
+tooltip,
+.tray menu {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 12px;
+  background-color: transparent;
+  color: white;
+}
+
+/* GTK gives the padding to what is inside, not to the tooltip itself */
+tooltip label {
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
 .tray menu {
   padding: 6px;
-  border-radius: 12px;
-  background-color: #26282c;
+}
+
+tooltip label,
+.tray menu label {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
 .tray menuitem {

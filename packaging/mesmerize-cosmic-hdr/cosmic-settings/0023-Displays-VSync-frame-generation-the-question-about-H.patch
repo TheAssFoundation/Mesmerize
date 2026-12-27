@@ -1,0 +1,622 @@
+From 85475a3080afa6747ea26ded3baf35a8fb0e952c Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:41:26 -0500
+Subject: [PATCH] Displays: VSync, frame generation; the question about HDR is
+ asked by cosmic-osd
+
+Assisted-by: Claude
+---
+ cosmic-hdr-applet/src/app.rs                  |  36 ------
+ cosmic-hdr-applet/src/strings.rs              |   8 --
+ cosmic-settings/src/pages/display/auto_fsr.rs |  17 ++-
+ cosmic-settings/src/pages/display/hdr.rs      |   5 -
+ cosmic-settings/src/pages/display/mod.rs      | 110 ++++++++----------
+ cosmic-settings/src/pages/display/tearing.rs  |  48 --------
+ cosmic-settings/src/pages/display/vsync.rs    |  48 ++++++++
+ i18n/en/cosmic_settings.ftl                   |  12 +-
+ 8 files changed, 115 insertions(+), 169 deletions(-)
+ delete mode 100644 cosmic-settings/src/pages/display/tearing.rs
+ create mode 100644 cosmic-settings/src/pages/display/vsync.rs
+
+diff --git a/cosmic-hdr-applet/src/app.rs b/cosmic-hdr-applet/src/app.rs
+index c4a79ef0e..591afbf75 100644
+--- a/cosmic-hdr-applet/src/app.rs
++++ b/cosmic-hdr-applet/src/app.rs
+@@ -36,8 +36,6 @@ pub struct App {
+     outputs: Result<HdrOutputs, String>,
+     /// The SDR brightness being dragged, per connector; saved on release.
+     dragging: HashMap<Target, u32>,
+-    /// HDR was switched and waits for an answer.
+-    trial: Option<hdr::Trial>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -45,8 +43,6 @@ pub enum Message {
+     /// Re-read the compositor state and the stored settings.
+     Tick,
+     Toggle(Target, bool),
+-    /// Keep what is on trial, or put it back.
+-    Answer(bool),
+     SdrChanged(Target, u32),
+     SdrReleased(Target),
+     OpenSettings,
+@@ -65,7 +61,6 @@ impl App {
+     /// Reads the compositor state and the stored settings.
+     fn read(&mut self) {
+         self.state = hdr::load_state();
+-        self.trial = hdr::trial();
+         self.dragging
+             .retain(|target, _| target.current(self.state.as_ref()).is_some());
+         match hdr::load() {
+@@ -191,29 +186,6 @@ impl App {
+             }
+         }
+ 
+-        if let Some(trial) = self
+-            .trial
+-            .as_ref()
+-            .filter(|trial| trial.connector == target.connector)
+-        {
+-            block = block
+-                .push(widget::text::body(strings::keep_question(
+-                    trial.seconds_left,
+-                )))
+-                .push(
+-                    widget::Row::new()
+-                        .spacing(space.space_xs)
+-                        .push(
+-                            widget::button::suggested(strings::KEEP)
+-                                .on_press(Message::Answer(true)),
+-                        )
+-                        .push(
+-                            widget::button::standard(strings::PUT_BACK)
+-                                .on_press(Message::Answer(false)),
+-                        ),
+-                );
+-        }
+-
+         if row.refused {
+             block = block.push(widget::text::caption(strings::REFUSED));
+         }
+@@ -243,7 +215,6 @@ impl cosmic::Application for App {
+             state: None,
+             outputs: Ok(HdrOutputs::new()),
+             dragging: HashMap::new(),
+-            trial: None,
+         };
+         app.read();
+         (app, Task::none())
+@@ -263,13 +234,6 @@ impl cosmic::Application for App {
+                 self.read();
+                 return tick_later();
+             }
+-            Message::Answer(keep) => {
+-                if let Err(why) = hdr::answer(keep) {
+-                    tracing::error!(why = why.to_string(), "failed to answer about HDR");
+-                }
+-                self.read();
+-                return tick_later();
+-            }
+             Message::SdrChanged(target, nits) => {
+                 self.dragging.insert(target, nits);
+             }
+diff --git a/cosmic-hdr-applet/src/strings.rs b/cosmic-hdr-applet/src/strings.rs
+index 8c3485863..e6eda9a03 100644
+--- a/cosmic-hdr-applet/src/strings.rs
++++ b/cosmic-hdr-applet/src/strings.rs
+@@ -13,14 +13,6 @@ pub const UNREADABLE: &str = "The stored HDR settings cannot be read, so they ar
+ pub const SDR_BRIGHTNESS: &str = "SDR brightness";
+ pub const DISPLAY_SETTINGS: &str = "Display settings…";
+ 
+-pub const KEEP: &str = "Keep";
+-pub const PUT_BACK: &str = "Put back";
+-
+-/// The question after HDR was switched.
+-pub fn keep_question(seconds: u64) -> String {
+-    format!("Keep this? HDR goes back by itself in {seconds} s.")
+-}
+-
+ /// A brightness value as shown on the slider, e.g. "200 nits".
+ pub fn nits(value: u32) -> String {
+     format!("{value} nits")
+diff --git a/cosmic-settings/src/pages/display/auto_fsr.rs b/cosmic-settings/src/pages/display/auto_fsr.rs
+index 1505920ad..af8102946 100644
+--- a/cosmic-settings/src/pages/display/auto_fsr.rs
++++ b/cosmic-settings/src/pages/display/auto_fsr.rs
+@@ -23,6 +23,8 @@ const PARTS: [(&str, &str); 2] = [
+ pub struct Settings {
+     pub games: bool,
+     pub media: bool,
++    /// Pictures between the pictures of games.
++    pub frames: bool,
+     /// Percent.
+     pub sharpness: u32,
+     /// app id (lower case) -> always (true) or never (false).
+@@ -31,12 +33,12 @@ pub struct Settings {
+ 
+ impl Settings {
+     pub fn on(&self) -> bool {
+-        self.games || self.media
++        self.games || self.media || self.frames
+     }
+ 
+     /// The switches are the user's and stay.
+     pub fn recommended(&self) -> Settings {
+-        Settings { games: self.games, media: self.media, ..Settings::default() }
++        Settings { games: self.games, media: self.media, frames: self.frames, ..Settings::default() }
+     }
+ 
+     pub fn is_recommended(&self) -> bool {
+@@ -79,6 +81,7 @@ fn load_from(config: &cosmic_config::Config) -> Settings {
+     Settings {
+         games: config.get("games").unwrap_or_default(),
+         media: config.get("media").unwrap_or_default(),
++        frames: config.get("frames").unwrap_or_default(),
+         sharpness: config.get::<u32>("sharpness").unwrap_or_default().min(100),
+         apps: config.get("apps").unwrap_or_default(),
+     }
+@@ -88,6 +91,7 @@ fn save_to(config: &cosmic_config::Config, s: &Settings) -> Result<(), cosmic_co
+     config.set("sharpness", s.sharpness)?;
+     config.set("apps", s.apps.clone())?;
+     config.set("games", s.games)?;
++    config.set("frames", s.frames)?;
+     config.set("media", s.media)
+ }
+ 
+@@ -113,7 +117,7 @@ pub fn installed() -> bool {
+ #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+ #[serde(default)]
+ pub struct Status {
+-    /// `active`, `idle`, `native`, `colour`, `own` or `failed`; empty: nothing yet.
++    /// `active`, `idle`, `native`, `fast`, `colour`, `own` or `failed`; empty: nothing yet.
+     pub state: String,
+     pub detail: String,
+     pub app: String,
+@@ -121,6 +125,8 @@ pub struct Status {
+     pub target: (u32, u32),
+     pub gpu_ms: f32,
+     pub memory_mib: u32,
++    /// Pictures a second the game makes and the display is given; `fast`: the display shows.
++    pub frames: (u32, u32),
+ }
+ 
+ pub fn status() -> Status {
+@@ -155,17 +161,18 @@ mod tests {
+     /// The text the compositor's test `the_status_is_what_settings_reads` produces.
+     #[test]
+     fn reads_what_the_compositor_writes() {
+-        let text = "(state:\"active\",detail:\"\",app:\"a \\\"game\\\"\",source:(1920,1080),target:(3840,2160),gpu_ms:6.0,memory_mib:301)";
++        let text = "(state:\"active\",detail:\"\",app:\"a \\\"game\\\"\",source:(1920,1080),target:(3840,2160),gpu_ms:6.0,memory_mib:301,frames:(60,120))";
+         let status: Status = ron::from_str(text).unwrap();
+         assert_eq!((status.state.as_str(), status.app.as_str()), ("active", "a \"game\""));
+         assert_eq!((status.source, status.target, status.gpu_ms), ((1920, 1080), (3840, 2160), 6.0));
++        assert_eq!(status.frames, (60, 120));
+     }
+ 
+     #[test]
+     fn what_is_saved_is_loaded() {
+         let dir = std::env::temp_dir().join(format!("auto-fsr-test-{}", std::process::id()));
+         let config = cosmic_config::Config::with_custom_path(CONFIG_ID, VERSION, dir.clone()).unwrap();
+-        let s = Settings { games: true, media: false, sharpness: 30, apps: BTreeMap::from([("mpv".into(), true)]) };
++        let s = Settings { games: true, media: false, frames: true, sharpness: 30, apps: BTreeMap::from([("mpv".into(), true)]) };
+         save_to(&config, &s).unwrap();
+         assert_eq!(load_from(&config), s);
+         // plain values in the files, as the compositor reads them
+diff --git a/cosmic-settings/src/pages/display/hdr.rs b/cosmic-settings/src/pages/display/hdr.rs
+index bf07eab3c..5aa3363b8 100644
+--- a/cosmic-settings/src/pages/display/hdr.rs
++++ b/cosmic-settings/src/pages/display/hdr.rs
+@@ -411,11 +411,6 @@ pub fn try_enabled(target: &Target, enabled: bool) -> std::io::Result<()> {
+     )
+ }
+ 
+-/// The answer to the question: keep it, or put it back now.
+-pub fn answer(keep: bool) -> std::io::Result<()> {
+-    cosmic_hdr(std::process::Command::new("cosmic-hdr").arg(if keep { "keep" } else { "undo" }))
+-}
+-
+ fn cosmic_hdr(command: &mut std::process::Command) -> std::io::Result<()> {
+     let output = command.stdin(std::process::Stdio::null()).output()?;
+     if output.status.success() {
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 16c2ddcaf..957f472ff 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -6,7 +6,7 @@ mod auto_fsr;
+ mod auto_hdr;
+ mod hdr;
+ mod night;
+-mod tearing;
++mod vsync;
+ // pub mod night_light;
+ 
+ use crate::{app, pages};
+@@ -129,7 +129,7 @@ pub enum Message {
+     /// Mesmerize: a change in the Auto FSR section.
+     AutoFsr(AutoFsrMessage),
+     /// Let fullscreen games tear, or not.
+-    Tearing(bool),
++    Vsync(bool),
+     /// Turn HDR on or off for the active display.
+     Hdr(bool),
+     /// Set the SDR brightness of the active display, in nits.
+@@ -154,8 +154,6 @@ pub enum Message {
+     Night(night::Change),
+     /// Once a second while HDR is on trial.
+     HdrTrial,
+-    /// Keep what is on trial, or put it back.
+-    HdrTrialAnswer(bool),
+     /// `cosmic-hdr calibrate` has ended: the connector it ran for, and what it
+     /// said when it failed.
+     HdrCalibrateResult(String, Arc<Result<(), String>>),
+@@ -223,7 +221,7 @@ pub struct Page {
+     hdr_edited: hdr::Edits,
+     /// The stored HDR settings could not be read: nothing is changed or written.
+     hdr_unreadable: bool,
+-    /// HDR was switched and waits for "Keep".
++    /// HDR was switched and waits for "Keep": cosmic-osd asks, this page only shows what became of it.
+     hdr_trial: Option<hdr::Trial>,
+     /// The live HDR state reported by the compositor, if one is running.
+     hdr_state: Option<hdr::HdrState>,
+@@ -247,8 +245,8 @@ pub struct Page {
+     auto_hdr_windows: BTreeMap<String, bool>,
+     /// The two entries of the content scope dropdown.
+     auto_hdr_scopes: Vec<String>,
+-    /// Fullscreen games may tear.
+-    tearing: bool,
++    /// No program shows more pictures than the display does.
++    vsync: bool,
+     night: night::Settings,
+     night_schedules: Vec<String>,
+     night_times: Vec<String>,
+@@ -258,6 +256,7 @@ pub struct Page {
+ pub enum AutoFsrMessage {
+     Games(bool),
+     Media(bool),
++    Frames(bool),
+     /// Percent.
+     Sharpness(u32),
+     App(String, auto_fsr::Choice),
+@@ -324,7 +323,7 @@ impl Default for Page {
+             auto_hdr: auto_hdr::Settings::default(),
+             auto_hdr_windows: BTreeMap::new(),
+             auto_hdr_scopes: Vec::new(),
+-            tearing: false,
++            vsync: true,
+             night: night::Settings::default(),
+             night_schedules: Vec::new(),
+             night_times: Vec::new(),
+@@ -387,8 +386,8 @@ impl page::Page<crate::pages::Message> for Page {
+             sections.insert(auto_hdr_section()),
+             // Mesmerize: Auto FSR
+             sections.insert(auto_fsr_section()),
+-            // Mesmerize: tearing
+-            sections.insert(tearing_section()),
++            // Mesmerize: VSync
++            sections.insert(vsync_section()),
+         ])
+     }
+ 
+@@ -413,7 +412,7 @@ impl page::Page<crate::pages::Message> for Page {
+         self.reload_hdr();
+         self.hdr_state = hdr::load_state();
+         self.icc_profiles = hdr::load_icc();
+-        self.tearing = tearing::load();
++        self.vsync = vsync::load();
+         self.night = night::load();
+         self.night_schedules = vec![
+             fl!("night-light", "sunset"),
+@@ -652,7 +651,7 @@ impl page::Page<crate::pages::Message> for Page {
+     /// Task.
+     fn dialog(&self) -> Option<Element<'_, pages::Message>> {
+         if self.dialog.is_none() {
+-            return self.hdr_trial_dialog().or_else(|| self.calibrate_dialog());
++            return self.calibrate_dialog();
+         }
+         let element = widget::dialog()
+             .title(fl!("dialog", "title"))
+@@ -848,15 +847,6 @@ impl Page {
+                 }
+             }
+ 
+-            Message::HdrTrialAnswer(keep) => {
+-                if let Err(why) = hdr::answer(keep) {
+-                    tracing::error!(why = why.to_string(), "failed to answer about HDR");
+-                }
+-                self.hdr_trial = hdr::trial();
+-                self.reload_hdr();
+-                return refresh_hdr_state_later();
+-            }
+-
+             Message::HdrSdrBrightness(nits) => {
+                 if let Some(edit) = self.hdr_edit() {
+                     edit.brightness = Some(nits);
+@@ -889,9 +879,9 @@ impl Page {
+                 night::save(&self.night);
+             }
+ 
+-            Message::Tearing(tearing) => {
+-                self.tearing = tearing;
+-                tearing::save(tearing);
++            Message::Vsync(vsync) => {
++                self.vsync = vsync;
++                vsync::save(vsync);
+             }
+ 
+             Message::AutoHdr(change) => {
+@@ -919,6 +909,7 @@ impl Page {
+                 match change {
+                     AutoFsrMessage::Games(on) => settings.games = on,
+                     AutoFsrMessage::Media(on) => settings.media = on,
++                    AutoFsrMessage::Frames(on) => settings.frames = on,
+                     AutoFsrMessage::Sharpness(percent) => settings.sharpness = percent.min(100),
+                     AutoFsrMessage::App(app_id, choice) => settings.choose(&app_id, choice),
+                     AutoFsrMessage::Reset => *settings = settings.recommended(),
+@@ -1180,28 +1171,6 @@ impl Page {
+         matches!(&self.calibration, Some(Calibration::Running(name)) if name == connector)
+     }
+ 
+-    /// HDR was switched: keep it? Whether or not anybody sees this, it goes back when the time is over.
+-    fn hdr_trial_dialog(&self) -> Option<Element<'_, pages::Message>> {
+-        let trial = self.hdr_trial.as_ref()?;
+-        let element = widget::dialog()
+-            .title(fl!("dialog", "title"))
+-            .body(fl!(
+-                "dialog",
+-                "change-prompt",
+-                time = (trial.seconds_left as usize)
+-            ))
+-            .primary_action(
+-                widget::button::suggested(fl!("dialog", "keep-changes"))
+-                    .on_press(pages::Message::Displays(Message::HdrTrialAnswer(true))),
+-            )
+-            .secondary_action(
+-                widget::button::standard(fl!("dialog", "revert-settings"))
+-                    .on_press(pages::Message::Displays(Message::HdrTrialAnswer(false))),
+-            )
+-            .into();
+-        Some(element)
+-    }
+-
+     /// The dialog that says what calibration shows and which keys it takes:
+     /// once it has started, the pattern covers the display.
+     fn calibrate_dialog(&self) -> Option<Element<'_, pages::Message>> {
+@@ -1874,16 +1843,16 @@ pub fn night_light_section() -> Section<crate::pages::Message> {
+         })
+ }
+ 
+-/// The section with the tearing switch.
+-pub fn tearing_section() -> Section<crate::pages::Message> {
++/// The section with the VSync switch.
++pub fn vsync_section() -> Section<crate::pages::Message> {
+     crate::slab!(descriptions {
+-        _title = fl!("tearing");
+-        enable = fl!("tearing", "enable");
+-        enable_desc = fl!("tearing", "enable-desc");
++        _title = fl!("vsync");
++        enable = fl!("vsync", "enable");
++        enable_desc = fl!("vsync", "enable-desc");
+     });
+ 
+     Section::default()
+-        .title(fl!("tearing"))
++        .title(fl!("vsync"))
+         .descriptions(descriptions)
+         .view::<Page>(move |_binder, page, section| {
+             let descriptions = &section.descriptions;
+@@ -1892,7 +1861,7 @@ pub fn tearing_section() -> Section<crate::pages::Message> {
+                 .add(
+                     widget::settings::item::builder(&descriptions[enable])
+                         .description(&descriptions[enable_desc])
+-                        .toggler(page.tearing, Message::Tearing),
++                        .toggler(page.vsync, Message::Vsync),
+                 )
+                 .apply(Element::from)
+                 .map(crate::pages::Message::Displays)
+@@ -2426,6 +2395,8 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+         games_desc = fl!("auto-fsr", "games-desc");
+         media = fl!("auto-fsr", "media");
+         media_desc = fl!("auto-fsr", "media-desc");
++        frames = fl!("auto-fsr", "frames");
++        frames_desc = fl!("auto-fsr", "frames-desc");
+         sharpness = fl!("auto-fsr", "sharpness");
+         method = fl!("auto-fsr", "method");
+         apps = fl!("auto-hdr", "apps");
+@@ -2456,6 +2427,11 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+                     widget::settings::item::builder(&descriptions[media])
+                         .description(&descriptions[media_desc])
+                         .control(switch(settings.media, AutoFsrMessage::Media)),
++                )
++                .add(
++                    widget::settings::item::builder(&descriptions[frames])
++                        .description(&descriptions[frames_desc])
++                        .control(switch(settings.frames, AutoFsrMessage::Frames)),
+                 );
+ 
+             if !ready {
+@@ -2463,16 +2439,18 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+                     text::caption(fl!("auto-fsr", "not-installed")).into(),
+                 ]));
+             } else if settings.on() {
+-                items = items.add(widget::settings::item(
+-                    &descriptions[sharpness],
+-                    auto_hdr_slider(
+-                        0..=100,
+-                        settings.sharpness,
+-                        5,
+-                        fl!("hdr", "percent", value = settings.sharpness),
+-                        |percent| Message::AutoFsr(AutoFsrMessage::Sharpness(percent)),
+-                    ),
+-                ));
++                if settings.games || settings.media {
++                    items = items.add(widget::settings::item(
++                        &descriptions[sharpness],
++                        auto_hdr_slider(
++                            0..=100,
++                            settings.sharpness,
++                            5,
++                            fl!("hdr", "percent", value = settings.sharpness),
++                            |percent| Message::AutoFsr(AutoFsrMessage::Sharpness(percent)),
++                        ),
++                    ));
++                }
+                 let size = |(w, h): (u32, u32)| format!("{w} × {h}");
+                 let numbers = || {
+                     let (app, source, target) = (status.app.clone(), size(status.source), size(status.target));
+@@ -2484,8 +2462,14 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+                         fl!("auto-fsr", "sizes", app = app, source = source, target = target)
+                     }
+                 };
++                let (drawn, shown) = status.frames;
+                 let now = match status.state.as_str() {
++                    "active" if shown > 0 => {
++                        let frames = fl!("auto-fsr", "frames-made", drawn = drawn, shown = shown);
++                        format!("{}\n{}\n{frames}", fl!("auto-fsr", "active"), numbers())
++                    }
+                     "active" => format!("{}\n{}", fl!("auto-fsr", "active"), numbers()),
++                    "fast" => fl!("auto-fsr", "fast", app = status.app.clone(), drawn = drawn, shown = shown),
+                     "idle" => format!("{}\n{}", fl!("auto-fsr", "last"), numbers()),
+                     "native" => fl!("auto-fsr", "native", app = status.app.clone(), target = size(status.target)),
+                     "colour" => fl!("auto-fsr", "colour", app = status.app.clone()),
+diff --git a/cosmic-settings/src/pages/display/tearing.rs b/cosmic-settings/src/pages/display/tearing.rs
+deleted file mode 100644
+index d172f82f9..000000000
+--- a/cosmic-settings/src/pages/display/tearing.rs
++++ /dev/null
+@@ -1,48 +0,0 @@
+-// SPDX-License-Identifier: GPL-3.0-only
+-//! Mesmerize: whether fullscreen games may tear.
+-//!
+-//! The key `tearing` of the cosmic-config entry `net.mesmerize.Display` (v1). The compositor reads it
+-//! half a second later at most (`cosmic-comp/src/backend/kms/tearing.rs`) and decides the rest itself:
+-//! only a fullscreen window that asks for it, and never while a variable refresh rate is in use.
+-
+-use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
+-
+-const CONFIG_ID: &str = "net.mesmerize.Display";
+-const VERSION: u64 = 1;
+-const KEY: &str = "tearing";
+-
+-fn load_from(config: &cosmic_config::Config) -> bool {
+-    config.get(KEY).unwrap_or(false)
+-}
+-
+-pub fn load() -> bool {
+-    cosmic_config::Config::new(CONFIG_ID, VERSION).is_ok_and(|config| load_from(&config))
+-}
+-
+-pub fn save(tearing: bool) {
+-    if let Err(why) = cosmic_config::Config::new(CONFIG_ID, VERSION)
+-        .and_then(|config| config.set(KEY, tearing))
+-    {
+-        tracing::error!(?why, "the tearing setting could not be saved");
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn off_by_default_and_stored_the_way_the_compositor_reads_it() {
+-        let dir = std::env::temp_dir().join(format!("tearing-test-{}", std::process::id()));
+-        let _ = std::fs::remove_dir_all(&dir);
+-        let config = cosmic_config::Config::with_custom_path(CONFIG_ID, VERSION, dir.clone()).unwrap();
+-        assert!(!load_from(&config));
+-        config.set(KEY, true).unwrap();
+-        assert!(load_from(&config));
+-        let file = dir.join("cosmic/net.mesmerize.Display/v1/tearing");
+-        assert_eq!(std::fs::read_to_string(file).unwrap().trim(), "true");
+-        config.set(KEY, false).unwrap();
+-        assert!(!load_from(&config));
+-        let _ = std::fs::remove_dir_all(&dir);
+-    }
+-}
+diff --git a/cosmic-settings/src/pages/display/vsync.rs b/cosmic-settings/src/pages/display/vsync.rs
+new file mode 100644
+index 000000000..c6ee26237
+--- /dev/null
++++ b/cosmic-settings/src/pages/display/vsync.rs
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Mesmerize: whether programs are held at the refresh rate of the display.
++//!
++//! The key `vsync` of the cosmic-config entry `net.mesmerize.Display` (v1), on unless it says otherwise. The compositor
++//! reads it half a second later at most and does the holding (`cosmic-comp/src/wayland/handlers/vsync.rs`). Only when it
++//! is off may a fullscreen window that asks for it tear (`cosmic-comp/src/backend/kms/tearing.rs`).
++
++use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
++
++const CONFIG_ID: &str = "net.mesmerize.Display";
++const VERSION: u64 = 1;
++const KEY: &str = "vsync";
++
++fn load_from(config: &cosmic_config::Config) -> bool {
++    config.get(KEY).unwrap_or(true)
++}
++
++pub fn load() -> bool {
++    cosmic_config::Config::new(CONFIG_ID, VERSION).map_or(true, |config| load_from(&config))
++}
++
++pub fn save(vsync: bool) {
++    if let Err(why) = cosmic_config::Config::new(CONFIG_ID, VERSION)
++        .and_then(|config| config.set(KEY, vsync))
++    {
++        tracing::error!(?why, "the VSync setting could not be saved");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn on_by_default_and_stored_the_way_the_compositor_reads_it() {
++        let dir = std::env::temp_dir().join(format!("vsync-test-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        let config = cosmic_config::Config::with_custom_path(CONFIG_ID, VERSION, dir.clone()).unwrap();
++        assert!(load_from(&config));
++        config.set(KEY, false).unwrap();
++        assert!(!load_from(&config));
++        let file = dir.join("cosmic/net.mesmerize.Display/v1/vsync");
++        assert_eq!(std::fs::read_to_string(file).unwrap().trim(), "false");
++        config.set(KEY, true).unwrap();
++        assert!(load_from(&config));
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++}
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index f37f85ecd..5728e458e 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -731,8 +731,12 @@ auto-fsr = Auto FSR
+     .games-desc = Enlarges fullscreen games that run below the screen’s resolution with AMD FSR 4. Pick a lower resolution in the game to use it. Windows games then start on Wayland, which they also need for HDR: this takes GE-Proton or Proton-CachyOS, and a restart of Steam.
+     .media = Video
+     .media-desc = Enlarges fullscreen video with AMD FSR 4, where the player hands its picture over at the video’s own size.
++    .frames = Frame generation
++    .frames-desc = Shows a picture made by the desktop between every two of a fullscreen game, so 60 per second look like 120. It starts by itself while the game draws at most half as many pictures as the display can show, and stops when there is no room. The mouse answers slightly later, so leave it off for fast shooters.
++    .frames-made = Frame generation: { $drawn } to { $shown } pictures per second
++    .fast = { $app } draws { $drawn } pictures per second by itself and the display shows { $shown }, so there is no room for generated ones
+     .sharpness = Extra sharpness
+-    .method = FSR 4.1.2 (machine learning)
++    .method = Status
+     .waiting = Waiting for a fullscreen game or video
+     .active = Active
+     .last = Not active. Last used for:
+@@ -745,9 +749,9 @@ auto-fsr = Auto FSR
+     .not-installed = The FSR component is not installed.
+     .apps-desc = Automatic goes by what is fullscreen. Choose Never for a game that looks better without it.
+ 
+-tearing = Fullscreen games
+-    .enable = Allow tearing
+-    .enable-desc = Shows frames at once, for the quickest response in games that turn vertical sync off. The picture can split into bands while it moves. Not used on the desktop, or while variable refresh rate is on.
++vsync = VSync
++    .enable = VSync
++    .enable-desc = Holds every game and program at the refresh rate of the display, whatever its own settings say. Off: a program draws as fast as it likes, and a fullscreen game that asks for it may tear while variable refresh rate is off.
+ 
+ scheduling = Scheduling
+     .manual = Manual schedule
+-- 
+2.98.0
+

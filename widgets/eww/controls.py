@@ -215,7 +215,7 @@ def main(what, value=None):
             call(system(), "org.bluez", adapter, PROPS, "Set",
                  GLib.Variant("(ssv)", ("org.bluez.Adapter1", "Powered", GLib.Variant("b", not on))))
     elif what == "hdr":
-        subprocess.run(["cosmic-hdr", "off" if files()["hdr"] else "on"])
+        subprocess.run(["cosmic-hdr", "try", "off" if files()["hdr"] else "on"])  # asks whether to keep it
     elif what == "dnd":
         put(DND, "false" if files()["dnd"] else "true")
     elif what == "wallpaper":

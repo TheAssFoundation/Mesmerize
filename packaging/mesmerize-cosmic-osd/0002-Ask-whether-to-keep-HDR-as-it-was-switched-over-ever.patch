@@ -1,0 +1,303 @@
+From 69231e28a6565a2b19e140b4079e6931dcf5a3d7 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:41:26 -0500
+Subject: [PATCH] Ask whether to keep HDR as it was switched, over everything
+
+cosmic-hdr keeps what to go back to and goes back by itself; this only asks.
+
+Assisted-by: Claude
+---
+ i18n/en/cosmic_osd.ftl      |   5 ++
+ src/components/app.rs       |  19 ++++-
+ src/components/hdr_trial.rs | 151 ++++++++++++++++++++++++++++++++++++
+ src/components/mod.rs       |   1 +
+ 4 files changed, 175 insertions(+), 1 deletion(-)
+ create mode 100644 src/components/hdr_trial.rs
+
+diff --git a/i18n/en/cosmic_osd.ftl b/i18n/en/cosmic_osd.ftl
+index 6e2a2d0..81492b1 100644
+--- a/i18n/en/cosmic_osd.ftl
++++ b/i18n/en/cosmic_osd.ftl
+@@ -40,3 +40,8 @@ confirm-body =
+         [enter-bios] restart into BIOS
+         *[other] apply the selected action
+     } automatically in { $countdown } seconds.
++hdr-trial-on = Keep HDR on?
++hdr-trial-off = Keep HDR off?
++hdr-trial-body = { $display }: without an answer it goes back by itself in { $seconds } seconds.
++hdr-trial-keep = Keep
++hdr-trial-undo = Go back
+diff --git a/src/components/app.rs b/src/components/app.rs
+index 9a02518..4314925 100644
+--- a/src/components/app.rs
++++ b/src/components/app.rs
+@@ -1,5 +1,5 @@
+ use crate::components::osd_indicator::Params;
+-use crate::components::{osd_indicator, polkit_dialog};
++use crate::components::{hdr_trial, osd_indicator, polkit_dialog};
+ use crate::cosmic_session::CosmicSessionProxy;
+ use crate::fl;
+ use crate::session_manager::SessionManagerProxy;
+@@ -86,6 +86,8 @@ pub enum OsdTask {
+     Touchpad,
+     #[clap(about = "Toggle the on screen display and start the restart to bios timer")]
+     EnterBios,
++    #[clap(about = "Ask whether to keep an HDR change that is on trial")]
++    HdrTrial,
+     ConfirmHeadphones {
+         #[arg(long)]
+         device: u32,
+@@ -121,6 +123,7 @@ impl OsdTask {
+             OsdTask::Display => Task::none(),
+             OsdTask::IdentifyDisplays => Task::none(),
+             OsdTask::DismissDisplayIdentifiers => Task::none(),
++            OsdTask::HdrTrial => Task::none(),
+         }
+     }
+ }
+@@ -224,6 +227,7 @@ pub enum Msg {
+     OutputRemoved(WlOutput),
+     CompConfig(Box<CosmicCompConfig>),
+     KeyboardLayout(keyboard_layout::Event),
++    HdrTrial(hdr_trial::Msg),
+ }
+ 
+ enum Surface {
+@@ -259,6 +263,7 @@ pub(crate) struct App {
+     keyboard_layout_group: Option<usize>,
+     have_sink_volume: bool,
+     have_source_volume: bool,
++    hdr_trial: Option<hdr_trial::State>,
+ }
+ 
+ impl App {
+@@ -615,6 +620,7 @@ impl cosmic::Application for App {
+             keyboard_layout_group: None,
+             have_sink_volume: false,
+             have_source_volume: false,
++            hdr_trial: None,
+         };
+         let t = app.create_dummy_layer_surface();
+         (app, t)
+@@ -636,6 +642,8 @@ impl cosmic::Application for App {
+                     // Clear dismissed flag to allow showing identifiers
+                     self.identifiers_dismissed = false;
+                     self.trigger_identify_displays()
++                } else if matches!(action, OsdTask::HdrTrial) {
++                    Task::done(cosmic::Action::App(Msg::HdrTrial(hdr_trial::Msg::Look)))
+                 } else if matches!(action, OsdTask::DismissDisplayIdentifiers) {
+                     Task::done(cosmic::Action::App(Msg::DismissDisplayIdentifiers))
+                 } else if matches!(action, OsdTask::Restart)
+@@ -1227,6 +1235,7 @@ impl cosmic::Application for App {
+ 
+                 Task::batch(tasks)
+             }
++            Msg::HdrTrial(msg) => hdr_trial::update(&mut self.hdr_trial, msg),
+             Msg::Focused => {
+                 if self.action_to_confirm.is_some() {
+                     focus::<()>(CANCEL_ID.clone()).discard()
+@@ -1366,6 +1375,9 @@ impl cosmic::Application for App {
+                     Surface::OsdIndicator(_) => None, // OSD indicators don't have subscriptions
+                 }),
+         );
++        if let Some(trial) = &self.hdr_trial {
++            subscriptions.push(trial.subscription().map(Msg::HdrTrial));
++        }
+         if self.action_to_confirm.is_some() {
+             subscriptions.push(time::every(Duration::from_millis(1000)).map(|_| Msg::Countdown));
+         }
+@@ -1391,6 +1403,8 @@ impl cosmic::Application for App {
+             && *indicator_id == id
+         {
+             return state.view().map(Msg::OsdIndicator);
++        } else if let Some(trial) = self.hdr_trial.as_ref().filter(|trial| trial.id == id) {
++            return trial.view().map(Msg::HdrTrial);
+         } else if matches!(self.action_to_confirm, Some((c_id, _, _)) if c_id == id) {
+             let cosmic_theme = self.core.system_theme().cosmic();
+             let (_, cur_action, countdown) = self.action_to_confirm.as_ref().unwrap();
+@@ -1404,6 +1418,7 @@ impl cosmic::Application for App {
+                 OsdTask::Display => "external-display",
+                 OsdTask::IdentifyDisplays => "identify-displays",
+                 OsdTask::DismissDisplayIdentifiers => "dismiss-display-identifiers",
++                OsdTask::HdrTrial => "hdr-trial",
+             };
+ 
+             let title = fl!(
+@@ -1703,6 +1718,8 @@ impl cosmic::Application for App {
+                     // Clear dismissed flag to allow showing identifiers
+                     self.identifiers_dismissed = false;
+                     return self.trigger_identify_displays();
++                } else if let OsdTask::HdrTrial = cmd {
++                    return hdr_trial::update(&mut self.hdr_trial, hdr_trial::Msg::Look);
+                 } else if let OsdTask::DismissDisplayIdentifiers = cmd {
+                     return Task::done(cosmic::Action::App(Msg::DismissDisplayIdentifiers));
+                 }
+diff --git a/src/components/hdr_trial.rs b/src/components/hdr_trial.rs
+new file mode 100644
+index 0000000..75b4479
+--- /dev/null
++++ b/src/components/hdr_trial.rs
+@@ -0,0 +1,151 @@
++//! "Keep HDR like this?", over everything, wherever HDR was switched: Settings, the panel, a desktop widget or a
++//! terminal. `cosmic-hdr try` keeps what to go back to in a file and goes back by itself when the time is over, so
++//! nothing depends on this window; it only asks. `cosmic-hdr` starts it with `cosmic-osd hdr-trial`.
++
++use crate::fl;
++use cosmic::iced::platform_specific::shell::commands::layer_surface::{
++    KeyboardInteractivity, Layer, destroy_layer_surface,
++};
++use cosmic::iced::runtime::platform_specific::wayland::layer_surface::SctkLayerSurfaceSettings;
++use cosmic::iced::{self, Limits, Subscription, window::Id as SurfaceId};
++use cosmic::surface::action::{LiveSettings, simple_layer_shell};
++use cosmic::{Element, app::Task, widget};
++use std::path::PathBuf;
++use std::sync::LazyLock;
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++
++static AUTOSIZE_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("hdr-trial"));
++
++#[derive(Clone, Debug)]
++pub enum Msg {
++    /// Look at what is on trial.
++    Look,
++    Answer(bool),
++}
++
++/// What `cosmic-hdr` wrote down.
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Trial {
++    until: u64,
++    connector: String,
++    /// HDR was on before.
++    before: bool,
++}
++
++pub struct State {
++    pub id: SurfaceId,
++    trial: Trial,
++    seconds: u64,
++}
++
++fn now() -> u64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_or(0, |time| time.as_secs())
++}
++
++fn parse(text: &str) -> Option<Trial> {
++    let field = |name: &str| {
++        text.lines()
++            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
++    };
++    Some(Trial {
++        until: field("until")?.parse().ok()?,
++        connector: field("connector")?.to_owned(),
++        before: field("before")?.parse().ok()?,
++    })
++}
++
++fn read() -> Option<Trial> {
++    let state = std::env::var_os("XDG_STATE_HOME")
++        .map(PathBuf::from)
++        .filter(|dir| dir.is_absolute())
++        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
++    parse(&std::fs::read_to_string(state.join("cosmic-hdr/trial")).ok()?)
++}
++
++pub fn update<T: Send + Sync + 'static>(state: &mut Option<State>, msg: Msg) -> Task<T> {
++    if let Msg::Answer(keep) = msg {
++        let answer = if keep { "keep" } else { "undo" };
++        tokio::spawn(async move {
++            match tokio::process::Command::new("cosmic-hdr").arg(answer).status().await {
++                Ok(status) if status.success() => {}
++                other => log::error!("cosmic-hdr {answer}: {other:?}"),
++            }
++        });
++        return state
++            .take()
++            .map_or_else(Task::none, |state| destroy_layer_surface(state.id));
++    }
++    match (read(), state.as_mut()) {
++        // answered elsewhere, or gone back
++        (None, _) => state
++            .take()
++            .map_or_else(Task::none, |state| destroy_layer_surface(state.id)),
++        (Some(trial), Some(state)) => {
++            state.seconds = trial.until.saturating_sub(now());
++            state.trial = trial;
++            Task::none()
++        }
++        (Some(trial), None) => {
++            let id = SurfaceId::unique();
++            let seconds = trial.until.saturating_sub(now());
++            *state = Some(State { id, trial, seconds });
++            cosmic::surface::surface_task(simple_layer_shell(
++                LiveSettings::default,
++                move || SctkLayerSurfaceSettings {
++                    id,
++                    keyboard_interactivity: KeyboardInteractivity::OnDemand,
++                    namespace: "dialog".into(),
++                    layer: Layer::Overlay,
++                    size: None,
++                    size_limits: Limits::NONE.min_width(1.0).min_height(1.0),
++                    ..Default::default()
++                },
++                None::<fn() -> Element<'static, cosmic::Action<T>>>,
++            ))
++        }
++    }
++}
++
++impl State {
++    pub fn subscription(&self) -> Subscription<Msg> {
++        iced::time::every(Duration::from_millis(250)).map(|_| Msg::Look)
++    }
++
++    pub fn view(&self) -> Element<'_, Msg> {
++        let title = if self.trial.before {
++            fl!("hdr-trial-off")
++        } else {
++            fl!("hdr-trial-on")
++        };
++        let dialog = widget::dialog()
++            .title(title)
++            .icon(widget::icon::from_name("video-display-symbolic").size(60).symbolic(true).icon())
++            .body(fl!(
++                "hdr-trial-body",
++                display = self.trial.connector.as_str(),
++                seconds = self.seconds
++            ))
++            .primary_action(widget::button::suggested(fl!("hdr-trial-keep")).on_press(Msg::Answer(true)))
++            .secondary_action(widget::button::standard(fl!("hdr-trial-undo")).on_press(Msg::Answer(false)));
++        widget::autosize::autosize(widget::container(dialog), AUTOSIZE_ID.clone())
++            .limits(Limits::NONE.min_width(1.).min_height(1.).max_width(900.).max_height(900.))
++            .into()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The text `cosmic-hdr` writes (its test `a_trial_survives_the_file`).
++    #[test]
++    fn reads_what_cosmic_hdr_writes() {
++        let text = "until=100\nconnector=HDMI-A-1\nbefore=true\nkey=GSM LG=TV 1\n";
++        let trial = Trial { until: 100, connector: "HDMI-A-1".into(), before: true };
++        assert_eq!(parse(text), Some(trial));
++        assert_eq!(parse("until=5\n"), None);
++        assert_eq!(parse(""), None);
++    }
++}
+diff --git a/src/components/mod.rs b/src/components/mod.rs
+index 4e3827f..a8d3866 100644
+--- a/src/components/mod.rs
++++ b/src/components/mod.rs
+@@ -1,3 +1,4 @@
++pub mod hdr_trial;
+ pub mod app;
+ pub mod audio;
+ pub mod osd_indicator;
+-- 
+2.98.0
+

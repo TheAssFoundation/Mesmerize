@@ -1,0 +1,481 @@
+From 0280bf7a3aa474012f957aed4f390776021855c8 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:41:26 -0500
+Subject: [PATCH] VSync: one switch that holds every program at the refresh
+ rate
+
+A picture that was replaced is handed back once per refresh, so a program that does not wait for the display runs out of
+pictures and waits. Tearing is only for when the switch is off.
+
+Assisted-by: Claude
+---
+ src/backend/kms/tearing.rs           |  54 +----
+ src/state.rs                         |   2 +
+ src/wayland/handlers/compositor.rs   |   2 +
+ src/wayland/handlers/frame_pacing.rs |   1 +
+ src/wayland/handlers/mod.rs          |   1 +
+ src/wayland/handlers/vsync.rs        | 311 +++++++++++++++++++++++++++
+ 6 files changed, 321 insertions(+), 50 deletions(-)
+ create mode 100644 src/wayland/handlers/vsync.rs
+
+diff --git a/src/backend/kms/tearing.rs b/src/backend/kms/tearing.rs
+index e71c2fadc..195a244df 100644
+--- a/src/backend/kms/tearing.rs
++++ b/src/backend/kms/tearing.rs
+@@ -2,52 +2,15 @@
+ 
+ //! Showing a game's frames at once instead of at the next vblank, for the lowest latency.
+ //!
+-//! The switch is `tearing` in the store `net.mesmerize.Display` (cosmic-config layout), written by
+-//! Settings > Displays, off by default. With it on, a frame may tear only if a fullscreen window
+-//! asked for it, and never while VRR sets the pace: then frames are shown when they are ready anyway.
++//! The VSync switch in Settings > Displays decides (`wayland/handlers/vsync.rs`). With it off, a frame may tear only if a
++//! fullscreen window asked for it, and never while VRR sets the pace: then frames are shown when they are ready anyway.
+ 
+ use crate::{shell::CosmicSurface, wayland::protocols::tearing_control::may_tear};
+ use smithay::wayland::{
+     compositor::{TraversalAction, with_surface_tree_downward},
+     seat::WaylandFocus,
+ };
+-use std::{
+-    cell::Cell,
+-    path::PathBuf,
+-    sync::Mutex,
+-    time::{Duration, Instant},
+-};
+-
+-/// The store is looked at again this long after the last look, at most.
+-const REFRESH: Duration = Duration::from_millis(500);
+-
+-fn switch() -> Option<PathBuf> {
+-    let config = std::env::var_os("XDG_CONFIG_HOME")
+-        .map(PathBuf::from)
+-        .filter(|path| path.is_absolute())
+-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+-    Some(config.join("cosmic/net.mesmerize.Display/v1/tearing"))
+-}
+-
+-fn parse(value: &str) -> bool {
+-    value.trim() == "true"
+-}
+-
+-/// Only asked for when a fullscreen window wants to tear, so an idle desktop never reads the file.
+-fn switched_on() -> bool {
+-    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+-    let mut last = LAST.lock().unwrap();
+-    if let Some((at, on)) = *last
+-        && at.elapsed() < REFRESH
+-    {
+-        return on;
+-    }
+-    let on = switch()
+-        .and_then(|path| std::fs::read_to_string(path).ok())
+-        .is_some_and(|value| parse(&value));
+-    *last = Some((Instant::now(), on));
+-    on
+-}
++use std::cell::Cell;
+ 
+ /// What a frame is made of, as far as tearing goes.
+ #[derive(Debug, Clone, Copy)]
+@@ -65,7 +28,7 @@ impl Frame {
+     }
+ 
+     pub fn may_tear(self) -> bool {
+-        self.allows() && switched_on()
++        self.allows() && !crate::wayland::handlers::vsync::switched_on()
+     }
+ }
+ 
+@@ -101,13 +64,4 @@ mod tests {
+             assert_eq!(frame.allows(), bits == 1, "{frame:?}");
+         }
+     }
+-
+-    #[test]
+-    fn off_unless_switched_on() {
+-        assert!(parse("true"));
+-        assert!(parse("true\n"));
+-        for value in ["", "false", "1", "yes", "True", "true false"] {
+-            assert!(!parse(value), "{value:?}");
+-        }
+-    }
+ }
+diff --git a/src/state.rs b/src/state.rs
+index aa792f5e3..bdeca2cb1 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -336,6 +336,7 @@ pub struct Common {
+     pub fifo_manager_state: FifoManagerState,
+     pub commit_timing_manager_state: CommitTimingManagerState,
+     pub tearing_control_state: TearingControlState,
++    pub vsync: crate::wayland::handlers::vsync::VsyncState,
+     pub toplevel_drag_state: ToplevelDragState,
+     pub active_toplevel_drag: Option<ActiveToplevelDrag>,
+ 
+@@ -959,6 +960,7 @@ impl State {
+                 fifo_manager_state,
+                 commit_timing_manager_state,
+                 tearing_control_state,
++                vsync: Default::default(),
+                 toplevel_drag_state,
+                 active_toplevel_drag: None,
+                 a11y_state,
+diff --git a/src/wayland/handlers/compositor.rs b/src/wayland/handlers/compositor.rs
+index e46a9f26f..eaf6e93f9 100644
+--- a/src/wayland/handlers/compositor.rs
++++ b/src/wayland/handlers/compositor.rs
+@@ -293,7 +293,9 @@ impl CompositorHandler for State {
+ 
+     fn commit(&mut self, surface: &WlSurface) {
+         // Update buffers and their conversion together, before any renderer imports them.
++        let before = super::vsync::pictures(surface);
+         on_commit_buffer_handler_with_yuv::<Self>(surface, Some(committed_hints));
++        self.pace_replaced(surface, before);
+ 
+         // and refresh smithays internal state
+         self.common.on_commit(surface);
+diff --git a/src/wayland/handlers/frame_pacing.rs b/src/wayland/handlers/frame_pacing.rs
+index 73d48f877..5b3d62d88 100644
+--- a/src/wayland/handlers/frame_pacing.rs
++++ b/src/wayland/handlers/frame_pacing.rs
+@@ -96,6 +96,7 @@ impl State {
+         if !shown.is_empty() {
+             self.release(shown);
+         }
++        self.vsync_shown(output);
+     }
+ 
+     /// After a commit took effect: keep its barrier until it was shown.
+diff --git a/src/wayland/handlers/mod.rs b/src/wayland/handlers/mod.rs
+index ca14e4f86..362c8c4f7 100644
+--- a/src/wayland/handlers/mod.rs
++++ b/src/wayland/handlers/mod.rs
+@@ -17,6 +17,7 @@ pub mod drm_syncobj;
+ pub mod foreign_toplevel_list;
+ pub mod fractional_scale;
+ pub mod frame_pacing;
++pub mod vsync;
+ pub mod idle_inhibit;
+ pub mod idle_notify;
+ pub mod image_capture_source;
+diff --git a/src/wayland/handlers/vsync.rs b/src/wayland/handlers/vsync.rs
+new file mode 100644
+index 000000000..32f81c2fe
+--- /dev/null
++++ b/src/wayland/handlers/vsync.rs
+@@ -0,0 +1,311 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! The VSync switch (Settings > Displays): no program draws more pictures than its display shows.
++//!
++//! A program that does not wait for the display (Vulkan's mailbox and immediate modes, OpenGL with a swap interval of
++//! 0, games with vertical sync off) goes on because every picture that was replaced is handed back to it at once. With
++//! the switch on it gets back one per refresh. It has only a few, so it ends up waiting for the display, whatever it
++//! was told itself. The newest picture is always the one shown: there is no queue, and so no delay added by one.
++//!
++//! Off: nothing is held, and a fullscreen window that asks for it may tear (`backend/kms/tearing.rs`).
++//!
++//! The switch is `vsync` in the store `net.mesmerize.Display` (cosmic-config layout), on by default.
++
++use std::{
++    collections::{HashMap, VecDeque},
++    path::PathBuf,
++    sync::Mutex,
++    time::{Duration, Instant},
++};
++
++use calloop::timer::{TimeoutAction, Timer};
++use smithay::{
++    backend::renderer::utils::{Buffer, RendererSurfaceStateUserData},
++    output::{Output, WeakOutput},
++    reexports::wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
++    wayland::{
++        compositor::{TraversalAction, with_surface_tree_downward},
++        dmabuf::get_dmabuf,
++    },
++};
++
++use crate::state::State;
++
++/// The store is looked at again this long after the last look, at most.
++const REFRESH: Duration = Duration::from_millis(500);
++/// Pace of a window nobody can see, and of an output that does not say how fast it is.
++const HIDDEN: Duration = Duration::from_nanos(1_000_000_000 / 60);
++/// So many refreshes a program may be early: one that keeps to the display's pace unevenly is not held up.
++const EARLY: f64 = 1.5;
++/// More pictures than any swapchain has. A program that makes new ones instead of waiting must not fill the memory.
++const MOST: usize = 12;
++
++fn parse(value: Option<&str>) -> bool {
++    value.is_none_or(|value| value.trim() != "false")
++}
++
++pub fn switched_on() -> bool {
++    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
++    let mut last = LAST.lock().unwrap();
++    if let Some((at, on)) = *last
++        && at.elapsed() < REFRESH
++    {
++        return on;
++    }
++    let file = std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
++        .map(|config| config.join("cosmic/net.mesmerize.Display/v1/vsync"));
++    let on = parse(file.and_then(|path| std::fs::read_to_string(path).ok()).as_deref());
++    *last = Some((Instant::now(), on));
++    on
++}
++
++/// Pictures that wait to be handed back, and when the next one is due. Generic so that it can be tested.
++#[derive(Debug)]
++struct Pace<T> {
++    held: VecDeque<T>,
++    due: Option<Instant>,
++}
++
++impl<T> Default for Pace<T> {
++    fn default() -> Self {
++        Pace { held: VecDeque::new(), due: None }
++    }
++}
++
++impl<T> Pace<T> {
++    /// A picture was replaced. Returns what goes back now.
++    fn replaced(&mut self, picture: T, now: Instant, period: Duration) -> Option<T> {
++        self.held.push_back(picture);
++        let due = self.due.unwrap_or(now);
++        if self.held.len() > MOST || self.held.len() == 1 && due <= now + period.mul_f64(EARLY) {
++            self.due = Some(due.max(now) + period);
++            return self.held.pop_front();
++        }
++        None
++    }
++
++    /// The display showed a frame. A frame that came early (it tore, or the refresh rate varies) is no refresh.
++    fn shown(&mut self, now: Instant, period: Duration) -> Option<T> {
++        if self.due.is_some_and(|due| due > now + period.mul_f64(EARLY)) {
++            return None;
++        }
++        self.next(now, period)
++    }
++
++    /// The display shows nothing at the moment: the clock hands back.
++    fn stalled(&mut self, now: Instant, period: Duration) -> Option<T> {
++        if self.due.is_some_and(|due| due + period.mul_f64(0.6) > now) {
++            return None;
++        }
++        self.next(now, period)
++    }
++
++    fn next(&mut self, now: Instant, period: Duration) -> Option<T> {
++        let picture = self.held.pop_front()?;
++        self.due = Some(now + period);
++        Some(picture)
++    }
++}
++
++#[derive(Debug)]
++struct Window {
++    surface: WlSurface,
++    output: Option<WeakOutput>,
++    period: Duration,
++    pace: Pace<Buffer>,
++}
++
++#[derive(Debug, Default)]
++pub struct VsyncState {
++    windows: HashMap<ObjectId, Window>,
++    watched: bool,
++}
++
++fn period(output: Option<&Output>) -> Duration {
++    output
++        .and_then(Output::current_mode)
++        .filter(|mode| mode.refresh > 0)
++        .map_or(HIDDEN, |mode| Duration::from_secs_f64(1000.0 / f64::from(mode.refresh)))
++}
++
++/// The pictures a surface and its subsurfaces show, as far as they are GPU images.
++pub fn pictures(surface: &WlSurface) -> Vec<(WlSurface, Buffer)> {
++    let mut pictures = Vec::new();
++    if switched_on() {
++        with_surface_tree_downward(
++            surface,
++            (),
++            |_, _, _| TraversalAction::DoChildren(()),
++            |surface, states, _| {
++                if let Some(state) = states.data_map.get::<RendererSurfaceStateUserData>()
++                    && let Some(buffer) = state.lock().unwrap().buffer()
++                    && get_dmabuf(buffer).is_ok()
++                {
++                    pictures.push((surface.clone(), buffer.clone()));
++                }
++            },
++            |_, _, _| true,
++        );
++    }
++    pictures
++}
++
++impl State {
++    /// A commit took effect: `before` is what [`pictures`] said just before.
++    pub fn pace_replaced(&mut self, surface: &WlSurface, before: Vec<(WlSurface, Buffer)>) {
++        if before.is_empty() {
++            return;
++        }
++        let after = pictures(surface);
++        let mut output = None;
++        for (surface, buffer) in before {
++            if after.iter().any(|(_, new)| *new == *buffer) {
++                continue;
++            }
++            let output = output.get_or_insert_with(|| {
++                self.common.shell.read().visible_output_for_surface(&surface).cloned()
++            });
++            let window = self.common.vsync.windows.entry(surface.id()).or_insert_with(|| Window {
++                surface: surface.clone(),
++                output: None,
++                period: HIDDEN,
++                pace: Pace::default(),
++            });
++            window.output = output.as_ref().map(Output::downgrade);
++            window.period = period(output.as_ref());
++            // dropped here, after every lock: that is what hands it back
++            let _back = window.pace.replaced(buffer, Instant::now(), window.period);
++        }
++        if !self.common.vsync.watched {
++            self.watch_vsync();
++        }
++    }
++
++    /// `output` shows a new frame.
++    pub fn vsync_shown(&mut self, output: &Output) {
++        let now = Instant::now();
++        let _back: Vec<_> = self
++            .common
++            .vsync
++            .windows
++            .values_mut()
++            .filter(|window| window.output.as_ref().is_some_and(|its| its == output))
++            .filter_map(|window| window.pace.shown(now, window.period))
++            .collect();
++    }
++
++    /// One timer, only while something is held or a window is known: for outputs that show nothing, windows that
++    /// are gone and the switch.
++    fn watch_vsync(&mut self) {
++        let res = self.common.event_loop_handle.insert_source(Timer::from_duration(HIDDEN), |_, _, state| {
++            let now = Instant::now();
++            let on = switched_on();
++            let mut back = Vec::new();
++            state.common.vsync.windows.retain(|_, window| {
++                if !on || !window.surface.is_alive() {
++                    back.extend(window.pace.held.drain(..));
++                    return false;
++                }
++                back.extend(window.pace.stalled(now, window.period));
++                // it stopped, or keeps to the pace by itself
++                !(window.pace.held.is_empty() && window.pace.due.is_none_or(|due| due + REFRESH < now))
++            });
++            drop(back);
++            let shortest = state
++                .common
++                .vsync
++                .windows
++                .values()
++                .map(|window| if window.pace.held.is_empty() { REFRESH } else { window.period.mul_f64(0.5) })
++                .min();
++            state.common.vsync.watched = shortest.is_some();
++            shortest.map_or(TimeoutAction::Drop, TimeoutAction::ToDuration)
++        });
++        match res {
++            Ok(_) => self.common.vsync.watched = true,
++            Err(err) => {
++                tracing::warn!(?err, "Failed to start the VSync timer");
++                // without it a picture could be held for ever
++                self.common.vsync.windows.clear();
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 240);
++
++    /// A program with `images` pictures that needs `work` per picture, on a display at 240 Hz, for one second.
++    fn frames(images: usize, work: Duration, display: bool) -> usize {
++        let start = Instant::now();
++        let mut pace = Pace::default();
++        let (mut free, mut shown, mut frames) = (images, 0usize, 0usize);
++        let (mut ready, mut vblank) = (start + work, start + PERIOD);
++        let step = Duration::from_micros(5);
++        let mut now = start;
++        while now < start + Duration::from_secs(1) {
++            if now >= vblank {
++                vblank += PERIOD;
++                free += usize::from(if display { pace.shown(now, PERIOD) } else { pace.stalled(now, PERIOD) }.is_some());
++            }
++            if now >= ready && free > 0 {
++                free -= 1;
++                frames += 1;
++                ready = now + work;
++                if shown > 0 {
++                    free += usize::from(pace.replaced((), now, PERIOD).is_some());
++                }
++                shown += 1;
++            }
++            now += step;
++        }
++        frames
++    }
++
++    #[test]
++    fn as_fast_as_it_can_becomes_the_refresh_rate() {
++        for images in [3, 4, 5, 8] {
++            for work in [10, 50, 1000, 4000] {
++                let frames = frames(images, Duration::from_micros(work), true);
++                assert!((236..=250).contains(&frames), "{images} pictures, {work} µs: {frames}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_slower_program_is_not_slowed_down() {
++        for work in [4200, 5000, 8333, 16667] {
++            let free = 1_000_000 / work;
++            let paced = frames(3, Duration::from_micros(work as u64), true);
++            assert!(paced + 2 >= free, "{work} µs: {paced} of {free}");
++        }
++    }
++
++    #[test]
++    fn a_display_that_shows_nothing_holds_nobody_for_ever() {
++        let frames = frames(4, Duration::from_micros(50), false);
++        assert!((100..=250).contains(&frames), "{frames}");
++    }
++
++    #[test]
++    fn a_program_that_never_waits_does_not_fill_the_memory() {
++        let mut pace = Pace::default();
++        let now = Instant::now();
++        for _ in 0..1000 {
++            pace.replaced((), now, PERIOD);
++        }
++        assert!(pace.held.len() <= MOST);
++    }
++
++    #[test]
++    fn on_unless_switched_off() {
++        assert!(parse(None) && parse(Some("true\n")) && parse(Some("")));
++        assert!(!parse(Some("false\n")));
++    }
++}
+-- 
+2.98.0
+

@@ -1,0 +1,75 @@
+From ffcce0b2c483d5dc0c07c7b8a1fd55c2db71554e Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:41:26 -0500
+Subject: [PATCH] cosmic-hdr try: cosmic-osd asks, wherever HDR was switched
+
+Assisted-by: Claude
+---
+ cosmic-hdr/src/trial.rs | 27 +++++++++++++++++++--------
+ 1 file changed, 19 insertions(+), 8 deletions(-)
+
+diff --git a/cosmic-hdr/src/trial.rs b/cosmic-hdr/src/trial.rs
+index 8ab6fbc7c..f18d6f53d 100644
+--- a/cosmic-hdr/src/trial.rs
++++ b/cosmic-hdr/src/trial.rs
+@@ -5,6 +5,8 @@
+ //! The one who switched may be looking at a black screen, and the program that asks may be gone. So the way back is a
+ //! process of its own, and what it needs is in a file: a trial that a crash or a power button ended is undone before the
+ //! next login (`cosmic-hdr undo` in start-mesmerize).
++//!
++//! The question itself comes from cosmic-osd, over everything, wherever HDR was switched.
+ 
+ use crate::settings::{self, Outputs};
+ use std::io::ErrorKind;
+@@ -17,7 +19,7 @@ use std::{env, fs, thread};
+ /// Long enough for a TV that takes some seconds to show the new signal.
+ const SECONDS: u64 = 15;
+ 
+-/// What to put back, and when. Settings and the panel applet read `until` and `connector`.
++/// What to put back, and when. cosmic-osd reads `until`, `connector` and `before`, Settings the first two.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct Trial {
+     /// Seconds since 1970.
+@@ -119,12 +121,24 @@ pub fn begin(connector: &str, key: &str, was: bool, enabled: bool) -> Result<boo
+     Ok(trial.is_some())
+ }
+ 
+-/// Start the process that waits. It is not a child of a window that may be closed, nor in its group.
++/// Start the process that waits, and ask.
+ pub fn guard() -> Result<(), String> {
+     let program = env::current_exe().map_err(|err| err.to_string())?;
+-    let mut command = Command::new(program);
++    apart(Command::new(program).args(["undo", "--wait"]))
++        .map_err(|err| format!("cannot wait for the answer: {err}"))?;
++    if env::var_os("WAYLAND_DISPLAY").is_some()
++        && let Err(err) = apart(Command::new("cosmic-osd").arg("hdr-trial"))
++    {
++        eprintln!(
++            "cosmic-osd cannot ask ({err}): `cosmic-hdr keep` keeps it, or it goes back in {SECONDS} seconds"
++        );
++    }
++    Ok(())
++}
++
++/// Not a child of a window that may be closed, nor in its group.
++fn apart(command: &mut Command) -> std::io::Result<()> {
+     command
+-        .args(["undo", "--wait"])
+         .stdin(Stdio::null())
+         .stdout(Stdio::null())
+         .stderr(Stdio::null());
+@@ -135,10 +149,7 @@ pub fn guard() -> Result<(), String> {
+             Ok(())
+         });
+     }
+-    command
+-        .spawn()
+-        .map(drop)
+-        .map_err(|err| format!("cannot wait for the answer: {err}"))
++    command.spawn().map(drop)
+ }
+ 
+ pub fn keep() -> Result<(), String> {
+-- 
+2.98.0
+

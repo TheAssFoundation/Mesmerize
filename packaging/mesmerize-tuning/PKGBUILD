@@ -1,6 +1,6 @@
 # System settings for Mesmerize on plain Arch; values after CachyOS-Settings, see README.md.
 pkgname=mesmerize-tuning
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Mesmerize: compressed swap, memory, disk, game and audio settings'
 arch=('any')
@@ -29,5 +29,7 @@ package() {
   install -Dm644 /dev/stdin "$s/journald.conf.d/10-mesmerize.conf" <<< $'[Journal]\nSystemMaxUse=50M'
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/NetworkManager/conf.d/mesmerize-dns.conf" <<< $'[main]\ndns=systemd-resolved'
   install -Dm644 /dev/stdin "$pkgdir/etc/security/limits.d/20-mesmerize-audio.conf" <<< $'@audio - rtprio 99\n@audio - nice -11'
+  # Steam at login: into the tray, no window (the unit systemd makes from Steam's own autostart entry)
+  install -Dm644 /dev/stdin "$s/user/app-steam@autostart.service.d/10-mesmerize-silent.conf" <<< $'[Service]\nExecStart=\nExecStart=/usr/bin/steam -silent'
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

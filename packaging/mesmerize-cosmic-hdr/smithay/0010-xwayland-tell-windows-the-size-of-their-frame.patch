@@ -1,0 +1,52 @@
+From 1f7c7f14b5ec8cbfe4e54292286a716020826d74 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 06:08:14 -0500
+Subject: [PATCH] xwayland: tell windows the size of their frame
+
+_NET_FRAME_EXTENTS, which EWMH asks of a window manager. Java guesses a border without it, and ignores the size a window gets
+right after it was mapped (the serial is that of the reparenting): in a tiling layout most Swing windows stayed empty.
+
+Assisted-by: Claude
+---
+ src/xwayland/xwm/mod.rs | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+index 5f9bd9c4b..c7c124887 100644
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -249,6 +249,7 @@ mod atoms {
+             _MOTIF_WM_HINTS,
+             _NET_STARTUP_ID,
+             _GTK_FRAME_EXTENTS,
++            _NET_FRAME_EXTENTS,
+ 
+             // server -> client
+             WM_S0,
+@@ -924,6 +925,7 @@ impl X11Wm {
+             atoms._NET_WM_OPAQUE_REGION,
+             atoms._NET_WM_PING,
+             atoms._GTK_FRAME_EXTENTS,
++            atoms._NET_FRAME_EXTENTS,
+         ];
+         let net_supported = if sync_supported {
+             net_supported_base
+@@ -1650,6 +1652,15 @@ where
+                         });
+ 
+                         conn.grab_server()?;
++                        // The frame is as large as the window. Java has to know that before it is reparented: it guesses
++                        // a border otherwise, and ignores a size it gets right after that (its window stays empty).
++                        conn.change_property32(
++                            PropMode::REPLACE,
++                            win,
++                            xwm.atoms._NET_FRAME_EXTENTS,
++                            AtomEnum::CARDINAL,
++                            &[0, 0, 0, 0],
++                        )?;
+                         let cookie1 = conn.create_window(
+                             geo.depth,
+                             frame_win,
+-- 
+2.98.0
+

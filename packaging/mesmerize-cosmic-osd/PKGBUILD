@@ -3,12 +3,14 @@
 # at login; a restarted polkitd knows no agent, so pkexec fails ("Error creating textual authentication agent") until
 # the next login. The agent now registers again whenever org.freedesktop.PolicyKit1 gets a new owner.
 #
+# 0002: "Keep HDR?" over everything, 15 seconds, wherever HDR was switched (`cosmic-osd hdr-trial`, started by cosmic-hdr try).
+#
 # cosmic-osd is by System76 (GPL-3.0-only). The build mirrors the upstream justfile, with Arch's helper path.
 pkgname=mesmerize-cosmic-osd
-pkgver=1.12.0.mz3
+pkgver=1.12.0.mz4
 pkgrel=1
 epoch=1
-pkgdesc='COSMIC on-screen display and password window; the password window survives a polkit restart'
+pkgdesc='COSMIC on-screen display and password window; the password window survives a polkit restart; asks whether to keep HDR'
 arch=(x86_64)
 url=https://github.com/pop-os/cosmic-osd
 license=(GPL-3.0-only)
@@ -20,13 +22,17 @@ provides=('cosmic-osd=1:1.12.0')
 conflicts=(cosmic-osd)
 options=(!lto)
 _commit=3d8f746c02a3720a713bad0ec2fa21d280f2ed81
-source=("git+${url}.git#commit=${_commit}" 0001-polkit-agent-registers-again-after-polkit-restarts.patch text-outline.py)
-b2sums=('SKIP' 'e3af2895f8fa5611da328edbf1cd6337d8d36b77fe54321981f6abc3dd23987bbafee05eb1ea3346c8d1a938497a4e51427ac562716530ef0a7909e50cccc99e' 'SKIP')
+source=("git+${url}.git#commit=${_commit}" 0001-polkit-agent-registers-again-after-polkit-restarts.patch
+        0002-Ask-whether-to-keep-HDR-as-it-was-switched-over-ever.patch text-outline.py)
+b2sums=('SKIP' 'e3af2895f8fa5611da328edbf1cd6337d8d36b77fe54321981f6abc3dd23987bbafee05eb1ea3346c8d1a938497a4e51427ac562716530ef0a7909e50cccc99e'
+        'cd51078a1a77c7685419f5a82afff091d43efcbfcc734c7d61252ce45a6fd8a345c0de5723e19331516df5b5522ebd2c4de8f5d1adfb8e69382e63a2a1b5fea2' 'SKIP')
 prepare() {
   cd cosmic-osd
   [[ $(git rev-parse HEAD) == "$_commit" ]] || return 1
   git apply --check ../0001-polkit-agent-registers-again-after-polkit-restarts.patch
   git apply ../0001-polkit-agent-registers-again-after-polkit-restarts.patch
+  git apply --check ../0002-Ask-whether-to-keep-HDR-as-it-was-switched-over-ever.patch
+  git apply ../0002-Ask-whether-to-keep-HDR-as-it-was-switched-over-ever.patch
   cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
