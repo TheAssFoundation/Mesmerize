@@ -4,6 +4,7 @@ mod battery;
 mod cover;
 mod dbus;
 mod decoder;
+mod resume;
 mod wayland;
 
 use anyhow::Result;
@@ -26,6 +27,12 @@ fn main() -> Result<()> {
         .init();
 
     tracing::info!("Starting cosmic-ext-flux-daemon");
+    let options = resume::Options::parse(std::env::args_os().skip(1)).map_err(anyhow::Error::msg)?;
+    // The same rules as for a source that comes over D-Bus, except that a login screen's may lie under /run.
+    let source = options.source.as_deref().filter(|path| path.is_file()).and_then(|path| path.to_str()).map(String::from);
+    if options.source.is_some() && source.is_none() {
+        tracing::warn!("--source is not a file, going on without it");
+    }
 
     // Initialize GStreamer once for the entire process
     gstreamer::init()?;
@@ -71,10 +78,13 @@ fn main() -> Result<()> {
     migrate_legacy_dirs();
 
     // Auto-restore: read applet config and queue commands if autostart is enabled
-    restore_from_config(&command_tx);
+    restore_from_config(&command_tx, source.is_some());
 
     // Load cached frame so there's something to display immediately on restart
-    if let Some((cached_frame, _w, _h)) = wayland::load_frame_cache() {
+    // (not when there is a source to go on with: the picture before it is another one)
+    if source.is_none()
+        && let Some((cached_frame, _w, _h)) = wayland::load_frame_cache()
+    {
         if let Ok(mut fb) = frame_buffer.lock() {
             *fb = Some(cached_frame);
         }
@@ -83,13 +93,13 @@ fn main() -> Result<()> {
     }
 
     // Wayland event loop runs on the main thread (blocking)
-    wayland::run(frame_buffer, frame_dirty, state, command_rx)?;
+    wayland::run(frame_buffer, frame_dirty, state, command_rx, source, options)?;
 
     Ok(())
 }
 
 /// Read the applet's cosmic-config and queue startup commands if autostart is enabled.
-fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>) {
+fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>, has_source: bool) {
     let config_dir = match dirs_config_path() {
         Some(p) => p,
         None => return,
@@ -106,6 +116,9 @@ fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>) {
     let pause_on_battery = read_config_bool(&config_dir, "pause_on_battery").unwrap_or(false);
     let _ = tx.send(Command::SetPauseOnBattery(pause_on_battery));
 
+    if has_source {
+        return;
+    }
     let autostart = read_config_bool(&config_dir, "autostart").unwrap_or(false);
     if !autostart {
         tracing::info!("Autostart disabled, skipping restore");

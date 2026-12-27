@@ -7,7 +7,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 
@@ -17,6 +17,8 @@ pub struct DecoderPipeline {
     error_message: Arc<Mutex<Option<String>>>,
     source_fps: Arc<Mutex<f32>>,
     shutdown: Arc<AtomicBool>,
+    /// Where in the source the newest frame is, in ns.
+    position: Arc<AtomicU64>,
 }
 
 impl DecoderPipeline {
@@ -30,6 +32,7 @@ impl DecoderPipeline {
         width: u32,
         height: u32,
         fps_cap: u32,
+        start: Option<std::time::Duration>,
     ) -> Result<Self> {
         // Validate that path points to a regular file (not a FIFO, device, symlink to /proc, etc.)
         let metadata = std::fs::metadata(path)
@@ -165,32 +168,46 @@ impl DecoderPipeline {
             // Audio pads are intentionally ignored — wallpapers should not produce sound
         });
 
+        let position = Arc::new(AtomicU64::new(0));
+        // Until the pipeline is where it shall start, its frames are not the ones to show.
+        let there = Arc::new(AtomicBool::new(start.is_none()));
+
         // AppSink callback: copies decoded frames into shared buffer
+        let store = {
+            let (position, there) = (Arc::clone(&position), Arc::clone(&there));
+            Arc::new(move |sample: gst::Sample| {
+                if !there.load(Ordering::Acquire) {
+                    return Ok(gst::FlowSuccess::Ok);
+                }
+                let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+                let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+
+                let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
+                match fb.as_mut() {
+                    Some(existing) if existing.len() == map.len() => {
+                        existing.copy_from_slice(&map);
+                    }
+                    _ => {
+                        *fb = Some(map.to_vec());
+                    }
+                }
+                drop(fb);
+                let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
+                if let (Some(segment), Some(pts)) = (segment, buffer.pts())
+                    && let Some(time) = segment.to_stream_time(pts)
+                {
+                    position.store(time.nseconds(), Ordering::Relaxed);
+                }
+                frame_dirty.store(true, Ordering::Release);
+                Ok(gst::FlowSuccess::Ok)
+            })
+        };
+        let store_preroll = Arc::clone(&store);
         appsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
-                .new_sample(move |sink| {
-                    let sample = match sink.pull_sample() {
-                        Ok(s) => s,
-                        Err(_) => return Err(gst::FlowError::Eos),
-                    };
-
-                    let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-                    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-
-                    let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
-                    match fb.as_mut() {
-                        Some(existing) if existing.len() == map.len() => {
-                            existing.copy_from_slice(&map);
-                        }
-                        _ => {
-                            *fb = Some(map.to_vec());
-                        }
-                    }
-                    drop(fb);
-                    frame_dirty.store(true, Ordering::Relaxed);
-
-                    Ok(gst::FlowSuccess::Ok)
-                })
+                // the first frame of a pipeline that is still paused
+                .new_preroll(move |sink| store_preroll(sink.pull_preroll().map_err(|_| gst::FlowError::Eos)?))
+                .new_sample(move |sink| store(sink.pull_sample().map_err(|_| gst::FlowError::Eos)?))
                 .build(),
         );
 
@@ -199,6 +216,22 @@ impl DecoderPipeline {
         let has_error = Arc::new(AtomicBool::new(false));
         let error_message: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
+
+        if let Some(start) = start {
+            let pipeline = pipeline.clone();
+            std::thread::spawn(move || {
+                // paused, it decodes up to the first frame; from there it can be told where to go
+                let ready = pipeline.set_state(gst::State::Paused).is_ok()
+                    && pipeline.state(gst::ClockTime::from_seconds(10)).0.is_ok();
+                there.store(true, Ordering::Release);
+                let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
+                let start = gst::ClockTime::from_nseconds(start.as_nanos() as u64);
+                if !ready || pipeline.seek_simple(flags, start).is_err() {
+                    tracing::warn!("Cannot go on at {start}, playing from the beginning");
+                    let _ = pipeline.seek_simple(gst::SeekFlags::FLUSH, gst::ClockTime::ZERO);
+                }
+            });
+        }
 
         let bus = pipeline.bus().expect("pipeline has no bus");
         let pipeline_weak = pipeline.downgrade();
@@ -245,7 +278,13 @@ impl DecoderPipeline {
             error_message,
             source_fps,
             shutdown,
+            position,
         })
+    }
+
+    /// Where in the source the newest frame is.
+    pub fn position(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.position.load(Ordering::Relaxed))
     }
 
     /// Whether the pipeline has encountered an error.

@@ -229,6 +229,14 @@ struct WallpaperRenderer {
     // Frame cache for static fallback
     last_cache_save: Option<std::time::Instant>,
 
+    /// A source given at the start whose first frame has not been drawn yet: nothing is drawn before it, and it is
+    /// paused until then. Since when.
+    resume_pending: Option<std::time::Instant>,
+    /// Where that source begins.
+    resume_at: std::time::Duration,
+    publisher: Option<crate::resume::Publisher>,
+    remember: Option<std::path::PathBuf>,
+
     // Performance stats
     frames_drawn: u32,
     fps_last_update: std::time::Instant,
@@ -252,8 +260,31 @@ pub fn run(
     frame_dirty: DirtyFlag,
     daemon_state: Arc<Mutex<DaemonState>>,
     command_rx: std::sync::mpsc::Receiver<Command>,
+    source: Option<String>,
+    options: crate::resume::Options,
 ) -> Result<()> {
-    let conn = Connection::connect_to_env()?;
+    // Decoding can begin before there is a compositor, if the size is known.
+    let position = options.at.as_deref().filter(|_| source.is_some()).and_then(crate::resume::Position::read);
+    let resume_at = position.map(|p| p.time).unwrap_or_default();
+    let pipeline = position.zip(source.as_ref()).and_then(|(p, source)| {
+        tracing::info!("Going on with {source} at {:.3?}, {}x{}", p.time, p.width, p.height);
+        crate::decoder::DecoderPipeline::new(
+            source,
+            Arc::clone(&frame_buffer),
+            Arc::clone(&frame_dirty),
+            p.width,
+            p.height,
+            0,
+            Some(p.time),
+        )
+        .inspect_err(|e| tracing::warn!("Cannot start decoding early: {e}"))
+        .ok()
+    });
+    if let (Some(source), Ok(mut state)) = (source.as_ref(), daemon_state.lock()) {
+        state.source_path = source.clone();
+    }
+
+    let conn = crate::resume::connect()?;
     let (globals, mut event_queue) = registry_queue_init(&conn)?;
     let qh = event_queue.handle();
 
@@ -270,13 +301,13 @@ pub fn run(
         layer_shell,
         outputs: Vec::new(),
         span_mode: false,
-        decode_width: 0,
-        decode_height: 0,
+        decode_width: position.filter(|_| pipeline.is_some()).map_or(0, |p| p.width),
+        decode_height: position.filter(|_| pipeline.is_some()).map_or(0, |p| p.height),
         frame_buffer,
         frame_dirty,
         daemon_state,
         command_rx,
-        pipeline: None,
+        pipeline,
         is_playing: false,
         exit: false,
         user_intent: UserIntent::Playing,
@@ -296,6 +327,10 @@ pub fn run(
         fade_requested: None,
         fade_drawn: None,
         last_cache_save: None,
+        resume_pending: source.is_some().then(std::time::Instant::now),
+        resume_at,
+        publisher: options.publish.as_deref().and_then(crate::resume::Publisher::new),
+        remember: options.remember,
         frames_drawn: 0,
         fps_last_update: std::time::Instant::now(),
         last_proc_stat: None,
@@ -339,7 +374,8 @@ pub fn run(
                 revents: 0,
             };
             // Safety: calling poll on a valid fd with proper pollfd struct
-            let poll_ret = unsafe { libc::poll(&mut pollfd, 1, 100) };
+            let wait = if renderer.resume_pending.is_some() { 4 } else { 100 };
+            let poll_ret = unsafe { libc::poll(&mut pollfd, 1, wait) };
             if poll_ret > 0 && pollfd.revents & libc::POLLIN != 0 {
                 match guard.read() {
                     Ok(_) => {}
@@ -363,6 +399,7 @@ pub fn run(
         // If commands arrived after output configure (race between Wayland events
         // and D-Bus commands), try starting the deferred pipeline now.
         renderer.try_deferred_start(&qh);
+        renderer.try_resume(&qh);
 
         if renderer.exit {
             break;
@@ -702,9 +739,11 @@ impl WallpaperRenderer {
 
     /// Save the current frame to disk cache periodically.
     fn maybe_save_cache(&mut self, frame: &[u8], src_w: u32, src_h: u32) {
+        // A whole picture, 15 MB on a 4K display: every 10 seconds, as it was, these came to 5 GB an hour written to
+        // the disk. One of the last half hour does as well for the moment before the first frame.
         let should_save = self
             .last_cache_save
-            .map(|t| t.elapsed().as_secs() >= 10)
+            .map(|t| t.elapsed().as_secs() >= 1800)
             .unwrap_or(true);
         if should_save && src_w > 0 && src_h > 0 {
             self.last_cache_save = Some(std::time::Instant::now());
@@ -717,7 +756,35 @@ impl WallpaperRenderer {
         }
     }
 
+    /// Draw the first frame of the source given at the start as soon as it is there, and play from it.
+    fn try_resume(&mut self, qh: &QueueHandle<Self>) {
+        let Some(since) = self.resume_pending else { return };
+        if !self.outputs.iter().any(|os| os.configured) {
+            return;
+        }
+        let failed = self.pipeline.as_ref().is_none_or(|p| p.has_error()) || since.elapsed().as_secs() >= 15;
+        if !failed && !self.frame_dirty.load(Ordering::Acquire) {
+            return;
+        }
+        self.resume_pending = None;
+        self.frame_dirty.store(false, Ordering::Relaxed);
+        tracing::info!("First picture {:?} after the start", since.elapsed());
+        // playing first, so that the frames after this one are asked for
+        self.reconcile_playback(qh);
+        self.draw_all_outputs(qh);
+    }
+
     fn draw_all_outputs(&mut self, qh: &QueueHandle<Self>) {
+        if self.resume_pending.is_some() {
+            return;
+        }
+        if let (Some(publisher), Some(pipeline)) = (&self.publisher, &self.pipeline) {
+            publisher.publish(crate::resume::Position {
+                time: pipeline.position(),
+                width: self.decode_width,
+                height: self.decode_height,
+            });
+        }
         self.update_stats();
         let src_w = self.decode_width;
         let src_h = self.decode_height;
@@ -857,6 +924,9 @@ impl WallpaperRenderer {
         surface: &wl_surface::WlSurface,
         qh: &QueueHandle<Self>,
     ) {
+        if self.resume_pending.is_some() {
+            return;
+        }
         let src_w = self.decode_width;
         let src_h = self.decode_height;
         let span = self.span_mode;
@@ -899,6 +969,10 @@ impl WallpaperRenderer {
     fn handle_command(&mut self, cmd: Command, qh: &QueueHandle<Self>) {
         match cmd {
             Command::SetSource(path) => {
+                self.resume_pending = None;
+                if let Some(file) = &self.remember {
+                    crate::resume::remember(file, &path);
+                }
                 // The old source stops first, so that the next frame in the shared buffer can only
                 // come from the new one.
                 if let Some(p) = self.pipeline.take() {
@@ -935,6 +1009,7 @@ impl WallpaperRenderer {
                     self.decode_width,
                     self.decode_height,
                     self.fps_cap,
+                    None,
                 ) {
                     Ok(pipeline) => {
                         let desired = self.desired_playing();
@@ -1060,6 +1135,9 @@ impl WallpaperRenderer {
     /// frame-callback chain.
     fn reconcile_playback(&mut self, qh: &QueueHandle<Self>) {
         let desired = self.desired_playing();
+        if self.resume_pending.is_some() {
+            return; // `try_resume` does it
+        }
         if desired == self.is_playing {
             return;
         }
@@ -1279,9 +1357,12 @@ impl WallpaperRenderer {
             self.decode_width,
             self.decode_height,
             self.fps_cap,
+            self.resume_pending.map(|_| self.resume_at),
         ) {
             Ok(pipeline) => {
-                if self.desired_playing() {
+                if self.resume_pending.is_some() {
+                    // it gets itself ready, and plays from the first picture that is drawn
+                } else if self.desired_playing() {
                     pipeline.play();
                 } else {
                     pipeline.pause();
@@ -1319,8 +1400,13 @@ impl WallpaperRenderer {
             self.decode_width,
             self.decode_height,
             self.fps_cap,
+            self.resume_pending.map(|_| self.resume_at),
         ) {
             Ok(pipeline) => {
+                if self.resume_pending.is_some() {
+                    self.pipeline = Some(pipeline);
+                    return;
+                }
                 let desired = self.desired_playing();
                 if desired {
                     pipeline.play();
