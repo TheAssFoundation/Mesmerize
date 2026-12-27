@@ -12,7 +12,11 @@ conflicts=('cachyos-settings')
 source=(sysctl.conf zram-generator.conf udev.rules system.conf user.conf oomd-slice.conf oomd-session.conf delegate.conf README.md)
 sha256sums=('b36d37d6f0d313263107007af42648d84c6fe812fb0903d3bcfe08f0a6e9ce51' '4991c53270f7695caeec3e22b01f950b06b76784f1ff8915f6adecedb6b057fb' 'a7a0a86b25dbc55d8c3c94f8fc8b6c1b5dd6689ba611335d056cc96bf40a384e' '24d9f3af72c533f36f91113e512f56ad830b4b5f352a6f6897a68cf7be6e9ba7' '4b3ba5f28ddeec948e19800d8cc20b3378e0690ec828411f30750c6230427383' '4a428558b1936b01eeed5714ce1886d8febf7557c669d451558316e65abe8f6b' 'd9a10657760c195ae0108f4e78528c406b49018ec319856b8535ee7bf0830bab' 'ba9d935f006ff53a0c13d8097697eb9715486220ecd59ad5c3e32d56e2d6d3f0' '9ba54e75bff3a6757938ba94a0c9efb2c75a1fc580fcf9bd61ca0401ed956898')
 
+source+=(makepkg.conf)
+sha256sums+=('3412f7197930e12a28d06da0cec5a35683a9c79b2f8091ce9f7aa0595b8ec772')
+
 package() {
+  install -Dm644 makepkg.conf "$pkgdir/etc/makepkg.conf.d/mesmerize.conf"
   local s="$pkgdir/usr/lib/systemd"
   install -Dm644 sysctl.conf "$pkgdir/usr/lib/sysctl.d/70-mesmerize.conf"
   install -Dm644 zram-generator.conf "$s/zram-generator.conf"
