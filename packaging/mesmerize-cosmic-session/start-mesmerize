@@ -4,6 +4,22 @@
 # and the switch is only offered for a display and port that can do it), otherwise with the
 # stock compositor. start-cosmic-hdr checks its compositor before use and falls back to the
 # stock start by itself when it cannot run.
+
+# Safe mode (mesmerize-safe-mode): the login entry of that name, asked for in Settings, or the desktop
+# did not come up three times in a row.
+safe=0
+if [ -x /usr/bin/mesmerize-safe-mode ]; then
+    /usr/bin/mesmerize-safe-mode login || safe=$?
+    [ "$1" != --safe ] || safe=10
+    case $safe in
+        10) exec /usr/bin/mesmerize-safe-mode run ;;
+        11) exec /usr/bin/mesmerize-safe-mode run auto ;;
+    esac
+    (/usr/bin/mesmerize-safe-mode up >/dev/null 2>&1 &)
+fi
+[ "$1" != --safe ] || shift
+# HDR that was switched on and never confirmed does not come back with the next login.
+[ -x /usr/bin/cosmic-hdr ] && /usr/bin/cosmic-hdr undo >/dev/null 2>&1
 # GTK programs get the desktop's title bar and glass (mesmer-gtk): their launchers come first.
 if [ -x /usr/bin/mesmer-gtk ] && [ -d /var/lib/mesmer-gtk/bin ]; then
     PATH=/var/lib/mesmer-gtk/bin:$PATH

@@ -19,7 +19,7 @@
 # mirror of libdisplay-info.
 
 pkgname=mesmerize-cosmic-hdr
-pkgver=1.12.0+hdr1.mz37
+pkgver=1.12.0+hdr1.mz38
 pkgrel=1
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')

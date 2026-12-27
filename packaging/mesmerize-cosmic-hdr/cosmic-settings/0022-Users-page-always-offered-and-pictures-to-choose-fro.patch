@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:23:05 -0500
+Subject: [PATCH] Users page: always offered, and pictures to choose from
+
+The page was left out whenever the accounts service was not running; it starts when asked and leaves again.
+
+Assisted-by: Claude
+---
+ cosmic-settings/src/pages/system/mod.rs       |  14 +-
+ cosmic-settings/src/pages/system/users/mod.rs | 120 +++++++++++++-----
+ i18n/en/cosmic_settings.ftl                   |   2 +
+ 3 files changed, 97 insertions(+), 39 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/system/mod.rs b/cosmic-settings/src/pages/system/mod.rs
+index d2deed7f4..b7479a306 100644
+--- a/cosmic-settings/src/pages/system/mod.rs
++++ b/cosmic-settings/src/pages/system/mod.rs
+@@ -67,9 +67,13 @@ async fn has_accounts_service() -> bool {
+         return false;
+     };
+ 
+-    dbus.name_has_owner(
+-        zbus::names::WellKnownName::from_static_str_unchecked("org.freedesktop.Accounts").into(),
+-    )
+-    .await
+-    .unwrap_or_default()
++    // Mesmerize: it starts when it is asked something, and leaves again. Whether it runs says nothing.
++    let name = "org.freedesktop.Accounts";
++    dbus.list_activatable_names()
++        .await
++        .is_ok_and(|names| names.iter().any(|known| known.as_str() == name))
++        || dbus
++            .name_has_owner(zbus::names::WellKnownName::from_static_str_unchecked(name).into())
++            .await
++            .unwrap_or_default()
+ }
+diff --git a/cosmic-settings/src/pages/system/users/mod.rs b/cosmic-settings/src/pages/system/users/mod.rs
+index a96000e80..67dbda54b 100644
+--- a/cosmic-settings/src/pages/system/users/mod.rs
++++ b/cosmic-settings/src/pages/system/users/mod.rs
+@@ -32,6 +32,12 @@ const USERS_ADMIN_POLKIT_POLICY_ID: &str = "com.system76.CosmicSettings.Users.Ad
+ const MAX_ICON_SIZE_BYTES: u64 = 1_048_576;
+ // Use a smaller threshold to ensure compressed images stay under the limit
+ const ICON_SIZE_THRESHOLD: u64 = 900_000; // 900KB
++// Mesmerize: the included pictures (package mesmerize-cosmic-session)
++const FACES: &str = match option_env!("MESMERIZE_FACES") {
++    Some(folder) => folder,
++    None => "/usr/share/mesmerize/faces",
++};
++
+ // Target dimensions for resized profile icons
+ const TARGET_ICON_SIZE: u32 = 512;
+ 
+@@ -69,6 +75,8 @@ pub struct Page {
+     selected_user_idx: Option<usize>,
+     dialog: Option<Dialog>,
+     default_icon: icon::Handle,
++    /// Mesmerize: the included pictures.
++    pictures: Vec<(PathBuf, icon::Handle)>,
+     password_label: String,
+     password_confirm_label: String,
+     username_label: String,
+@@ -88,6 +96,7 @@ impl Default for Page {
+             selected_user_idx: None,
+             dialog: None,
+             default_icon: icon::from_path(PathBuf::from(DEFAULT_ICON_FILE)),
++            pictures: included_pictures(),
+             password_label: crate::fl!("password"),
+             password_confirm_label: crate::fl!("password-confirm"),
+             username_label: crate::fl!("username"),
+@@ -110,6 +119,8 @@ pub enum Message {
+     NewUser(String, String, String, bool),
+     None,
+     SelectProfileImage(u64),
++    /// Mesmerize: one of the included pictures.
++    Picture(u64, PathBuf),
+     SelectedProfileImage(u64, Arc<Result<Url, file_chooser::Error>>),
+     SelectUser(usize),
+     SelectedUserDelete(u64),
+@@ -513,41 +524,15 @@ impl Page {
+                     }
+                 };
+ 
+-                return cosmic::task::future(async move {
+-                    let Ok(conn) = zbus::Connection::system().await else {
+-                        return Message::None;
+-                    };
+-
+-                    let Ok(user) = accounts_zbus::UserProxy::from_uid(&conn, uid).await else {
+-                        return Message::None;
+-                    };
+-
+-                    let Ok(path) = url.to_file_path() else {
+-                        tracing::error!("selected image is not a file path");
+-                        return Message::None;
+-                    };
+-
+-                    // Prepare the icon file, resizing if necessary to fit within accountsservice's 1MB limit
+-                    let icon_path = match prepare_icon_file(&path) {
+-                        Ok(p) => p,
+-                        Err(why) => {
+-                            tracing::error!(?why, "failed to prepare icon file");
+-                            return Message::None;
+-                        }
+-                    };
+-
+-                    let result = request_permission_on_denial(&conn, || {
+-                        user.set_icon_file(icon_path.to_str().unwrap())
+-                    })
+-                    .await;
+-
+-                    if let Err(why) = result {
+-                        tracing::error!(?why, "failed to set profile icon");
+-                        return Message::None;
+-                    }
++                let Ok(path) = url.to_file_path() else {
++                    tracing::error!("selected image is not a file path");
++                    return cosmic::Task::none();
++                };
++                return cosmic::task::future(set_picture(uid, path));
++            }
+ 
+-                    Message::LoadedIcon(uid, icon::from_path(path))
+-                });
++            Message::Picture(uid, path) => {
++                return cosmic::task::future(set_picture(uid, path));
+             }
+ 
+             Message::Edit(id, field, value) => {
+@@ -796,6 +781,72 @@ impl Page {
+ 
+ impl page::AutoBind<crate::pages::Message> for Page {}
+ 
++/// Mesmerize: the pictures that come with the desktop.
++fn included_pictures() -> Vec<(PathBuf, icon::Handle)> {
++    let mut pictures: Vec<_> = std::fs::read_dir(FACES)
++        .into_iter()
++        .flatten()
++        .filter_map(|entry| Some(entry.ok()?.path()))
++        .filter(|path| path.extension().is_some_and(|kind| kind == "png"))
++        .map(|path| (path.clone(), icon::from_path(path)))
++        .collect();
++    pictures.sort_by(|a, b| a.0.cmp(&b.0));
++    pictures
++}
++
++async fn set_picture(uid: u64, path: PathBuf) -> Message {
++    let Ok(conn) = zbus::Connection::system().await else {
++        return Message::None;
++    };
++
++    let Ok(user) = accounts_zbus::UserProxy::from_uid(&conn, uid).await else {
++        return Message::None;
++    };
++
++    // Prepare the icon file, resizing if necessary to fit within accountsservice's 1MB limit
++    let icon_path = match prepare_icon_file(&path) {
++        Ok(p) => p,
++        Err(why) => {
++            tracing::error!(?why, "failed to prepare icon file");
++            return Message::None;
++        }
++    };
++
++    let result = request_permission_on_denial(&conn, || {
++        user.set_icon_file(icon_path.to_str().unwrap())
++    })
++    .await;
++
++    if let Err(why) = result {
++        tracing::error!(?why, "failed to set profile icon");
++        return Message::None;
++    }
++
++    Message::LoadedIcon(uid, icon::from_path(path))
++}
++
++/// Mesmerize: pictures to choose from, and a way to a file.
++fn picture_row<'a>(page: &'a Page, user: &'a User) -> Element<'a, Message> {
++    let choose = widget::button::standard(fl!("users", "picture-file"))
++        .on_press(Message::SelectProfileImage(user.id));
++    let head = settings::item(fl!("users", "picture"), choose);
++    if page.pictures.is_empty() {
++        return head.into();
++    }
++    let pictures = page.pictures.iter().map(|(path, handle)| {
++        widget::button::custom(icon::icon(handle.clone()).size(50))
++            .padding(4)
++            .class(cosmic::theme::Button::Icon)
++            .on_press(Message::Picture(user.id, path.clone()))
++            .into()
++    });
++    column::with_capacity(2)
++        .push(head)
++        .push(widget::flex_row(pictures.collect()).column_spacing(4).row_spacing(4))
++        .spacing(cosmic::theme::spacing().space_xxs)
++        .into()
++}
++
+ fn user_list() -> Section<crate::pages::Message> {
+     crate::slab!(descriptions {
+         user_type_standard = fl!("users", "standard");
+@@ -891,6 +942,7 @@ fn user_list() -> Section<crate::pages::Message> {
+ 
+                     if expanded {
+                         user_list = user_list
++                            .add(picture_row(page, user))
+                             .add(settings::item(&page.fullname_label, fullname))
+                             .add(settings::item(&page.username_label, username))
+                             .add(settings::item(&page.password_label, password));
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 49d8f9f39..f37f85ecd 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -1322,6 +1322,8 @@ firmware = Firmware
+ 
+ users = Users
+     .admin = Admin
++    .picture = Picture
++    .picture-file = Choose a file…
+     .standard = Standard
+     .profile-add = Choose profile image
+ 
+-- 
+2.98.0
+

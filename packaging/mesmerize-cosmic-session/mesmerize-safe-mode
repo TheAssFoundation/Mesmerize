@@ -1,0 +1,205 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Mesmerize safe mode: a login with the stock desktop, and settings put back to how they come.
+#
+#   mesmerize-safe-mode status            what is planned, and whether this is safe mode
+#   mesmerize-safe-mode next on|off       use safe mode at the next login, once
+#   mesmerize-safe-mode reset PART        put PART's settings back to how they come, at the next login
+#   mesmerize-safe-mode keep PART         no, leave them as they are
+#   mesmerize-safe-mode backups           what was put back so far, newest first
+#   mesmerize-safe-mode restore NAME      have the settings of that backup back, at the next login
+#   PART: displays, look, panel, shortcuts
+#
+# start-mesmerize uses: login (before every login), run (instead of the normal desktop), up (the desktop is there).
+#
+# In safe mode the stock compositor runs, without glass, HDR or Flux, and nothing the user has added to the login is
+# started. The user's own settings are never touched: the desktop gets a folder of its own for them, in which
+# everything that is not the desktop's (browser, editor, games) leads to the real one. It is gone at the next login.
+set -u
+real=${MESMERIZE_REAL_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}}
+real_state=${MESMERIZE_REAL_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}}
+me=$real_state/mesmerize/safe-mode farm=$me/session backups=$real_state/mesmerize/settings-backups
+stock=${MESMERIZE_STOCK_START:-/usr/bin/start-cosmic} hdr=/usr/lib/cosmic-hdr
+# What is the desktop's own look and state: not shared with safe mode.
+own=" cosmic cosmic-comp cosmic-hdr cosmic-settings-daemon autostart "
+# What the desktop writes its colours or fonts into: safe mode gets a copy.
+copied=" dconf gtk-3.0 gtk-4.0 kdeglobals qt5ct qt6ct "
+
+note() { logger -t mesmerize-safe-mode -- "$*" 2>/dev/null; echo "$*" >&2; }
+
+# The settings of a part, below the folders for settings (c) and state (s).
+paths() {
+    case $1 in
+        displays) printf '%s\n' c/cosmic/com.system76.CosmicComp/v1/hdr_outputs c/cosmic/net.mesmerize.{Display,AutoHdr,AutoFsr} c/cosmic-hdr s/cosmic-hdr s/cosmic-comp/outputs.ron s/cosmic/net.mesmerize.{AutoHdr,AutoFsr} ;;
+        look) printf '%s\n' c/cosmic/com.system76.CosmicTheme.{Dark,Light}{,.Builder} c/cosmic/com.system76.{CosmicTheme.Mode,CosmicTk,CosmicBackground,CosmicBackground.Dark,CosmicBackground.Light} c/cosmic/net.mesmerize.{Glass,Theme} c/cosmic/com.system76.CosmicComp/v1/{active_hint,appearance_settings} s/cosmic/com.system76.CosmicBackground ;;
+        panel) printf '%s\n' c/cosmic/com.system76.{CosmicPanel,CosmicPanel.Panel,CosmicPanel.Dock,CosmicPanelButton,CosmicAppList,CosmicAppletAudio,CosmicAppletBattery,CosmicAppletTime} ;;
+        shortcuts) printf '%s\n' c/cosmic/com.system76.CosmicSettings.{Shortcuts,WindowRules} ;;
+        *) return 1 ;;
+    esac
+}
+place() { case $1 in c/*) echo "$real/${1#c/}" ;; s/*) echo "$real_state/${1#s/}" ;; esac; }
+
+# The settings of PART, out of the way and into a backup; nothing is deleted.
+put_back() {
+    local part=$1 name to path from
+    name=$(date +%Y%m%d-%H%M%S)-$part; to=$backups/$name
+    [ ! -e "$to" ] || { sleep 1; name=$(date +%Y%m%d-%H%M%S)-$part; to=$backups/$name; }
+    mkdir -p "$to" || return 1
+    while read -r path; do
+        from=$(place "$path"); [ -e "$from" ] || [ -L "$from" ] || continue
+        mkdir -p "$to/$(dirname "$path")" && mv -T -- "$from" "$to/$path" || note "$from could not be moved to $to"
+    done < <(paths "$part")
+    note "settings put back to how they come: $part (the old ones are in $to)"
+}
+
+# The settings of a backup come back; those they replace become a backup themselves.
+bring_back() {
+    local name=$1 part path to
+    part=${name##*-}; [ -d "$backups/$name" ] && paths "$part" > /dev/null || { note "no backup $name"; return 1; }
+    put_back "$part"
+    while read -r path; do
+        [ -e "$backups/$name/$path" ] || continue
+        to=$(place "$path"); mkdir -p "$(dirname "$to")" && cp -aT -- "$backups/$name/$path" "$to"
+    done < <(paths "$part")
+    note "settings brought back: $name"
+}
+
+manager() { command -v systemctl > /dev/null && systemctl --user "$@" 2> /dev/null; }
+
+# The services the user has added to the login, and programs of their autostart.
+extras() {
+    local dir file
+    for dir in "$real/systemd/user" /etc/systemd/user; do
+        for file in "$dir"/graphical-session.target.wants/*.service; do [ -L "$file" ] || [ -e "$file" ] && basename "$file"; done
+    done
+    echo cosmic-ext-flux-daemon.service
+    for file in "$real"/autostart/*.desktop; do
+        [ -e "$file" ] && echo "app-$(systemd-escape "$(basename "$file" .desktop)")@autostart.service"
+    done
+}
+dropins=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user
+
+# After a safe mode, however it ended.
+leave() {
+    local file name kind home at
+    for file in "$dropins"/*.d/mesmerize-safe-mode.conf; do
+        [ -e "$file" ] || continue
+        rm -f -- "$file"; rmdir -- "$(dirname "$file")" 2> /dev/null
+    done
+    if [ -d "$farm" ]; then
+        manager unset-environment MESMERIZE_SAFE_MODE MESMERIZE_REAL_CONFIG MESMERIZE_REAL_STATE XDG_CONFIG_HOME XDG_STATE_HOME
+        manager daemon-reload
+        manager stop dconf.service
+        # What programs have put beside the links is theirs, and goes where it belongs.
+        for kind in config state; do
+            home=$real; [ $kind = config ] || home=$real_state
+            for at in "$farm/$kind"/* "$farm/$kind"/.[!.]*; do
+                name=${at##*/}
+                [ -e "$at" ] && [ ! -L "$at" ] || continue
+                case "$own$copied" in *" $name "*) continue ;; esac
+                if [ -f "$at" ] || [ ! -e "$home/$name" ]; then mv -fT -- "$at" "$home/$name"; fi
+            done
+        done
+        rm -rf -- "$farm"
+    fi
+}
+
+run() {
+    local why=${1:-} kind home at name unit
+    [ -z "$why" ] || shift
+    leave; mkdir -p "$farm"/{config,state,bin} || { note "no room for safe mode; starting the stock desktop with your settings"; exec "$stock"; }
+    for kind in config state; do
+        home=$real; [ $kind = config ] || home=$real_state
+        for at in "$home"/* "$home"/.[!.]*; do
+            [ -e "$at" ] || [ -L "$at" ] || continue
+            name=${at##*/}
+            case "$own" in *" $name "*) continue ;; esac
+            case "$copied" in
+                *" $name "*) cp -r --preserve=mode -- "$at" "$farm/$kind/$name"; rm -f -- "$farm/$kind/$name/gtk.css" 2> /dev/null ;;
+                *) ln -s -- "$at" "$farm/$kind/$name" ;;
+            esac
+        done
+    done
+    # The settings program with the Recovery page.
+    [ ! -x $hdr/cosmic-settings ] || ln -s $hdr/cosmic-settings "$farm/bin/cosmic-settings"
+    while read -r unit; do
+        mkdir -p "$dropins/$unit.d" && printf '# %s\n[Unit]\nConditionEnvironment=!MESMERIZE_SAFE_MODE\n' "Mesmerize safe mode; gone at the next login" > "$dropins/$unit.d/mesmerize-safe-mode.conf"
+    done < <(extras | sort -u)
+    export MESMERIZE_SAFE_MODE=1 MESMERIZE_REAL_CONFIG=$real MESMERIZE_REAL_STATE=$real_state
+    export XDG_CONFIG_HOME=$farm/config XDG_STATE_HOME=$farm/state PATH=$farm/bin:$PATH
+    manager stop dconf.service
+    manager daemon-reload
+    manager import-environment MESMERIZE_SAFE_MODE MESMERIZE_REAL_CONFIG MESMERIZE_REAL_STATE XDG_CONFIG_HOME XDG_STATE_HOME
+    note "safe mode${why:+ ($why)}"
+    ("$0" tell "$why" > /dev/null 2>&1 &)
+    "$stock"; at=$?
+    leave
+    exit $at
+}
+
+# Says that this is safe mode, once something is there to show it, and opens the page to repair things.
+tell() {
+    local text="The desktop as it comes: no glass, HDR or Flux, and nothing you added to the login. Your own settings are kept and are back at the next login."
+    [ "${1:-}" != auto ] || text="The desktop did not come up three times in a row. $text"
+    for _ in {1..60}; do
+        busctl --user status org.freedesktop.Notifications > /dev/null 2>&1 && break
+        sleep 1; [ -d "$farm" ] || exit 0
+    done
+    sleep 2
+    notify-send -a Mesmerize -i security-high-symbolic -u critical "Safe mode" "$text"
+    exec cosmic-settings process-protection
+}
+
+mkdir -p "$me"
+part() { paths "${1:-}" > /dev/null || { echo "parts: displays, look, panel, shortcuts" >&2; exit 2; }; }
+case ${1:-} in
+    status)
+        echo "safe-mode ${MESMERIZE_SAFE_MODE:-0}"
+        [ -e "$me/next" ] && echo "next 1" || echo "next 0"
+        [ ! -s "$me/plan" ] || cat "$me/plan"
+        ;;
+    next)
+        case ${2:-} in on) : > "$me/next" ;; off) rm -f "$me/next" ;; *) exit 2 ;; esac
+        ;;
+    reset | keep)
+        part "${2:-}"; touch "$me/plan"
+        grep -vxF "reset $2" "$me/plan" | grep -v "^restore .*-$2\$" > "$me/plan.new"
+        [ "$1" = keep ] || echo "reset $2" >> "$me/plan.new"
+        mv "$me/plan.new" "$me/plan"
+        ;;
+    restore)
+        case ${2:-} in */* | '') exit 2 ;; esac
+        [ -d "$backups/$2" ] || { echo "no backup $2" >&2; exit 1; }
+        "$0" keep "${2##*-}" && echo "restore $2" >> "$me/plan"
+        ;;
+    backups) ls -1r "$backups" 2> /dev/null; true ;;
+    login)
+        # Before every login: 0 for the normal desktop, 10 when safe mode is asked for, 11 when the last three logins
+        # did not get as far as a desktop.
+        leave
+        if [ -s "$me/plan" ]; then
+            mv "$me/plan" "$me/plan.now"
+            while read -r what which; do
+                case $what in reset) put_back "$which" ;; restore) bring_back "$which" ;; esac
+            done < "$me/plan.now"
+            rm -f "$me/plan.now"
+        fi
+        if [ -e "$me/next" ]; then rm -f "$me/next" "$me/failed"; exit 10; fi
+        failed=$(cat "$me/failed" 2> /dev/null); case $failed in '' | *[!0-9]*) failed=0 ;; esac
+        if [ "$failed" -ge 3 ]; then rm -f "$me/failed"; exit 11; fi
+        echo $((failed + 1)) > "$me/failed"
+        exit 0
+        ;;
+    up)
+        # The panel runs and stays: this login has worked.
+        for _ in {1..120}; do
+            sleep "${MESMERIZE_SAFE_WAIT:-10}"
+            pid=$(pgrep -o -u "$(id -u)" -x cosmic-panel) || continue
+            sleep "${MESMERIZE_SAFE_WAIT:-10}"
+            [ ! -d "/proc/$pid" ] || { rm -f "$me/failed"; exit 0; }
+        done
+        ;;
+    run) shift; run "$@" ;;
+    tell) shift; tell "$@" ;;
+    *) sed -n '4,13s/^# \{0,1\}//p' "$0"; [ -n "${1:-}" ] && exit 2 || exit 0 ;;
+esac

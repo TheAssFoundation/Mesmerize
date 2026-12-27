@@ -20,11 +20,12 @@ depends=(bash cosmic-applets cosmic-app-library cosmic-bg cosmic-comp cosmic-fil
          cosmic-randr cosmic-screenshot cosmic-settings-daemon cosmic-settings cosmic-workspaces
          libgcc glibc noto-fonts switcheroo-control ttf-opensans vulkan-driver
          xdg-desktop-portal-cosmic xorg-xwayland)
-makedepends=(cargo git)
+makedepends=(cargo git librsvg python)
 checkdepends=(dbus)
 optdepends=('orca: screen reader'
             'mesmer-login-sddm-theme: login screen that turns into the desktop, and the glass clock'
             'mesmer-gtk: one title bar and glass for GTK programs'
+            'libnotify: says that safe mode is on'
             'mesmerize-cosmic-hdr: HDR-capable compositor, used by the Mesmerize login entry when installed')
 provides=("cosmic-session=1:1.12.0")
 conflicts=(cosmic-session)
@@ -33,10 +34,16 @@ _commit=3eaaa04844de1f5d8b1327471fd6fa8dd6cc3444
 options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-session.git#tag=${_tag}"
         0001-process-recovery.patch
-        start-mesmerize)
+        start-mesmerize
+        mesmerize-safe-mode
+        test-safe-mode.sh
+        faces.py)
 b2sums=('SKIP'
         'c6b535d78c73628bc4eafbc84084a85bc4e14e5ff3153cc5613159954f5595961e38ed21644f5708427795a2afc3c491f896e34742130be37b02afd4d0b64f7e'
-        '1a97697f7545c6d9f186593e472f974d9b7ccbeccbc1a475803f8570d7686d199761f594406854e732ca4ff2277697cf649a2d16eaf6f2ce1d9f912109796578')
+        'ce9ae8eb1a5cd373a9ccca75c641201b553ef61ab8cd8ad18fb4815379d1c89795b8d90172a09db38d3848b1dc1287f550be906f930147c4e26c568e9e42b859'
+        '745210ff4e217e0e266125c16b709764d897bb249509ea4473ce9c118af31d39983f2cfd5334b2c0c9cdacd9130a00927104739ed534a94c0c0d82f2aa0c928b'
+        '615e8e4a0593fd672fa408a8d2508485c9b26f33429ac544053151596fc96f0cac8a31820533d7fadfb32aa6bef5e16b06f2c1960768760b2fd626c70bd8f2ec'
+        '6d19a26feb90a3a881f0e45e9ddf27094b00d09bfe9b72d023fe0ca6d5f538fdb31b365ffe57f2e94e513c94d9c66bd933779b2a0baf7c04c53bcad1a03c658f')
 
 prepare() {
   cd cosmic-session
@@ -57,6 +64,7 @@ check() {
   # fault injection on the real binary with a private bus and stand-in compositor and components.
   CARGO_TARGET_DIR=target/check cargo test --frozen --no-default-features --features fault-injection \
     -- --test-threads=4
+  bash "$srcdir/test-safe-mode.sh" "$srcdir/mesmerize-safe-mode"
 }
 
 package() {
@@ -72,6 +80,18 @@ package() {
          -e 's|^Comment=.*|Comment=Mesmerize desktop|' -e '/^Comment\[/d' \
          "$pkgdir/usr/share/wayland-sessions/cosmic.desktop"
   grep -qx 'Exec=/usr/bin/start-mesmerize' "$pkgdir/usr/share/wayland-sessions/cosmic.desktop"
+  # Safe mode: the stock desktop with stock settings, offered beside it.
+  install -Dm0755 "$srcdir/mesmerize-safe-mode" "$pkgdir/usr/bin/mesmerize-safe-mode"
+  sed -e 's|^Name=.*|Name=Mesmerize (safe mode)|' -e 's|^Exec=.*|Exec=/usr/bin/start-mesmerize --safe|' \
+      -e 's|^Comment=.*|Comment=The desktop as it comes; your settings are kept|' \
+      "$pkgdir/usr/share/wayland-sessions/cosmic.desktop" > "$pkgdir/usr/share/wayland-sessions/mesmerize-safe.desktop"
+  # User pictures to choose from in Settings.
+  python3 "$srcdir/faces.py" "$srcdir/faces"
+  install -d "$pkgdir/usr/share/mesmerize/faces"
+  local face
+  for face in "$srcdir"/faces/*.svg; do
+    rsvg-convert -w 512 "$face" -o "$pkgdir/usr/share/mesmerize/faces/$(basename "$face" .svg).png"
+  done
   install -Dm0644 data/cosmic-mimeapps.list "$pkgdir/usr/share/applications/cosmic-mimeapps.list"
   install -Dm0644 data/dconf/profile/cosmic "$pkgdir/usr/share/dconf/profile/cosmic"
   # The stand-ins of the tests are never installed.

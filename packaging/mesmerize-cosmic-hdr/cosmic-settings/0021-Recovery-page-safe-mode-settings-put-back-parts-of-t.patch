@@ -1,0 +1,557 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:14:54 -0500
+Subject: [PATCH] Recovery page: safe mode, settings put back, parts of the
+ desktop
+
+Assisted-by: Claude
+---
+ Cargo.lock                                    |   1 +
+ cosmic-settings/Cargo.toml                    |   1 +
+ .../src/pages/system/protection.rs            | 369 +++++++++++++++++-
+ i18n/en/cosmic_settings.ftl                   |  70 ++++
+ 4 files changed, 432 insertions(+), 9 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 5734e4f78..ab44ae694 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1639,6 +1639,7 @@ dependencies = [
+  "secret-service",
+  "secure-string",
+  "serde",
++ "serde_json",
+  "slab",
+  "slotmap",
+  "smithay-client-toolkit",
+diff --git a/cosmic-settings/Cargo.toml b/cosmic-settings/Cargo.toml
+index bbc6af00d..88b82e49f 100644
+--- a/cosmic-settings/Cargo.toml
++++ b/cosmic-settings/Cargo.toml
+@@ -76,6 +76,7 @@ secret-service = { version = "6.0.0", features = [
+     "rt-tokio",
+ ], optional = true }
+ serde = { version = "1.0.229", features = ["derive"] }
++serde_json = "1.0"
+ slab = "0.4.12"
+ slotmap = "1.1.1"
+ static_init = "1.0.4"
+diff --git a/cosmic-settings/src/pages/system/protection.rs b/cosmic-settings/src/pages/system/protection.rs
+index 3db92bde2..6f6a6dafd 100644
+--- a/cosmic-settings/src/pages/system/protection.rs
++++ b/cosmic-settings/src/pages/system/protection.rs
+@@ -1,8 +1,10 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+-//! Process protection: the switch and a short status of the session's
+-//! recovery supervisor (`net.mesmerize.Recovery1`, owned by cosmic-session).
++//! Recovery: safe mode and settings put back to how they come (the program
++//! `mesmerize-safe-mode`), and process protection, the switch and the status
++//! of the session's recovery supervisor (`net.mesmerize.Recovery1`, owned by
++//! cosmic-session).
+ 
+-use cosmic::widget::{settings, text};
++use cosmic::widget::{button, settings, text};
+ use cosmic::{Apply, Task};
+ use cosmic_settings_page::{self as page, Section, section};
+ use slotmap::SlotMap;
+@@ -21,8 +23,130 @@ pub struct Status {
+     pub failures: u32,
+ }
+ 
++/// The groups of settings that can be put back, as `mesmerize-safe-mode` calls them.
++const GROUPS: [&str; 4] = ["displays", "look", "panel", "shortcuts"];
++
++/// What `mesmerize-safe-mode` knows.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct Safe {
++    /// This session is one.
++    active: bool,
++    /// The next one will be.
++    next: bool,
++    /// Groups put back at the next login.
++    reset: Vec<String>,
++    /// Backups that come back at the next login.
++    restore: Vec<String>,
++    /// Newest first: `20261226-231500-look`.
++    backups: Vec<String>,
++}
++
++impl Safe {
++    fn parse(status: &str, backups: &str) -> Self {
++        let mut safe = Self {
++            backups: backups.lines().map(str::to_owned).collect(),
++            ..Self::default()
++        };
++        for line in status.lines() {
++            match line.split_once(' ') {
++                Some(("safe-mode", value)) => safe.active = value == "1",
++                Some(("next", value)) => safe.next = value == "1",
++                Some(("reset", group)) => safe.reset.push(group.to_owned()),
++                Some(("restore", backup)) => safe.restore.push(backup.to_owned()),
++                _ => (),
++            }
++        }
++        safe
++    }
++
++    async fn read() -> Option<Self> {
++        Some(Self::parse(&tool(&["status"]).await?, &tool(&["backups"]).await?))
++    }
++}
++
++async fn tool(arguments: &[&str]) -> Option<String> {
++    let output = tokio::process::Command::new("mesmerize-safe-mode")
++        .args(arguments)
++        .output()
++        .await
++        .inspect_err(|why| tracing::warn!("mesmerize-safe-mode: {why}"))
++        .ok()?;
++    if !output.status.success() {
++        tracing::error!(?arguments, "mesmerize-safe-mode: {}", String::from_utf8_lossy(&output.stderr));
++    }
++    Some(String::from_utf8_lossy(&output.stdout).into_owned())
++}
++
++/// Group and time of a backup.
++fn backup(name: &str) -> Option<(&str, chrono::NaiveDateTime)> {
++    let (time, group) = name.rsplit_once('-')?;
++    let time = chrono::NaiveDateTime::parse_from_str(time, "%Y%m%d-%H%M%S").ok()?;
++    GROUPS.contains(&group).then_some((group, time))
++}
++
++/// A part of the desktop, from the supervisor's ledger.
++#[derive(Clone, Debug, serde::Deserialize, PartialEq, Eq)]
++pub struct Part {
++    id: String,
++    #[serde(default)]
++    desired: String,
++    phase: String,
++    health: String,
++    #[serde(default)]
++    failures_this_session: u32,
++    #[serde(default)]
++    last_failure_class: Option<String>,
++}
++
++impl Part {
++    fn parse(ledger: &str) -> Vec<Self> {
++        #[derive(serde::Deserialize)]
++        struct Ledger {
++            services: Vec<Part>,
++        }
++        serde_json::from_str::<Ledger>(ledger)
++            .inspect_err(|why| tracing::error!("process protection: ledger not understood: {why}"))
++            .map(|ledger| ledger.services)
++            .unwrap_or_default()
++    }
++
++    /// Down and not coming back by itself soon.
++    fn down(&self) -> bool {
++        self.desired != "stopped" && matches!(self.phase.as_str(), "quarantined" | "stopped")
++    }
++
++    fn describe(&self) -> String {
++        let state = match self.phase.as_str() {
++            _ if self.desired == "stopped" => fl!("recovery-state", "off"),
++            "ready" if self.health == "degraded" => fl!("recovery-state", "degraded"),
++            "ready" => fl!("recovery-state", "running"),
++            "finished" => fl!("recovery-state", "finished"),
++            "quarantined" | "stopped" => fl!("recovery-state", "down"),
++            _ => fl!("recovery-state", "starting"),
++        };
++        if self.failures_this_session == 0 {
++            return state;
++        }
++        let why = self.last_failure_class.as_deref().unwrap_or("unknown");
++        let why = fl!("recovery-reason", reason = why);
++        let failures = fl!("recovery-state", "failures", count = self.failures_this_session);
++        format!("{state} · {failures} ({why})")
++    }
++}
++
+ #[derive(Clone, Debug)]
+ pub enum Message {
++    /// `None`: there is no `mesmerize-safe-mode` here.
++    Safe(Option<Safe>),
++    /// Safe mode at the next login.
++    Next(bool),
++    /// Put a group of settings back at the next login.
++    Reset(&'static str, bool),
++    /// Have a backup back at the next login.
++    Restore(String, bool),
++    /// Start a part that is down.
++    Retry(String),
++    Parts(Vec<Part>),
+     /// `None`: no supervisor answered in this session.
+     Status(Option<Status>),
+     Toggle(bool),
+@@ -46,6 +170,8 @@ pub struct Page {
+     /// Asked at least once.
+     loaded: bool,
+     status: Option<Status>,
++    safe: Option<Safe>,
++    parts: Vec<Part>,
+     on_enter_handle: Option<cosmic::iced::task::Handle>,
+ }
+ 
+@@ -60,19 +186,42 @@ impl page::Page<crate::pages::Message> for Page {
+         &self,
+         sections: &mut SlotMap<section::Entity, Section<crate::pages::Message>>,
+     ) -> Option<page::Content> {
+-        Some(vec![sections.insert(switch()), sections.insert(state())])
++        Some(vec![
++            sections.insert(safe_mode()),
++            sections.insert(put_back()),
++            sections.insert(backups()),
++            sections.insert(switch()),
++            sections.insert(state()),
++            sections.insert(parts()),
++        ])
+     }
+ 
+     fn info(&self) -> page::Info {
+         page::Info::new("process-protection", "security-high-symbolic")
+-            .title(fl!("process-protection"))
+-            .description(fl!("process-protection", "desc"))
++            .title(fl!("recovery"))
++            .description(fl!("recovery", "desc"))
+     }
+ 
+     fn on_enter(&mut self) -> Task<crate::pages::Message> {
+-        let (task, handle) = Task::future(async move {
+-            crate::pages::Message::Protection(Message::Status(read().await))
+-        })
++        // Looked at again and again while the page is open: parts fail and come back.
++        let (task, handle) = Task::stream(cosmic::iced::stream::channel(
++            4,
++            |mut out: futures::channel::mpsc::Sender<crate::pages::Message>| async move {
++                use futures::SinkExt;
++                loop {
++                    for message in [
++                        Message::Safe(Safe::read().await),
++                        Message::Status(read().await),
++                        Message::Parts(ledger().await),
++                    ] {
++                        if out.send(message.into()).await.is_err() {
++                            return;
++                        }
++                    }
++                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
++                }
++            },
++        ))
+         .abortable();
+         self.on_enter_handle = Some(handle);
+         task
+@@ -88,7 +237,39 @@ impl page::Page<crate::pages::Message> for Page {
+ 
+ impl Page {
+     pub fn update(&mut self, message: Message) -> cosmic::app::Task<crate::Message> {
++        let ask = |arguments: Vec<String>| {
++            cosmic::Task::future(async move {
++                tool(&arguments.iter().map(String::as_str).collect::<Vec<_>>()).await;
++                Message::Safe(Safe::read().await)
++            })
++            .map(crate::app::Message::from)
++            .map(Into::into)
++        };
+         match message {
++            Message::Safe(safe) => self.safe = safe,
++            Message::Parts(parts) => self.parts = parts,
++            Message::Next(on) => {
++                if let Some(safe) = self.safe.as_mut() {
++                    safe.next = on;
++                }
++                return ask(vec!["next".into(), if on { "on" } else { "off" }.into()]);
++            }
++            Message::Reset(group, on) => {
++                return ask(vec![if on { "reset" } else { "keep" }.into(), group.into()]);
++            }
++            Message::Restore(name, true) => return ask(vec!["restore".into(), name]),
++            Message::Restore(name, false) => {
++                let group = backup(&name).map_or("", |(group, _)| group);
++                return ask(vec!["keep".into(), group.into()]);
++            }
++            Message::Retry(id) => {
++                return cosmic::Task::future(async move {
++                    retry(&id).await;
++                    Message::Parts(ledger().await)
++                })
++                .map(crate::app::Message::from)
++                .map(Into::into);
++            }
+             Message::Status(status) => {
+                 self.loaded = true;
+                 self.status = status;
+@@ -129,6 +310,26 @@ async fn read() -> Option<Status> {
+     })
+ }
+ 
++async fn ledger() -> Vec<Part> {
++    let answer: zbus::Result<String> = match proxy().await {
++        Ok(proxy) => proxy.call("Ledger", &()).await,
++        Err(why) => Err(why),
++    };
++    answer.map(|text| Part::parse(&text)).unwrap_or_default()
++}
++
++/// Quarantined parts are tried again; stopped ones are started.
++async fn retry(id: &str) {
++    let Ok(proxy) = proxy().await else { return };
++    for method in ["Retry", "Start"] {
++        match proxy.call::<_, _, bool>(method, &(id,)).await {
++            Ok(true) => return,
++            Ok(false) => (),
++            Err(why) => tracing::error!("process protection: {method} {id}: {why}"),
++        }
++    }
++}
++
+ async fn set(on: bool) -> Option<Status> {
+     match proxy().await {
+         Ok(proxy) => {
+@@ -141,6 +342,125 @@ async fn set(on: bool) -> Option<Status> {
+     read().await
+ }
+ 
++fn safe_mode() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        title = fl!("safe-mode");
++        about = fl!("safe-mode", "about");
++        active = fl!("safe-mode", "active");
++        active_about = fl!("safe-mode", "active-about");
++    });
++
++    Section::default()
++        .descriptions(descriptions)
++        .show_while::<Page>(|page| page.safe.is_some())
++        .view::<Page>(move |_binder, page, section| {
++            let desc = &section.descriptions;
++            let safe = page.safe.as_ref();
++            let mut list = settings::section();
++            if safe.is_some_and(|safe| safe.active) {
++                list = list.add(
++                    settings::item::builder(&*desc[active])
++                        .description(&*desc[active_about])
++                        .icon(cosmic::widget::icon::from_name("security-high-symbolic").size(24))
++                        .control(text::body("")),
++                );
++            }
++            list.add(
++                settings::item::builder(&*desc[title])
++                    .description(&*desc[about])
++                    .toggler(safe.is_some_and(|safe| safe.next), Message::Next),
++            )
++            .apply(cosmic::Element::from)
++            .map(crate::pages::Message::Protection)
++        })
++}
++
++fn put_back() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        _about = fl!("put-back", "about");
++    });
++
++    Section::default()
++        .title(fl!("put-back"))
++        .descriptions(descriptions)
++        .show_while::<Page>(|page| page.safe.is_some())
++        .view::<Page>(move |_binder, page, section| {
++            let mut list = settings::section().title(&section.title);
++            for group in GROUPS {
++                let on = page
++                    .safe
++                    .as_ref()
++                    .is_some_and(|safe| safe.reset.iter().any(|planned| planned == group));
++                list = list.add(
++                    settings::item::builder(fl!("put-back-group", group = group))
++                        .description(fl!("put-back-what", group = group))
++                        .toggler(on, move |on| Message::Reset(group, on)),
++                );
++            }
++            cosmic::widget::column::with_children(vec![
++                list.into(),
++                text::caption(&*section.descriptions[_about]).into(),
++            ])
++            .spacing(8)
++            .apply(cosmic::Element::from)
++            .map(crate::pages::Message::Protection)
++        })
++}
++
++fn backups() -> Section<crate::pages::Message> {
++    Section::default()
++        .title(fl!("put-back-before"))
++        .show_while::<Page>(|page| {
++            page.safe
++                .as_ref()
++                .is_some_and(|safe| safe.backups.iter().any(|name| backup(name).is_some()))
++        })
++        .view::<Page>(move |_binder, page, section| {
++            let mut list = settings::section().title(&section.title);
++            if let Some(safe) = &page.safe {
++                let known = safe.backups.iter().filter_map(|name| Some((name, backup(name)?)));
++                for (name, (group, time)) in known.take(6) {
++                    let planned = safe.restore.contains(name);
++                    let control = button::standard(if planned {
++                        fl!("put-back-before", "planned")
++                    } else {
++                        fl!("put-back-before", "restore")
++                    })
++                    .on_press(Message::Restore(name.clone(), !planned));
++                    list = list.add(
++                        settings::item::builder(fl!("put-back-group", group = group))
++                            .description(time.format("%-d %B %Y, %H:%M").to_string())
++                            .control(control),
++                    );
++                }
++            }
++            list.apply(cosmic::Element::from)
++                .map(crate::pages::Message::Protection)
++        })
++}
++
++fn parts() -> Section<crate::pages::Message> {
++    Section::default()
++        .title(fl!("recovery-parts"))
++        .show_while::<Page>(|page| !page.parts.is_empty())
++        .view::<Page>(move |_binder, page, section| {
++            let mut list = settings::section().title(&section.title);
++            for part in &page.parts {
++                let item = settings::item::builder(fl!("recovery-part", id = part.id.as_str()));
++                list = list.add(if part.down() {
++                    item.description(part.describe()).control(
++                        button::standard(fl!("recovery-parts", "start"))
++                            .on_press(Message::Retry(part.id.clone())),
++                    )
++                } else {
++                    item.control(text::body(part.describe()))
++                });
++            }
++            list.apply(cosmic::Element::from)
++                .map(crate::pages::Message::Protection)
++        })
++}
++
+ fn switch() -> Section<crate::pages::Message> {
+     crate::slab!(descriptions {
+         title = fl!("process-protection");
+@@ -202,3 +522,34 @@ fn state() -> Section<crate::pages::Message> {
+                 .map(crate::pages::Message::Protection)
+         })
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn what_the_program_says() {
++        let safe = Safe::parse(
++            "safe-mode 1\nnext 0\nreset look\nrestore 20261226-231500-panel\n",
++            "20261226-231500-panel\n",
++        );
++        assert!(safe.active && !safe.next);
++        assert_eq!(safe.reset, ["look"]);
++        assert_eq!(safe.restore, safe.backups);
++        let (group, time) = backup(&safe.backups[0]).unwrap();
++        assert_eq!((group, time.to_string().as_str()), ("panel", "2026-12-26 23:15:00"));
++        assert!(backup("20261226-231500-other").is_none() && backup("x").is_none());
++    }
++
++    #[test]
++    fn parts_of_a_ledger() {
++        let parts = Part::parse(
++            r#"{"version":1,"services":[
++            {"id":"cosmic-panel","phase":"ready","health":"unverified","pid":7,"failures_this_session":0,"last_failure_class":null},
++            {"id":"screen-reader","desired":"stopped","phase":"idle","health":"unverified"},
++            {"id":"cosmic-osd","desired":"running","phase":"quarantined","health":"unverified","failures_this_session":6,"last_failure_class":"crash"}]}"#,
++        );
++        assert_eq!((parts.len(), parts[1].down(), parts[2].down()), (3, false, true));
++        assert!(Part::parse("nonsense").is_empty());
++    }
++}
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index c6ba27527..49d8f9f39 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -1208,6 +1208,76 @@ legacy-app-scaling = X11 window system application scaling
+ 
+ system = System & accounts
+ 
++## System: Recovery
++
++recovery = Recovery
++    .desc = Safe mode, settings, and parts of the desktop that stop working.
++
++safe-mode = Safe mode at the next login
++    .about = The desktop as it comes: no glass, HDR or Flux, and nothing you added to the login. For one login; your settings are kept. The login screen offers it too.
++    .active = This is safe mode
++    .active-about = Your own settings are kept and are back at the next login. What you change in Settings now is gone then, except on this page.
++
++put-back = Put settings back to how they come
++    .about = Happens at the next login. What you have now is kept, and can be brought back here.
++put-back-group = { $group ->
++        [displays] Displays
++        [look] Look
++        [panel] Panel and dock
++       *[shortcuts] Shortcuts and window rules
++    }
++put-back-what = { $group ->
++        [displays] Resolution, scale, HDR, VRR, night light, Auto HDR and Auto FSR
++        [look] Theme, glass, icons, fonts and wallpaper
++        [panel] Where they are, how they look and what is in them
++       *[shortcuts] Your own keyboard shortcuts and floating window exceptions
++    }
++put-back-before = Your earlier settings
++    .restore = Bring back
++    .planned = At the next login ✓
++
++recovery-parts = Parts of the desktop
++    .start = Start
++recovery-part = { $id ->
++        [cosmic-settings-daemon] Settings service
++        [cosmic-notifications] Notifications
++        [cosmic-panel] Panel and dock
++        [cosmic-app-library] App library
++        [cosmic-launcher] Launcher
++        [cosmic-workspaces] Workspaces
++        [cosmic-osd] Volume and brightness display
++        [cosmic-osk] On-screen keyboard
++        [cosmic-bg] Wallpaper
++        [cosmic-greeter] Lock screen
++        [cosmic-files-applet] Desktop icons
++        [cosmic-idle] Screen off and sleep
++        [screen-reader] Screen reader
++       *[other] { $id }
++    }
++recovery-state = Running
++    .running = Running
++    .degraded = Running, does not answer
++    .finished = Done
++    .down = Stopped
++    .off = Switched off
++    .starting = Starting
++    .failures = { $count ->
++        [one] failed once
++       *[other] failed { $count } times
++    }
++recovery-reason = { $reason ->
++        [dependency_unavailable] something it needs was missing
++        [memory_pressure] the computer ran out of memory
++        [overgrown] it used too much memory
++        [configuration_failure] its settings are broken
++        [binary_failure] the program could not be started
++        [hang] it stopped answering
++        [crash] it crashed
++        [external_termination] something else ended it
++        [unexpected_clean_exit] it ended by itself
++       *[unknown] reason not known
++    }
++
+ ## System: Process protection
+ 
+ process-protection = Process protection
+-- 
+2.98.0
+

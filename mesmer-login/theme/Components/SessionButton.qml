@@ -31,6 +31,12 @@ Item {
         currentIndex: model.lastIndex
         textRole: "name"
 
+        // Safe mode is for one login: the one before it is offered again.
+        Component.onCompleted: {
+            for (let i = 0; /safe mode/i.test(currentText) && i < count; i++)
+                currentIndex = i;
+        }
+
         Keys.onPressed: function(event) {
             if ((event.key == Qt.Key_Left || event.key == Qt.Key_Right) && !popup.opened) {
                 popup.open();
