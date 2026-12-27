@@ -1,0 +1,40 @@
+diff --git a/src/main.rs b/src/main.rs
+index 1da5867..5ca09f3 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -370,5 +370,21 @@ fn main() -> cosmic::iced::Result {
+ 
+     localize::localize();
+ 
+-    app::run()
++    let result = app::run();
++    if let Err(err) = &result {
++        // The display is gone (logout, compositor crash).
++        tracing::error!("{err}");
++        exit_now(1);
++    }
++    result
++}
++
++/// End without the exit handlers. The window and Wayland threads are still taking down their side
++/// of the display, and crash in it when the libraries are being unloaded at the same time.
++fn exit_now(status: i32) -> ! {
++    unsafe extern "C" {
++        fn _exit(status: i32) -> !;
++    }
++    // SAFETY: `_exit` has no preconditions.
++    unsafe { _exit(status) }
+ }
+diff --git a/src/wayland/mod.rs b/src/wayland/mod.rs
+index 9bc9d2a..d401e45 100644
+--- a/src/wayland/mod.rs
++++ b/src/wayland/mod.rs
+@@ -128,7 +128,7 @@ struct AppData {
+ impl Drop for AppData {
+     fn drop(&mut self) {
+         tracing::error!("wayland thread crash; terminating");
+-        std::process::exit(1);
++        crate::exit_now(1);
+     }
+ }
+ 

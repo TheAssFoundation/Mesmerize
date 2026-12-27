@@ -10,8 +10,8 @@ GTK programs (GTK 3, GTK 4, libhandy, libadwaita) in a Mesmerize session: one ti
 
 1. A pacman hook runs `mesmer-gtk scan`: every program with a desktop file that is linked against GTK, or is a script that uses
    it, gets a link in `/var/lib/mesmer-gtk/bin`. A Mesmerize session has that folder first in its `PATH`, so the launcher,
-   the panel and a terminal all start programs through it. Programs that D-Bus starts get service files for the length of the
-   login, and Flatpaks on GNOME's runtime an override (`mesmer-gtk off` takes it back).
+   the panel and a terminal all start programs through it. Programs that D-Bus would start past the
+   links get a desktop file without `DBusActivatable`, and Flatpaks on GNOME's runtime an override (`mesmer-gtk off` takes it back).
 2. The link starts the real program with two libraries in `LD_PRELOAD`: [GTK-NoCSD](https://codeberg.org/MorsMortium/gtk-nocsd)
    takes away the title bar the program draws itself, and `libmesmer-gtk.so` (`src/mesmer-gtk.c`)
    - takes both out of the environment as soon as the program has a window system, so that what it starts (games from a launcher,

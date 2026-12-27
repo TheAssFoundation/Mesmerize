@@ -5,7 +5,7 @@
   mesmer-gtk status             what is covered, and whether it is on
   mesmer-gtk off [PROGRAM...]   programs look as their makers meant (all, or these); for programs started from now on
   mesmer-gtk on [PROGRAM...]    and back
-  mesmer-gtk session            at login: programs that are started over D-Bus, and Flatpaks
+  mesmer-gtk session            at login: Flatpaks
   mesmer-gtk scan               as root, by the package manager: finds the programs again
 """
 import configparser, functools, mmap, os, pathlib, re, shutil, struct, subprocess, sys
@@ -118,33 +118,29 @@ def program_of(entry):
 def scan():
     skip = {name for path in SYSTEM_SKIP for name in lines(path)}
     also = set(lines(ROOT / "usr/share/mesmer-gtk/also"))
-    found, absolute = set(), {}
+    found, changed = set(), {}
     applications = ROOT / "usr/share/applications"
     for entry in sorted(applications.glob("*.desktop")):
         name = program_of(entry)
         if name and name not in skip and is_gtk(ROOT / "usr/bin" / name):
             found.add(name)
             text = entry.read_text(errors="replace")
-            if re.search(rf"(?m)^Exec=/usr/bin/{re.escape(name)}\b", text):
-                absolute[entry.name] = text.replace(f"Exec=/usr/bin/{name}", f"Exec=/var/lib/mesmer-gtk/bin/{name}")
+            # D-Bus starts a program by its full path, past the launcher. A second service file for that would be
+            # an error to dbus-broker ("Ignoring duplicate name"); without DBusActivatable, Exec is used.
+            own = re.sub(r"(?m)^DBusActivatable=.*\n?", "", text).replace(f"Exec=/usr/bin/{name}", f"Exec=/var/lib/mesmer-gtk/bin/{name}")
+            if own != text:
+                changed[entry.name] = own
     found |= {name for name in also - skip if (ROOT / "usr/bin" / name).is_file()}
 
     new = STATE.with_name("mesmer-gtk.new")
     shutil.rmtree(new, ignore_errors=True)
     (new / "bin").mkdir(parents=True)
-    (new / "services").mkdir()
-    # first in XDG_DATA_DIRS of the session, so these count instead of the ones with a full path
+    # first in XDG_DATA_DIRS of the session, so these count instead of the ones that go past the launcher
     (new / "share/applications").mkdir(parents=True)
-    for name, text in absolute.items():
+    for name, text in changed.items():
         (new / "share/applications" / name).write_text(text)
     for name in sorted(found):
         (new / "bin" / name).symlink_to(LAUNCH)
-    for service in sorted((ROOT / "usr/share/dbus-1/services").glob("*.service")):
-        text = service.read_text(errors="replace")
-        match = re.search(r"(?m)^Exec=/usr/bin/([^\s/]+)", text)
-        if match and match[1] in found:
-            text = text.replace(f"Exec=/usr/bin/{match[1]}", f"Exec=/var/lib/mesmer-gtk/bin/{match[1]}", 1)
-            (new / "services" / service.name).write_text(text)
     (new / "programs").write_text("".join(f"{name}\n" for name in sorted(found)))
     old = STATE.with_name("mesmer-gtk.old")
     shutil.rmtree(old, ignore_errors=True)
@@ -160,20 +156,13 @@ def is_on():
 
 
 def session():
-    """D-Bus starts programs by their full path: for this login it gets service files that name the launcher."""
+    # 0.1.0 gave D-Bus service files of its own for the login; an update in a running session takes them away
     folder = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "dbus-1/services"
     mine = folder / ".mesmer-gtk"
-    for name in lines(mine):
-        (folder / name).unlink(missing_ok=True)
-    put = []
-    if is_on():
-        folder.mkdir(parents=True, exist_ok=True)
-        for service in sorted((STATE / "services").glob("*.service")):
-            if not (folder / service.name).exists():
-                shutil.copyfile(service, folder / service.name)
-                put.append(service.name)
-    if folder.exists():
-        mine.write_text("".join(f"{name}\n" for name in put))
+    if mine.exists():
+        for name in lines(mine):
+            (folder / name).unlink(missing_ok=True)
+        mine.unlink()
         subprocess.run(["busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                         "ReloadConfig"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     flatpaks(is_on())

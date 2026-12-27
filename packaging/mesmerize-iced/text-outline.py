@@ -5,7 +5,8 @@ Usage: text-outline.py FOLDER...   patches every copy of cryoglyph (graphics car
 renderer below the folders, normally the private CARGO_HOME of a package build after `cargo fetch`. Fails when one of
 the two is missing or looks different, so a build never silently loses the outline.
 
-It also keeps programs with the software renderer from crashing when a display changes its scale (RESIZE below).
+It also keeps programs with the software renderer from crashing when a display changes its scale (RESIZE below), and
+ends a program whose display is gone instead of letting it write errors for ever (DISPATCH below).
 
 The font's table MzOl holds the outline colour (4 bytes) and for every glyph the number of its outline glyph (2 bytes,
 0 = none). All outlines of a text are drawn first, then all letters, so no outline ever covers a letter. Fonts without
@@ -169,6 +170,55 @@ RESIZE = [
 '''),
 ]
 
+# A third one, from upstream iced (495d6e5 by Frederic Laing, "exit on terminal dispatch errors", MIT) for programs that
+# are pinned to an older iced: without it the window loop of a program whose compositor is gone logs "SCTK dispatch
+# error" as fast as it can, for ever. Programs with a newer iced have it already and are left alone.
+DISPATCH = [
+    ('''impl SctkEventLoop {
+    pub(crate) fn new(
+''', '''struct ExitNotifier {
+    sender: mpsc::UnboundedSender<Control>,
+    proxy: winit::event_loop::EventLoopProxy,
+}
+
+impl Drop for ExitNotifier {
+    fn drop(&mut self) {
+        _ = self.sender.unbounded_send(Control::Crash(
+            crate::Error::EventLoop(winit::error::EventLoopError::ExitFailure(
+                1,
+            )),
+        ));
+        self.proxy.wake_up();
+    }
+}
+
+impl SctkEventLoop {
+    pub(crate) fn new(
+'''),
+    ('''            std::thread::spawn(move || {
+                let _display = connection.display();
+''', '''            std::thread::spawn(move || {
+                let mut _exit_notifier = None;
+                let _display = connection.display();
+'''),
+    ('''                        log::error!("SCTK dispatch error: {err}");
+''', '''                        log::error!("SCTK dispatch error: {err}");
+                        _exit_notifier = Some(ExitNotifier {
+                            sender: state.state.events_sender.clone(),
+                            proxy: state.state.proxy.clone(),
+                        });
+                        return Err(Error::Calloop(err));
+'''),
+]
+CRASH = [
+    ('''                                self.error = Some(error);
+                                event_loop.exit();
+''', '''                                self.error = Some(error);
+                                event_loop.exit();
+                                break; // Mesmerize: display gone
+'''),
+]
+
 
 def patch(path, edits, helper=HELPER, done="outline_of", what="text outline"):
     text = path.read_text()
@@ -194,5 +244,9 @@ for folder in map(Path, sys.argv[1:]):
         patch(path, TINY_SKIA)
         patch(path.parent / "window/compositor.rs", RESIZE, "", "Mesmerize: while the scale", "no crash on resize")
         found["tiny_skia"] += 1
+    for path in folder.rglob("winit/src/platform_specific/wayland/event_loop/mod.rs"):
+        if "_exit_notifier" not in path.read_text():
+            patch(path, DISPATCH, "", "_exit_notifier", "ends when the display is gone")
+            patch(path.parents[3] / "lib.rs", CRASH, "", "Mesmerize: display gone", "ends when the display is gone")
 if not all(found.values()):
     sys.exit(f"not every renderer was found: {found}")

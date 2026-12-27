@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""The scan on a small made-up system, the D-Bus and Flatpak parts on a made-up home, and the launcher. Nothing real is touched."""
+"""The scan on a small made-up system, the D-Bus clean-up and Flatpak parts on a made-up home, and the launcher. Nothing real is touched."""
 import importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, tempfile, textwrap, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -56,8 +56,9 @@ class Tests(unittest.TestCase):
                                 script="env A=1 script", starter="starter", plain="plain", gone="gone").items():
             entry(name, exec_)
         put(ROOT / "usr/share/mesmer-gtk/skip", "# no\nskipped\n")
-        put(ROOT / "usr/share/dbus-1/services/a.Linked.service", "[D-BUS Service]\nName=a.Linked\nExec=/usr/bin/linked --gapplication-service\n")
-        put(ROOT / "usr/share/dbus-1/services/a.Plain.service", "[D-BUS Service]\nName=a.Plain\nExec=/usr/bin/plain\n")
+        for name in ("indirect", "plain"):  # one of ours and one that is not
+            with (ROOT / f"usr/share/applications/{name}.desktop").open("a") as f:
+                f.write("DBusActivatable=true\n")
 
     @classmethod
     def tearDownClass(cls):
@@ -74,21 +75,26 @@ class Tests(unittest.TestCase):
         t.scan()  # again over itself
         state = ROOT / "var/lib/mesmer-gtk"
         self.assertEqual(sorted(p.name for p in (state / "bin").iterdir()), ["indirect", "linked", "script", "starter"])
-        self.assertEqual([p.name for p in (state / "services").iterdir()], ["a.Linked.service"])
-        self.assertIn("Exec=/var/lib/mesmer-gtk/bin/linked --gapplication", (state / "services/a.Linked.service").read_text())
-        self.assertEqual([p.name for p in (state / "share/applications").iterdir()], ["linked.desktop"])
+        self.assertFalse((state / "services").exists())
+        self.assertEqual(sorted(p.name for p in (state / "share/applications").iterdir()), ["indirect.desktop", "linked.desktop"])
+        text = (state / "share/applications/indirect.desktop").read_text()
+        self.assertNotIn("DBusActivatable", text)
+        self.assertIn("\nExec=indirect\n", text)
         self.assertIn("\nExec=/var/lib/mesmer-gtk/bin/linked %U\n", (state / "share/applications/linked.desktop").read_text())
         self.assertEqual(sorted(p.name for p in state.parent.iterdir()), ["mesmer-gtk"])
 
-    def test_dbus_services_come_and_go(self):
+    def test_no_dbus_services_of_our_own(self):
+        """Those that 0.1.0 put there go; a second file for a name is an error in the journal at every login."""
         t = tool()
         t.scan()
         folder = HOME / "run/dbus-1/services"
-        put(folder / "mine.service", "someone else's\n")
         t.session()
-        self.assertEqual(sorted(p.name for p in folder.glob("*.service")), ["a.Linked.service", "mine.service"])
-        t.switch(False, [])
-        self.assertEqual([p.name for p in folder.glob("*.service")], ["mine.service"])
+        self.assertFalse(folder.exists())
+        put(folder / "mine.service", "someone else's\n")
+        put(folder / "a.Linked.service", "ours\n")
+        put(folder / ".mesmer-gtk", "a.Linked.service\n")
+        t.session()
+        self.assertEqual([p.name for p in folder.iterdir()], ["mine.service"])
 
     def test_flatpaks(self):
         t = tool()

@@ -7,7 +7,7 @@
 # cosmic-session is by System76 (GPL-3.0-only). The install steps mirror the upstream Justfile.
 # Back to stock: pacman -U the distribution's cosmic-session package (it replaces this one).
 pkgname=mesmerize-cosmic-session
-pkgver=1.12.0.mz10
+pkgver=1.12.0.mz11
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC session manager (Mesmerize: process recovery policy, recovery ledger)'
@@ -39,7 +39,7 @@ source=("git+https://github.com/pop-os/cosmic-session.git#tag=${_tag}"
         test-safe-mode.sh
         faces.py)
 b2sums=('SKIP'
-        'c6b535d78c73628bc4eafbc84084a85bc4e14e5ff3153cc5613159954f5595961e38ed21644f5708427795a2afc3c491f896e34742130be37b02afd4d0b64f7e'
+        '44be10e9c5d2901dcc1fdc60a76ab77e65e08cb2dd0d0d56eb680c2f5cbe69790fa7273b2b26cee5d119e4e6d54257260bb7a231f8a19496412b8644b9e10365'
         'ce9ae8eb1a5cd373a9ccca75c641201b553ef61ab8cd8ad18fb4815379d1c89795b8d90172a09db38d3848b1dc1287f550be906f930147c4e26c568e9e42b859'
         'a3000418c0834f04d3be1644d140bf515d917c01d139a82f6545461597e051c8d541a4804aa1fde3e1c2530a0ddf5bf92cae99f1877e44e551ef2bace4042c27'
         '615e8e4a0593fd672fa408a8d2508485c9b26f33429ac544053151596fc96f0cac8a31820533d7fadfb32aa6bef5e16b06f2c1960768760b2fd626c70bd8f2ec'
@@ -94,6 +94,9 @@ package() {
   done
   install -Dm0644 data/cosmic-mimeapps.list "$pkgdir/usr/share/applications/cosmic-mimeapps.list"
   install -Dm0644 data/dconf/profile/cosmic "$pkgdir/usr/share/dconf/profile/cosmic"
+  # An account without shortcuts of its own (the login screen, safe mode) has none, which is no error.
+  install -d "$pkgdir/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1"
+  echo '{}' > "$pkgdir/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom"
   # The stand-ins of the tests are never installed.
   [[ ! -e "$pkgdir/usr/bin/recovery-fake" ]]
 }

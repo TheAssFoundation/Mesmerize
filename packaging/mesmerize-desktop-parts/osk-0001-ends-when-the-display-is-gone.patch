@@ -1,0 +1,49 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 99c185c..27b17c1 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -94,7 +94,16 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+         config,
+         subcommand_opt: env::args().nth(1),
+     };
+-    cosmic::app::run_single_instance::<App>(settings, flags)?;
++    if let Err(err) = cosmic::app::run_single_instance::<App>(settings, flags) {
++        // The display is gone (logout, compositor crash). Not the exit handlers: other threads are
++        // still taking down their side of the display, and can crash in it.
++        unsafe extern "C" {
++            fn _exit(status: i32) -> !;
++        }
++        log::error!("{err}");
++        // SAFETY: `_exit` has no preconditions.
++        unsafe { _exit(1) }
++    }
+ 
+     Ok(())
+ }
+@@ -1600,13 +1609,20 @@ impl Application for App {
+                     |mut output: futures::channel::mpsc::Sender<Message>| async move {
+                         tokio::task::spawn_blocking(move || {
+                             let mut gilrs = gilrs::Gilrs::new().unwrap();
+-                            loop {
++                            // The program waits for this thread when it ends: look up now and then
++                            // whether anyone still listens.
++                            while !output.is_closed() {
+                                 // Examine new events
+-                                while let Some(event) = gilrs.next_event_blocking(None) {
+-                                    futures::executor::block_on(async {
+-                                        output.send(Message::Gilrs(event)).await
+-                                    })
+-                                    .unwrap();
++                                while let Some(event) =
++                                    gilrs.next_event_blocking(Some(Duration::from_secs(1)))
++                                {
++                                    if futures::executor::block_on(
++                                        output.send(Message::Gilrs(event)),
++                                    )
++                                    .is_err()
++                                    {
++                                        return;
++                                    }
+                                 }
+                             }
+                         })

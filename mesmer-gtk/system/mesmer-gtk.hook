@@ -4,7 +4,6 @@ Operation = Upgrade
 Operation = Remove
 Type = Path
 Target = usr/share/applications/*.desktop
-Target = usr/share/dbus-1/services/*.service
 Target = usr/bin/mesmer-gtk
 
 [Action]

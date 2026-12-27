@@ -167,7 +167,7 @@ index f1a1046..41d91b4 100644
  							pman.stop();
  							if err_code == Some(0) {
 diff --git a/src/main.rs b/src/main.rs
-index 412c4a4..e8563cd 100644
+index 412c4a4..7033e06 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -4,7 +4,7 @@ extern crate tracing;
@@ -454,8 +454,14 @@ index 412c4a4..e8563cd 100644
  
  	#[cfg(feature = "autostart")]
  	if !*is_systemd_used() {
-@@ -493,78 +414,16 @@ async fn start(
+@@ -491,80 +412,22 @@ async fn start(
+ 		}
+ 	}
  
++	#[cfg(feature = "systemd")]
++	if *is_systemd_used() {
++		systemd::stop_portals().await;
++	}
  	compositor_handle.abort();
  	token.cancel();
 -	if let Err(err) = process_manager.stop_process(settings_daemon).await {
@@ -4751,6 +4757,39 @@ index 43fc741..88e1bc1 100644
 +		}
 +	}
 +}
+diff --git a/src/systemd.rs b/src/systemd.rs
+index 07a9b4d..83d67c2 100644
+--- a/src/systemd.rs
++++ b/src/systemd.rs
+@@ -26,6 +26,28 @@ pub fn stop_systemd_target() {
+ 	)
+ }
+ 
++/// The desktop portals are started over D-Bus, not by this session, and would
++/// otherwise outlive the compositor and the settings daemon they are connected
++/// to. Waits until they are stopped, for at most two seconds.
++pub async fn stop_portals() {
++	let stop = tokio::process::Command::new("systemctl")
++		.args([
++			"--user",
++			"stop",
++			"xdg-desktop-portal.service",
++			"org.freedesktop.impl.portal.desktop.cosmic.service",
++		])
++		.stdin(Stdio::null())
++		.stderr(Stdio::null())
++		.status();
++	if tokio::time::timeout(std::time::Duration::from_secs(2), stop)
++		.await
++		.is_err()
++	{
++		warn!("the desktop portals did not stop in time");
++	}
++}
++
+ async fn load_systemd_env() -> zbus::Result<Vec<String>> {
+ 	let connection = Connection::session().await?;
+ 	let systemd_manager = SystemdManagerProxy::new(&connection).await?;
 diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
 new file mode 100644
 index 0000000..c5bf8b4

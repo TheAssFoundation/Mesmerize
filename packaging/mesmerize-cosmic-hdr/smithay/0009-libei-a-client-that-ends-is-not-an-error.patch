@@ -1,0 +1,31 @@
+From bccf6301cb512e741c1502d1af79b460004d0948 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:52:41 -0500
+Subject: [PATCH] libei: a client that ends is not an error
+
+Assisted-by: Claude
+---
+ src/backend/libei/mod.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/backend/libei/mod.rs b/src/backend/libei/mod.rs
+index d1aef03ca..12378a56e 100644
+--- a/src/backend/libei/mod.rs
++++ b/src/backend/libei/mod.rs
+@@ -222,7 +222,12 @@ impl EventSource for EiInput {
+                 }
+                 Err(err) => {
+                     cb(EiInputEvent::Disconnected, connection);
+-                    tracing::error!("Libei client error: {}", err);
++                    // A client that just ends closes its socket without saying goodbye.
++                    if matches!(&err, reis::Error::Io(err) if err.kind() == io::ErrorKind::UnexpectedEof) {
++                        tracing::debug!("Libei client is gone");
++                    } else {
++                        tracing::error!("Libei client error: {}", err);
++                    }
+                     return Ok(PostAction::Remove);
+                 }
+             }
+-- 
+2.98.0
+

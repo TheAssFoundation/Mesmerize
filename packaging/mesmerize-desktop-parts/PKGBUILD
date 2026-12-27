@@ -4,8 +4,8 @@
 # which adds ../mesmerize-iced/text-outline.py.
 pkgbase=mesmerize-desktop-parts
 pkgname=(mesmerize-workspaces mesmerize-portal mesmerize-osk)
-pkgver=1.12.0.mz2
-pkgrel=1
+pkgver=1.12.0.mz3
+pkgrel=2
 epoch=2
 arch=(x86_64)
 url=https://github.com/TheAssFoundation/Mesmerize
@@ -22,8 +22,10 @@ declare -gA _commit=(
 source=("git+https://github.com/pop-os/cosmic-workspaces-epoch.git#tag=$_tag"
         "git+https://github.com/pop-os/xdg-desktop-portal-cosmic.git#tag=$_tag"
         "git+https://github.com/pop-os/cosmic-osk.git#tag=$_tag"
+        portal-0001-no-exit-handlers-when-the-display-is-gone.patch
+        osk-0001-ends-when-the-display-is-gone.patch
         text-outline.py)
-b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 prepare() {
   local r
@@ -32,6 +34,8 @@ prepare() {
     [[ $(git rev-parse HEAD) == "${_commit[$r]}" ]] || { echo "$r: tag $_tag moved" >&2; return 1; }
     cargo fetch --locked
   done
+  git -C "$srcdir/xdg-desktop-portal-cosmic" apply "$srcdir/portal-0001-no-exit-handlers-when-the-display-is-gone.patch"
+  git -C "$srcdir/cosmic-osk" apply "$srcdir/osk-0001-ends-when-the-display-is-gone.patch"
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
 }
 

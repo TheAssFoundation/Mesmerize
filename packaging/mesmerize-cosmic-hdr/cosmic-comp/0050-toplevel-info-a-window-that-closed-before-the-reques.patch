@@ -1,0 +1,39 @@
+From 9b33681bd57bd0f4ba3b16719fdbf1c368501295 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:52:41 -0500
+Subject: [PATCH] toplevel-info: a window that closed before the request is not
+ an error
+
+Assisted-by: Claude
+---
+ src/wayland/protocols/toplevel_info.rs | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/src/wayland/protocols/toplevel_info.rs b/src/wayland/protocols/toplevel_info.rs
+index 453a04cc6..fb382e45c 100644
+--- a/src/wayland/protocols/toplevel_info.rs
++++ b/src/wayland/protocols/toplevel_info.rs
+@@ -223,10 +223,16 @@ where
+                         .push((obj.downgrade(), instance));
+                 } else {
+                     let _ = data_init.init(cosmic_toplevel, ToplevelHandleStateInner::empty());
+-                    error!(
+-                        ?foreign_toplevel,
+-                        "Toplevel for foreign-toplevel-list not registered for cosmic-toplevel-info."
+-                    );
++                    // A window that closed before the client's request arrived is no error: the
++                    // client has been sent `closed`, and an inert handle is what it gets.
++                    if !ForeignToplevelHandle::from_resource(&foreign_toplevel)
++                        .is_some_and(|handle| handle.is_closed())
++                    {
++                        error!(
++                            ?foreign_toplevel,
++                            "Toplevel for foreign-toplevel-list not registered for cosmic-toplevel-info."
++                        );
++                    }
+                 }
+             }
+             zcosmic_toplevel_info_v1::Request::Stop => {
+-- 
+2.98.0
+

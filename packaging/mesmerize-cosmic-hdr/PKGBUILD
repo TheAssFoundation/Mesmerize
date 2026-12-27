@@ -19,7 +19,7 @@
 # mirror of libdisplay-info.
 
 pkgname=mesmerize-cosmic-hdr
-pkgver=1.12.0+hdr1.mz38
+pkgver=1.12.0+hdr1.mz39
 pkgrel=1
 pkgdesc='Mesmerize: COSMIC desktop with native HDR (cosmic-hdr development build), as a login entry beside stock COSMIC'
 arch=('x86_64')
@@ -57,12 +57,14 @@ _top=${COSMIC_HDR_TOP:-019200a6541906b15eaa00e335d9dae30f81ac1e}
 # + Automatic VRR policy f0d8a489a
 # + glass clock, and the login screen that turns into the desktop 8f4562c01
 # + the login screen's pane of glass, glass for GTK menus, cosmic-hdr try/keep/undo, night light 779d6036d
-_comp=${COSMIC_HDR_COMP:-a2256a0ad34961727a7415f455c93d127331b51a}
+# + a window that closed before it was asked about is not an error 9b33681bd
+_comp=${COSMIC_HDR_COMP:-9b33681bd57bd0f4ba3b16719fdbf1c368501295}
 # mesmerize/smithay-vrr-test = mesmerize/smithay (smithay/hdr 4180cb02c) + VRR toggle test 6b2579966
 # + the textures of a frame in flight survive their surface b0835e312
 # + an output can be initialized without drawing to it 9fd3f63d3
 # + a gamma table for the output ade1082ee
-_smithay=${COSMIC_HDR_SMITHAY:-ade1082eec091da4cebc6a17373f836cfb5d37fd}
+# + a program that sends input may simply end bccf6301c
+_smithay=${COSMIC_HDR_SMITHAY:-bccf6301cb512e741c1502d1af79b460004d0948}
 # mesmerize/settings = settings/hdr 7946b8b1c + Appearance: GTK, KDE and Qt apps beside COSMIC 4e4f595ec
 # + one fractional scale control a7efac907 + compact Application appearance section + Mesmerize's name (81afbf6dc)
 # + custom shortcuts, HDR on trial, night light, Recovery and Users pages 9e65658d8
