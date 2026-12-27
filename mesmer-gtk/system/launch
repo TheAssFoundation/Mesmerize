@@ -7,6 +7,10 @@ conf=${XDG_CONFIG_HOME:-$HOME/.config}/mesmer-gtk
 lib=/usr/lib/mesmer-gtk
 case ":$XDG_CURRENT_DESKTOP:" in *:COSMIC:*) ;; *) exec "/usr/bin/$name" "$@" ;; esac
 if [ ! -e "$conf/off" ] && [ -e "$lib/libgtk-nocsd.so" ] && ! grep -qxF -- "$name" "$conf/skip" 2>/dev/null; then
+    if grep -qxF -- "$name" /var/lib/mesmer-gtk/gtk2 2>/dev/null; then
+        rc=$(mesmer-gtk gtk2) && [ -n "$rc" ] && export GTK2_RC_FILES="$rc"
+        exec "/usr/bin/$name" "$@"
+    fi
     LD_PRELOAD=$lib/libgtk-nocsd.so:$lib/libmesmer-gtk.so${LD_PRELOAD:+:$LD_PRELOAD}
     export LD_PRELOAD
 fi

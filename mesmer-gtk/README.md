@@ -6,6 +6,9 @@ GTK programs (GTK 3, GTK 4, libhandy, libadwaita) in a Mesmerize session: one ti
   the program's next start.
 - One run without it: `/usr/bin/gnome-calculator` (the full path goes past it).
 
+GTK 2 programs have the desktop's title bar anyway; they get its colours (`mesmer-gtk gtk2`, read when the program starts) but no
+glass, which GTK 2 cannot do.
+
 ## How it works
 
 1. A pacman hook runs `mesmer-gtk scan`: every program with a desktop file that is linked against GTK, or is a script that uses

@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """The scan on a small made-up system, the D-Bus clean-up and Flatpak parts on a made-up home, and the launcher. Nothing real is touched."""
-import importlib.machinery, importlib.util, os, pathlib, shutil, subprocess, tempfile, textwrap, unittest
+import contextlib, importlib.machinery, importlib.util, io, os, pathlib, shutil, subprocess, tempfile, textwrap, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="mesmer-gtk-"))
@@ -38,7 +38,7 @@ class Tests(unittest.TestCase):
     def setUpClass(cls):
         lib = ROOT / "usr/lib"
         lib.mkdir(parents=True)
-        for name, real in (("gtk-4", "libgtk-4.so.1"), ("inner", "libinner.so.0")):
+        for name, real in (("gtk-4", "libgtk-4.so.1"), ("gtk-x11-2.0", "libgtk-x11-2.0.so.0"), ("inner", "libinner.so.0")):
             subprocess.run(["cc", "-shared", "-x", "c", "/dev/null", "-o", lib / real, f"-Wl,-soname,{real}",
                             *(["-Wl,--no-as-needed", f"-L{lib}", "-lgtk-4"] if name == "inner" else [])], check=True)
             (lib / f"lib{name}.so").symlink_to(real)
@@ -46,13 +46,14 @@ class Tests(unittest.TestCase):
         compile_(ROOT / "usr/bin/linked", [no, "-lgtk-4"])
         compile_(ROOT / "usr/bin/indirect", [no, "-linner"])
         compile_(ROOT / "usr/bin/mentions", [], 'const char *s = "libgtk-3.so.0"; int main(void){return !s;}')
+        compile_(ROOT / "usr/bin/two", [no, "-lgtk-x11-2.0"])
         compile_(ROOT / "usr/bin/skipped", [no, "-lgtk-4"])
         compile_(ROOT / "usr/bin/hidden", [no, "-lgtk-4"])
         put(ROOT / "usr/bin/script", "#!/usr/bin/python3\nimport gi\ngi.require_version('Gtk', '4.0')\n")
         put(ROOT / "usr/bin/starter", "#!/bin/sh\np=/usr\nexec ${p}/share/starter/main.py \"$@\"\n")
         put(ROOT / "usr/share/starter/main.py", "#!/usr/bin/python3\nfrom gi.repository import Gtk\n")
         put(ROOT / "usr/bin/plain", "#!/bin/sh\necho Gtk\n")
-        for name, exec_ in dict(linked="/usr/bin/linked %U", indirect="indirect", mentions="mentions", skipped="skipped",
+        for name, exec_ in dict(linked="/usr/bin/linked %U", two="two", indirect="indirect", mentions="mentions", skipped="skipped",
                                 script="env A=1 script", starter="starter", plain="plain", gone="gone").items():
             entry(name, exec_)
         put(ROOT / "usr/share/mesmer-gtk/skip", "# no\nskipped\n")
@@ -74,7 +75,8 @@ class Tests(unittest.TestCase):
         t.scan()
         t.scan()  # again over itself
         state = ROOT / "var/lib/mesmer-gtk"
-        self.assertEqual(sorted(p.name for p in (state / "bin").iterdir()), ["indirect", "linked", "script", "starter"])
+        self.assertEqual(sorted(p.name for p in (state / "bin").iterdir()), ["indirect", "linked", "script", "starter", "two"])
+        self.assertEqual((state / "gtk2").read_text(), "two\n")
         self.assertFalse((state / "services").exists())
         self.assertEqual(sorted(p.name for p in (state / "share/applications").iterdir()), ["indirect.desktop", "linked.desktop"])
         text = (state / "share/applications/indirect.desktop").read_text()
@@ -125,6 +127,19 @@ class Tests(unittest.TestCase):
         self.assertTrue((over / "org.a.One").exists())
         t.switch(False, [])
         self.assertFalse((over / "org.a.One").exists())
+
+    def test_gtk2_colours(self):
+        t, out = tool(), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            t.gtk2()  # no colours there: nothing is changed
+        self.assertEqual(out.getvalue(), "")
+        put(HOME / "config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark", "true")
+        put(HOME / "config/gtk-4.0/cosmic/dark.css", "".join(f"@define-color {n}_color rgba(1, 2, 255, 0.50);\n" for n in (
+            "window_bg", "window_fg", "view_bg", "view_fg", "accent_bg", "accent_fg", "card_bg")))
+        with contextlib.redirect_stdout(out):
+            t.gtk2()
+        self.assertTrue(out.getvalue().endswith(f"/.gtkrc-2.0:{HOME}/run/mesmer-gtk2.rc\n"))
+        self.assertIn('bg[NORMAL] = "#0102ff"', (HOME / "run/mesmer-gtk2.rc").read_text())
 
     def test_launcher(self):
         (HOME / "bin/env").symlink_to(HERE / "system/launch")  # starts /usr/bin/env, which prints what it got

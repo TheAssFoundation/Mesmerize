@@ -6,6 +6,7 @@
   mesmer-gtk off [PROGRAM...]   programs look as their makers meant (all, or these); for programs started from now on
   mesmer-gtk on [PROGRAM...]    and back
   mesmer-gtk session            at login: Flatpaks
+  mesmer-gtk gtk2               the desktop's colours for a GTK 2 program (the launcher uses this)
   mesmer-gtk scan               as root, by the package manager: finds the programs again
 """
 import configparser, functools, mmap, os, pathlib, re, shutil, struct, subprocess, sys
@@ -17,6 +18,7 @@ STATE = ROOT / "var/lib/mesmer-gtk"
 SYSTEM_SKIP = [ROOT / "usr/share/mesmer-gtk/skip", ROOT / "etc/mesmer-gtk/skip"]
 CONF = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config") / "mesmer-gtk"
 GTK = re.compile(r"lib(?:gtk-3|gtk-4|adwaita-1|handy-1)\.so\.\d")
+GTK2 = "libgtk-x11-2.0.so.0"
 # not worth a look: these are not built on GTK
 COMMON = ("libc.", "libm.", "libgcc", "libstdc++", "libQt", "libKF", "libglib", "libgio", "libgobject", "libcairo", "libpango",
           "libX", "libxcb", "libwayland", "ld-linux", "libav", "libssl", "libcrypto")
@@ -73,6 +75,11 @@ def links_gtk(path, depth=0):
         depth < 2 and any(links_gtk(ROOT / "usr/lib" / name, depth + 1) for name in names if not name.startswith(COMMON)))
 
 
+def is_gtk2(path):
+    """GTK 2 has the desktop's title bar anyway and cannot do glass, but it gets the colours."""
+    return path.is_file() and GTK2 in needed(path)
+
+
 def is_gtk(path, depth=0):
     """A program linked against GTK, a script that uses it, or a small shell script that starts either."""
     try:
@@ -118,11 +125,13 @@ def program_of(entry):
 def scan():
     skip = {name for path in SYSTEM_SKIP for name in lines(path)}
     also = set(lines(ROOT / "usr/share/mesmer-gtk/also"))
-    found, changed = set(), {}
+    found, two, changed = set(), set(), {}
     applications = ROOT / "usr/share/applications"
     for entry in sorted(applications.glob("*.desktop")):
         name = program_of(entry)
-        if name and name not in skip and is_gtk(ROOT / "usr/bin" / name):
+        if name and name not in skip and is_gtk2(ROOT / "usr/bin" / name):
+            two.add(name)
+        elif name and name not in skip and is_gtk(ROOT / "usr/bin" / name):
             found.add(name)
             text = entry.read_text(errors="replace")
             # D-Bus starts a program by its full path, past the launcher. A second service file for that would be
@@ -139,16 +148,52 @@ def scan():
     (new / "share/applications").mkdir(parents=True)
     for name, text in changed.items():
         (new / "share/applications" / name).write_text(text)
-    for name in sorted(found):
+    for name in sorted(found | two):
         (new / "bin" / name).symlink_to(LAUNCH)
-    (new / "programs").write_text("".join(f"{name}\n" for name in sorted(found)))
+    (new / "programs").write_text("".join(f"{name}\n" for name in sorted(found | two)))
+    (new / "gtk2").write_text("".join(f"{name}\n" for name in sorted(two)))
     old = STATE.with_name("mesmer-gtk.old")
     shutil.rmtree(old, ignore_errors=True)
     if STATE.exists():
         STATE.rename(old)
     new.rename(STATE)
     shutil.rmtree(old, ignore_errors=True)
-    print(f"mesmer-gtk: {len(found)} GTK programs get the desktop's title bar and glass")
+    print(f"mesmer-gtk: {len(found)} GTK programs get the desktop's title bar and glass"
+          + (f", {len(two)} with GTK 2 its colours" if two else ""))
+
+
+def gtk2():
+    """Writes the desktop's colours of now as a GTK 2 rc file and prints what GTK2_RC_FILES has to be. GTK 2 reads it once,
+    so an open program keeps its colours."""
+    config = CONF.parent
+    dark = "true" in lines(config / "cosmic/com.system76.CosmicTheme.Mode/v1/is_dark")
+    css = "\n".join(lines(config / f"gtk-4.0/cosmic/{'dark' if dark else 'light'}.css"))
+    colour = {name: "#%02x%02x%02x" % tuple(int(v) for v in rgb.split(","))
+              for name, rgb in re.findall(r"@define-color (\w+) rgba\((\d+, *\d+, *\d+)", css)}
+    try:
+        bg, fg, base, text, accent, on_accent, card = (colour[f"{n}_color"] for n in (
+            "window_bg", "window_fg", "view_bg", "view_fg", "accent_bg", "accent_fg", "card_bg"))
+    except KeyError:
+        return  # COSMIC writes these files only when it is told to: GTK 2 stays as it is
+    rc = f"""style "mesmerize" {{
+  bg[NORMAL] = "{bg}"  bg[ACTIVE] = "{card}"  bg[PRELIGHT] = "{card}"  bg[SELECTED] = "{accent}"  bg[INSENSITIVE] = "{bg}"
+  fg[NORMAL] = "{fg}"  fg[ACTIVE] = "{fg}"  fg[PRELIGHT] = "{fg}"  fg[SELECTED] = "{on_accent}"
+  fg[INSENSITIVE] = mix(0.5, "{fg}", "{bg}")
+  base[NORMAL] = "{base}"  base[ACTIVE] = "{accent}"  base[PRELIGHT] = "{base}"  base[SELECTED] = "{accent}"  base[INSENSITIVE] = "{bg}"
+  text[NORMAL] = "{text}"  text[ACTIVE] = "{on_accent}"  text[PRELIGHT] = "{text}"  text[SELECTED] = "{on_accent}"
+  text[INSENSITIVE] = mix(0.5, "{text}", "{base}")
+  GtkWidget::cursor-color = "{text}"
+  GtkWidget::link-color = "{accent}"
+}}
+class "GtkWidget" style "mesmerize"
+widget "gtk-tooltip*" style "mesmerize"
+"""
+    path = pathlib.Path(os.environ["XDG_RUNTIME_DIR"]) / "mesmer-gtk2.rc"
+    new = path.with_name(f".{path.name}.{os.getpid()}")
+    new.write_text(rc)
+    new.rename(path)
+    before = os.environ.get("GTK2_RC_FILES") or f"/etc/gtk-2.0/gtkrc:{pathlib.Path.home()}/.gtkrc-2.0"
+    print(f"{before}:{path}")
 
 
 def is_on():
@@ -264,6 +309,7 @@ def main(args):
     match args:
         case ["scan"]: scan()
         case ["session"]: session()
+        case ["gtk2"]: gtk2()
         case ["on", *names]: switch(True, names)
         case ["off", *names]: switch(False, names)
         case ["status"] | []: status()
