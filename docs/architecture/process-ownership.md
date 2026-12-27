@@ -218,8 +218,19 @@ Not tested, or not built:
 - A real login with the packaged (systemd, logind) build, and the HDR session.
 - Dependency recovery between real components (none is declared; tested on stand-ins and for the
   compositor only).
-- The Settings page for the ledger. The bus interface it will use exists.
-- Diagnostic safe mode (not started; nothing ever replaces a configuration).
+- Dependency recovery on the live session of the maintainer (the guest below is a virtual machine).
+
+Since mz10 (2026-12-26):
+
+- **Every part ended in a real login** (virtual machine, SDDM, logind, systemd; `packaging/mesmerize-cosmic-session/tests/guest-recovery.py`):
+  each of the 12 parts killed with SIGKILL, one after the other. All came back: 0.5 to 0.8 s for the nine with a bus name, 3.0 to
+  3.5 s for those that only declare "has stayed up 3 s". Switched off by the user, a killed part stays down; switched on, it is started.
+- **Recovery page** in Settings (System & accounts): the parts with their state and reasons, a Start button for one that is down.
+- **Safe mode** (`mesmerize-safe-mode`): stock compositor and stock settings, without Flux and without what the user added to
+  the login. The user's settings are never replaced: the desktop gets a folder of its own, everything else in it leads to the
+  real one. Chosen on the login screen or in Settings, for one login; by itself after three logins in a row without a desktop.
+- **Settings put back** by group (displays, look, panel, shortcuts), at the next login, into a backup that can be brought back.
+- Windows across a compositor restart: [compositor-restart.md](compositor-restart.md).
 - Session-preserving compositor recovery (investigation not started).
 - User services under systemd (Flux, Kron Shuffle, Ass Reconnect, widgets): still on their units'
   `Restart=` settings; not yet reviewed against the budget, quarantine and ledger requirements.

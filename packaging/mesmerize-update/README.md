@@ -46,6 +46,12 @@ arch-update's files and then put functions in front of the slow commands. `syste
 Limits: pacman's questions appear in English, because its phases are recognised by its English messages. A question
 in a form nobody foresaw, from a program of another user, is shown beside the spinner instead of stopping it.
 
+## What it leaves as it is
+
+An update ends with a short list of what it did not change and why (`update-lib/left-alone`): packages newer than the repository,
+packages that no repository and not the AUR has, AUR packages marked as out of date or without anyone looking after them, and
+every check that could not be finished (the AUR helper says these, arch-update throws them away). Nothing to say: no list.
+
 ## Tests
 
 `tests/test.py` (runs when the package is built) checks the wrapper on private terminals. `tests/record.py` runs any command on a

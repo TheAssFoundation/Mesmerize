@@ -1,0 +1,85 @@
+#!/usr/bin/python3
+# Part of Mesmerize. GPL-3.0-only. Written with AI assistance (Claude).
+"""What an update leaves as it is, in plain words. Called at the end of mesmerize-update.
+
+  left-alone [--quiet-check FILE]   FILE: what the AUR helper said while it looked for updates (upstream throws it away)
+
+The AUR is asked about the packages that are in no repository, as every AUR helper does. Nothing is changed."""
+import json, os, re, subprocess, sys, urllib.parse, urllib.request
+
+ENV = {**os.environ, "LC_ALL": "C.UTF-8"}
+AUR = os.environ.get("MESMERIZE_AUR_RPC", "https://aur.archlinux.org/rpc/v5/info")
+
+
+def run(*command):
+    done = subprocess.run(command, env=ENV, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return done.stdout.splitlines()
+
+
+def newer():
+    """Installed versions above those of the repositories: pacman says so and goes on."""
+    for line in run("pacman", "-Sup"):
+        if m := re.match(r"warning: (\S+): local \((\S+)\) is newer than (\S+) \((\S+)\)", line):
+            yield m.groups()
+
+
+def aur(names):
+    query = urllib.parse.urlencode([("arg[]", name) for name in names])
+    with urllib.request.urlopen(f"{AUR}?{query}", timeout=10) as answer:
+        return {entry["Name"]: entry for entry in json.load(answer)["results"]}
+
+
+def mine(names):
+    """Those that belong to Mesmerize, by the address in the package."""
+    found, name = {name for name in names if name.startswith("mesmer")}, None
+    for line in run("pacman", "-Qi", *names) if names else []:
+        key, _, value = (part.strip() for part in line.partition(":"))
+        if key == "Name": name = value
+        elif key == "URL" and "TheAssFoundation" in value: found.add(name)
+    return found
+
+
+def complaints(text):
+    """What the helper could not find out, each once."""
+    seen = []
+    for line in text.splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        if m := re.match(r"(?:error|warning):\s*(.+)", line):
+            if (said := m[1]) not in seen: seen.append(said)
+    return seen
+
+
+def report(helper=""):
+    lines = []
+    for name, local, repo, version in newer():
+        lines.append(f"{name}: you have {local}, the {repo} repository has the older {version}. Yours stays.")
+    for said in complaints(helper):
+        lines.append(f"Not found out: {said}")
+    foreign = [line for line in run("pacman", "-Qqm") if re.fullmatch(r"[\w@.+-]+", line)]
+    if foreign:
+        try:
+            known = aur(foreign)
+        except (OSError, ValueError, KeyError) as error:
+            lines.append(f"The AUR did not answer ({error}), so nothing is known about its packages.")
+        else:
+            missing = [name for name in foreign if name not in known]
+            own = mine(missing)
+            if rest := [name for name in missing if name not in own]:
+                lines.append("In no repository and not in the AUR, so nothing updates them: " + ", ".join(rest))
+            if own:
+                lines.append("Mesmerize's own, installed from a file: " + ", ".join(sorted(own)))
+            if old := [name for name in foreign if known.get(name, {}).get("OutOfDate")]:
+                lines.append("Marked as out of date in the AUR, a newer version is not there yet: " + ", ".join(old))
+            if orphans := [name for name in foreign if name in known and not known[name].get("Maintainer")]:
+                lines.append("Nobody looks after these in the AUR any more: " + ", ".join(orphans))
+    return lines
+
+
+if __name__ == "__main__":
+    text = ""
+    if len(sys.argv) == 3 and sys.argv[1] == "--quiet-check" and os.path.exists(sys.argv[2]):
+        text = open(sys.argv[2], errors="replace").read()
+    if found := report(text):
+        print("Left as it is:")
+        for line in found: print(f"  - {line}")
+        print()

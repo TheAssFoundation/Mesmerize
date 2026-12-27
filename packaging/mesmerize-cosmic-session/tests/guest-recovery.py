@@ -31,8 +31,7 @@ try:
     g.check("no Flux, nothing the user added", "active" not in g.run(AS + "systemctl --user is-active cosmic-ext-flux-daemon mine mesmer-clock").replace("inactive", ""))
     g.check("no GTK launchers", "mesmer-gtk" not in env)
     g.check("the user's settings are untouched", tree() == before)
-    g.run("setsid " + AS + "sh -c 'export $(tr \"\\0\" \"\\n\" < /proc/$(pgrep -x cosmic-panel | head -1)/environ | grep -E \"^(PATH|XDG_|WAYLAND_DISPLAY|MESMERIZE)\"); cosmic-settings process-protection' > /dev/null 2>&1 &")
-    time.sleep(8); g.shot("safe-settings")
+    g.check("the Recovery page is open", "cosmic-settings" in g.run("pgrep -u kim -af 'cosmic-settings process-protection'"))
     logout()
     print(g.run("cat /var/lib/sddm/state.conf"))
     login("normal")
@@ -41,6 +40,9 @@ try:
     g.check("nothing of safe mode left", "SAFE_MODE" not in env and "XDG_CONFIG_HOME" not in env and "SAFE" not in g.run(AS + "systemctl --user show-environment")
             and "session" not in g.run(f"ls {S}/mesmerize/safe-mode"), env if "SAFE" in env else "")
     g.check("Flux and what the user added run again", g.run(AS + "systemctl --user is-active cosmic-ext-flux-daemon mine").split() == ["active", "active"])
+    # the Users page's pictures, set the way it does it
+    session = "$(tr '\\0' '\\n' < /proc/$(pgrep -u kim -x cosmic-panel | head -1)/environ | grep -E '^(PATH|XDG_|WAYLAND_DISPLAY)' | tr '\\n' ' ')"
+    g.run("setsid " + AS + session + " cosmic-settings users > /tmp/users.log 2>&1 &"); time.sleep(7); g.shot("users")
     # process protection: every part is ended the hard way, one after the other
     time.sleep(6)
     for name, part in ledger().items():

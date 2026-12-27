@@ -147,7 +147,10 @@ tell() {
     done
     sleep 2
     notify-send -a Mesmerize -i security-high-symbolic -u critical "Safe mode" "$text"
-    exec cosmic-settings process-protection
+    # Started by the user's systemd: that one knows the display, this was started before there was one.
+    local settings=$farm/bin/cosmic-settings
+    [ -x "$settings" ] || settings=/usr/bin/cosmic-settings
+    exec systemd-run --user --collect --quiet "$settings" process-protection
 }
 
 mkdir -p "$me"

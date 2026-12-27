@@ -1,7 +1,7 @@
 # Updates without silent steps: arch-update with a visible line for everything that takes time, and the wrapper every
 # Mesmerize script uses for that. Written for Mesmerize (GPL-3.0-only). arch-update itself is a dependency, unchanged.
 pkgname=mesmerize-update
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc='Mesmerize: update this computer with every step visible (arch-update with progress lines)'
 arch=('any')
@@ -22,13 +22,14 @@ check() {
   cd t; export XDG_STATE_HOME="$srcdir/state" PYTHONDONTWRITEBYTECODE=1
   tests/test.py
   tests/update.sh
+  python3 tests/left.py
 }
 
 package() {
   cd t
   install -Dm755 -t "$pkgdir/usr/bin" mesmerize-step mesmerize-update
   install -Dm644 -t "$pkgdir/usr/lib/mesmerize/update-lib" update-lib/config.sh update-lib/common.sh
-  install -Dm755 -t "$pkgdir/usr/lib/mesmerize/update-lib" update-lib/system-upgrade
+  install -Dm755 -t "$pkgdir/usr/lib/mesmerize/update-lib" update-lib/system-upgrade update-lib/left-alone
   install -Dm644 -t "$pkgdir/etc/profile.d" mesmerize-update.sh
   install -Dm644 desktop/environment.conf "$pkgdir/usr/lib/environment.d/60-mesmerize-update.conf"
   # /usr/local/share comes before /usr/share: the same names take the place of arch-update's own entries, for the menu

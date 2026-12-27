@@ -28,6 +28,9 @@ try:
     # GTK-NoCSD's own helper starts the program without it when it crashes
     others = "\n".join(line for line in others.splitlines() if " GTKNoCSD " not in line)
     g.check("nothing else has them", others.count("\n") == 0 and "gnome-calculator" in others, others)
+    # switched off: the next start is the program as it comes
+    g.run("pkill -x gnome-calculato"); print(g.run(KIM + "mesmer-gtk off")); g.run("setsid " + KIM + "sh -c 'gnome-calculator' > /dev/null 2>&1 &"); time.sleep(5)
+    g.check("switched off: no trace of it", maps("^/usr/bin/gnome-calculator|^gnome-calculator") == [], maps("^/usr/bin/gnome-calculator|^gnome-calculator")); g.shot("calculator-off"); g.run(KIM + "mesmer-gtk on")
     # night light
     table = "modetest -M vkms -p 2>/dev/null | grep -A12 'GAMMA_LUT:' | head -14"
     print(g.run("modetest -M vkms -c 2>/dev/null | head -4")); before = g.run(table)

@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From c3921c7efddee2edeb66032107a419d6d82d5d0b Mon Sep 17 00:00:00 2001
 From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 22:48:41 -0500
 Subject: [PATCH] cosmic-hdr: try, keep and undo

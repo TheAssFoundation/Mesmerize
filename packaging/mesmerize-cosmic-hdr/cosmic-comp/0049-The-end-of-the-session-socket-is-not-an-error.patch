@@ -1,0 +1,30 @@
+From a2256a0ad34961727a7415f455c93d127331b51a Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:45:15 -0500
+Subject: [PATCH] The end of the session socket is not an error
+
+Assisted-by: Claude
+---
+ src/session.rs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/session.rs b/src/session.rs
+index 5621a1a37..022f6d7a6 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -50,6 +50,12 @@ pub fn run_socket(handle: LoopHandle<State>, common: &mut Common) -> Result<()>
+                             Ok(PostAction::Continue)
+                         }
+                     },
++                    // cosmic-session has its answer and closes its end: that is how it ends.
++                    Err(cosmic_comp_ipc::Error::IO(err))
++                        if err.kind() == std::io::ErrorKind::UnexpectedEof =>
++                    {
++                        Ok(PostAction::Remove)
++                    }
+                     Err(cosmic_comp_ipc::Error::IO(err)) => {
+                         error!(?err, "Error reading from session socket");
+                         Ok(PostAction::Remove)
+-- 
+2.98.0
+

@@ -29,7 +29,8 @@ mz_wrap() {
 		limit=${1}; shift
 		case "${1##*/} $*" in
 			checkupdates\ *) mz_read --limit "${limit}" --usual 10 --ok 2 --on-limit "going on without it" "Checking for updates" -- "$@" ;;
-			paru\ *-Qua*|yay\ *-Qua*|pikaur\ *-Qua*) mz_read --limit "${limit}" --usual 10 --ok 1 --on-limit "going on without them" "Checking for AUR updates" -- "$@" ;;
+			paru\ *-Qua*|yay\ *-Qua*|pikaur\ *-Qua*) mz_read --limit "${limit}" --usual 10 --ok 1 --on-limit "going on without them" "Checking for AUR updates" -- \
+				bash -c '"${@:2}" 2> "$1"; s=$?; cat "$1" >&2; exit $s' _ "${mz_stamp}.said" "$@" ;; # upstream throws away what it says
 			flatpak\ *) mz_read --limit "${limit}" --usual 10 --on-limit "going on without them" "Checking for app updates" -- "$@" ;;
 			*) command timeout ${foreground:+--foreground} "${limit}" "$@" ;;
 		esac
@@ -79,13 +80,14 @@ mz_wrap() {
 	quit_msg() {
 		local root
 		root=$(find /var/log/mesmerize -maxdepth 1 -name '*-update.log' -newer "${mz_stamp}" 2> /dev/null | sort | tail -1)
+		case "${option}" in ""|-d|--devel) mz_read --usual 3 --after 0.5 "Looking at what is left as it is" -- "${mz_here}/left-alone" --quiet-check "${mz_stamp}.said" ;; esac
 		echo "The full output of this update: ${MESMERIZE_STEP_LOG}${root:+ and ${root}}"
 		mz_upstream_quit_msg
 	}
 	mz_stamp=${MESMERIZE_STEP_LOG}.start
 	touch "${mz_stamp}"
 	eval "mz_upstream_$(declare -f cleanup)"
-	cleanup() { rm -f "${mz_stamp}"; mz_upstream_cleanup; }
+	cleanup() { rm -f "${mz_stamp}" "${mz_stamp}.said"; mz_upstream_cleanup; }
 }
 
 # Only where a person is waiting: not for the hourly check, the tray, the help and so on.
