@@ -1,0 +1,394 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:48:41 -0500
+Subject: [PATCH] cosmic-hdr: try, keep and undo
+
+HDR can be switched on trial: without an answer within 15 seconds it goes back by itself, from a process of its own, so
+it does not matter whether the program that asked is still there. What a power cut left behind is undone by
+`cosmic-hdr undo` before the next login.
+
+Assisted-by: Claude
+---
+ cosmic-hdr/src/main.rs  |  44 +++++++
+ cosmic-hdr/src/trial.rs | 279 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 323 insertions(+)
+ create mode 100644 cosmic-hdr/src/trial.rs
+
+diff --git a/cosmic-hdr/src/main.rs b/cosmic-hdr/src/main.rs
+index 70c114b63..746d714f5 100644
+--- a/cosmic-hdr/src/main.rs
++++ b/cosmic-hdr/src/main.rs
+@@ -9,6 +9,7 @@ mod report;
+ mod run;
+ mod settings;
+ mod status;
++mod trial;
+ 
+ use cosmic_comp_config::HdrState;
+ use settings::{Outputs, Setting};
+@@ -23,6 +24,10 @@ const USAGE: &str = r#"Switch HDR on and off for an output of the COSMIC (HDR) s
+   cosmic-hdr                       show the settings and the connected outputs
+   cosmic-hdr on [OUTPUT]           drive the output as HDR
+   cosmic-hdr off [OUTPUT]          back to SDR
++  cosmic-hdr try on|off [OUTPUT]   the same on trial: without `cosmic-hdr keep`
++                                   within 15 seconds it goes back by itself
++  cosmic-hdr keep                  keep what is on trial
++  cosmic-hdr undo                  put back what is on trial, now
+   cosmic-hdr brightness NITS [OUTPUT]   luminance of SDR white (desktop brightness)
+   cosmic-hdr peak NITS|auto [OUTPUT]    brightest luminance sent to the panel;
+                                         auto: what the display itself reports
+@@ -73,6 +78,11 @@ pub enum Command {
+     /// File name; default "cosmic-hdr-report.txt"
+     Report(String),
+     Enable(bool, Option<String>),
++    /// `Enable` that goes back by itself.
++    Try(bool, Option<String>),
++    Keep,
++    /// Whether to wait until the time is over.
++    Undo(bool),
+     Force(bool, Option<String>),
+     PeakAuto(Option<String>),
+     Set(Setting, u32, Option<String>),
+@@ -116,6 +126,12 @@ pub fn parse(args: &[String]) -> Result<Command, ParseError> {
+         "on" | "off" if count <= 1 => {
+             Ok(Command::Enable(command == "on", first.map(str::to_owned)))
+         }
++        "try" if (1..=2).contains(&count) && matches!(first, Some("on" | "off")) => {
++            Ok(Command::Try(first == Some("on"), second))
++        }
++        "keep" if count == 0 => Ok(Command::Keep),
++        "undo" if count == 0 => Ok(Command::Undo(false)),
++        "undo" if count == 1 && first == Some("--wait") => Ok(Command::Undo(true)),
+         "calibrate" if count <= 1 => Ok(Command::Calibrate(first.map(str::to_owned))),
+         "profile" if (1..=2).contains(&count) => Ok(Command::Profile(
+             first.filter(|file| *file != "none").map(str::to_owned),
+@@ -234,6 +250,31 @@ fn edit(
+     Ok(())
+ }
+ 
++/// Switch on trial: noted first, then switched, then somebody waits.
++fn try_enabled(given: Option<String>, enabled: bool) -> Result<(), String> {
++    let lock = settings::write_lock()?;
++    let mut outputs = settings::load()?;
++    let state = settings::load_state();
++    let ids = settings::ids(state.as_ref());
++    let live = settings::ids(state.as_ref().filter(|state| state.is_live()));
++    let connected = status::connected();
++    let name = settings::pick_output(&outputs, given.as_deref(), &ids, &connected)?;
++    let name = status::resolve_output(name, &connected)?;
++    settings::check_target(state.as_ref(), &name)?;
++    let entry = settings::edit(&mut outputs, &name, &ids, &live);
++    let was = std::mem::replace(&mut entry.enabled, enabled);
++    let key = settings::find(&outputs, &name, &live)
++        .0
++        .unwrap_or_else(|| name.clone());
++    if trial::begin(&name, &key, was, enabled)? {
++        trial::guard()?;
++    }
++    settings::save(&outputs)?;
++    drop(lock);
++    show_saved(&outputs);
++    Ok(())
++}
++
+ fn run(command: Command) -> Result<(), String> {
+     match command {
+         Command::Help | Command::Version => Ok(()),
+@@ -268,6 +309,9 @@ fn run(command: Command) -> Result<(), String> {
+             Ok(())
+         }
+         Command::Enable(enabled, given) => edit(given, move |output| output.enabled = enabled),
++        Command::Try(enabled, given) => try_enabled(given, enabled),
++        Command::Keep => trial::keep(),
++        Command::Undo(wait) => trial::undo(wait),
+         Command::Force(force, given) => edit(given, move |output| output.force = force),
+         Command::PeakAuto(given) => edit(given, |output| output.peak_nits = 0),
+         Command::Set(setting, value, given) => {
+diff --git a/cosmic-hdr/src/trial.rs b/cosmic-hdr/src/trial.rs
+new file mode 100644
+index 000000000..8ab6fbc7c
+--- /dev/null
++++ b/cosmic-hdr/src/trial.rs
+@@ -0,0 +1,279 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! HDR switched on or off on trial: without an answer it goes back by itself.
++//!
++//! The one who switched may be looking at a black screen, and the program that asks may be gone. So the way back is a
++//! process of its own, and what it needs is in a file: a trial that a crash or a power button ended is undone before the
++//! next login (`cosmic-hdr undo` in start-mesmerize).
++
++use crate::settings::{self, Outputs};
++use std::io::ErrorKind;
++use std::os::unix::process::CommandExt;
++use std::path::{Path, PathBuf};
++use std::process::{Command, Stdio};
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
++use std::{env, fs, thread};
++
++/// Long enough for a TV that takes some seconds to show the new signal.
++const SECONDS: u64 = 15;
++
++/// What to put back, and when. Settings and the panel applet read `until` and `connector`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Trial {
++    /// Seconds since 1970.
++    until: u64,
++    connector: String,
++    /// The key of the entry in `hdr_outputs`.
++    key: String,
++    before: bool,
++}
++
++impl Trial {
++    fn to_text(&self) -> String {
++        let Trial {
++            until,
++            connector,
++            key,
++            before,
++        } = self;
++        format!("until={until}\nconnector={connector}\nbefore={before}\nkey={key}\n")
++    }
++
++    fn from_text(text: &str) -> Option<Self> {
++        let field = |name: &str| {
++            text.lines()
++                .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
++        };
++        Some(Self {
++            until: field("until")?.parse().ok()?,
++            connector: field("connector")?.to_owned(),
++            key: field("key")?.to_owned(),
++            before: field("before")?.parse().ok()?,
++        })
++    }
++}
++
++/// `~/.local/state/cosmic-hdr/trial`
++fn file() -> Result<PathBuf, String> {
++    env::var_os("XDG_STATE_HOME")
++        .map(PathBuf::from)
++        .filter(|dir| dir.is_absolute())
++        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".local/state")))
++        .map(|dir| dir.join("cosmic-hdr/trial"))
++        .ok_or_else(|| "neither XDG_STATE_HOME nor HOME is set".to_owned())
++}
++
++fn read(path: &Path) -> Option<Trial> {
++    Trial::from_text(&fs::read_to_string(path).ok()?)
++}
++
++fn write(path: &Path, trial: Option<&Trial>) -> Result<(), String> {
++    let result = match trial {
++        Some(trial) => path
++            .parent()
++            .map_or(Ok(()), fs::create_dir_all)
++            .and_then(|()| {
++                let new = path.with_extension("new");
++                fs::write(&new, trial.to_text())?;
++                fs::rename(&new, path)
++            }),
++        None => match fs::remove_file(path) {
++            Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
++            _ => Ok(()),
++        },
++    };
++    result.map_err(|err| format!("{}: {err}", path.display()))
++}
++
++fn now() -> u64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_or(0, |time| time.as_secs())
++}
++
++/// The trial after switching `key` from `was` to `enabled`, with `running` not answered yet. Switched back by hand: none.
++fn next(
++    running: Option<Trial>,
++    connector: &str,
++    key: &str,
++    was: bool,
++    enabled: bool,
++    until: u64,
++) -> Option<Trial> {
++    let before = running
++        .filter(|trial| trial.key == key)
++        .map_or(was, |trial| trial.before);
++    (before != enabled).then(|| Trial {
++        until,
++        connector: connector.to_owned(),
++        key: key.to_owned(),
++        before,
++    })
++}
++
++/// Called with the settings lock held, before the change is saved: whatever happens after that can be undone.
++pub fn begin(connector: &str, key: &str, was: bool, enabled: bool) -> Result<bool, String> {
++    let path = file()?;
++    let trial = next(read(&path), connector, key, was, enabled, now() + SECONDS);
++    write(&path, trial.as_ref())?;
++    Ok(trial.is_some())
++}
++
++/// Start the process that waits. It is not a child of a window that may be closed, nor in its group.
++pub fn guard() -> Result<(), String> {
++    let program = env::current_exe().map_err(|err| err.to_string())?;
++    let mut command = Command::new(program);
++    command
++        .args(["undo", "--wait"])
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::null());
++    // SAFETY: setsid is async-signal-safe and touches nothing of this process.
++    unsafe {
++        command.pre_exec(|| {
++            libc::setsid();
++            Ok(())
++        });
++    }
++    command
++        .spawn()
++        .map(drop)
++        .map_err(|err| format!("cannot wait for the answer: {err}"))
++}
++
++pub fn keep() -> Result<(), String> {
++    let _lock = settings::write_lock()?;
++    write(&file()?, None)
++}
++
++fn put_back(outputs: &mut Outputs, trial: &Trial) -> bool {
++    match outputs.get_mut(&trial.key) {
++        Some(entry) if entry.enabled != trial.before => {
++            entry.enabled = trial.before;
++            true
++        }
++        _ => false,
++    }
++}
++
++/// Undo the trial, if there is one: now, or (`wait`) when its time is over and it is still the same.
++pub fn undo(wait: bool) -> Result<(), String> {
++    let path = file()?;
++    let Some(mut trial) = read(&path) else {
++        return Ok(());
++    };
++    if wait {
++        while now() < trial.until {
++            thread::sleep(Duration::from_millis(200));
++            match read(&path) {
++                Some(current) => trial = current, // switched again: from then on
++                None => return Ok(()),
++            }
++        }
++    }
++    let lock = settings::write_lock()?;
++    if read(&path).as_ref() != Some(&trial) {
++        return Ok(()); // answered in this very moment
++    }
++    let mut outputs = settings::load()?;
++    // the compositor moves an entry from the connector to the display it finds there
++    if !outputs.contains_key(&trial.key) {
++        let ids = settings::ids(settings::load_state().as_ref());
++        if let (Some(key), _) = settings::find(&outputs, &trial.connector, &ids) {
++            trial.key = key;
++        }
++    }
++    let changed = put_back(&mut outputs, &trial);
++    if changed {
++        settings::save(&outputs)?;
++    }
++    write(&path, None)?;
++    drop(lock);
++    if changed {
++        println!(
++            "{}: HDR is {} again",
++            trial.connector,
++            if trial.before { "on" } else { "off" }
++        );
++        if wait {
++            tell(&trial);
++        }
++    }
++    Ok(())
++}
++
++/// Nobody may have seen the question.
++fn tell(trial: &Trial) {
++    let (now, other) = if trial.before {
++        ("on", "off")
++    } else {
++        ("off", "on")
++    };
++    let _ = Command::new("notify-send")
++        .args(["-a", "HDR", "-i", "video-display-symbolic"])
++        .arg(format!("HDR is {now} again"))
++        .arg(format!(
++            "{SECONDS} seconds went by without an answer. Switch it {other} again and choose Keep."
++        ))
++        .stdout(Stdio::null())
++        .stderr(Stdio::null())
++        .status();
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use cosmic_comp_config::HdrOutputConfig;
++
++    fn trial(before: bool) -> Trial {
++        Trial {
++            until: 100,
++            connector: "HDMI-A-1".into(),
++            key: "GSM LG=TV 1".into(),
++            before,
++        }
++    }
++
++    #[test]
++    fn a_trial_survives_the_file() {
++        assert_eq!(Trial::from_text(&trial(true).to_text()), Some(trial(true)));
++        assert_eq!(Trial::from_text("until=5\n"), None);
++        assert_eq!(Trial::from_text(""), None);
++    }
++
++    #[test]
++    fn switching_starts_one_and_switching_back_ends_it() {
++        let first = next(None, "HDMI-A-1", "GSM LG=TV 1", false, true, 100);
++        assert_eq!(first, Some(trial(false)));
++        assert_eq!(
++            next(first.clone(), "HDMI-A-1", "GSM LG=TV 1", true, false, 110),
++            None
++        );
++        // on, although it is on trial already: more time, and still back to off
++        let again = next(first, "HDMI-A-1", "GSM LG=TV 1", true, true, 110);
++        assert_eq!(again.map(|t| (t.until, t.before)), Some((110, false)));
++        // nothing changed, nothing to ask
++        assert_eq!(next(None, "HDMI-A-1", "x", true, true, 100), None);
++    }
++
++    #[test]
++    fn only_the_switch_goes_back() {
++        let on = HdrOutputConfig {
++            enabled: true,
++            peak_nits: 700,
++            ..HdrOutputConfig::default()
++        };
++        let mut outputs = Outputs::from([("GSM LG=TV 1".to_owned(), on), ("other".to_owned(), on)]);
++        assert!(put_back(&mut outputs, &trial(false)));
++        assert_eq!(
++            outputs["GSM LG=TV 1"],
++            HdrOutputConfig {
++                enabled: false,
++                ..on
++            }
++        );
++        assert_eq!(outputs["other"], on);
++        assert!(!put_back(&mut outputs, &trial(false)));
++        assert!(!put_back(&mut Outputs::new(), &trial(false)));
++    }
++}
+-- 
+2.98.0
+

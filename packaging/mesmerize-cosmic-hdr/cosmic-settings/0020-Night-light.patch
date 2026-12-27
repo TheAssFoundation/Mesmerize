@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:08:16 -0500
+Subject: [PATCH] Night light
+
+Warmer colours in the evening, done by the compositor: on or off, how warm, and when.
+
+Assisted-by: Claude
+---
+ cosmic-settings/src/pages/display/mod.rs   |  96 ++++++++++++
+ cosmic-settings/src/pages/display/night.rs | 166 +++++++++++++++++++++
+ i18n/en/cosmic_settings.ftl                |   8 +
+ 3 files changed, 270 insertions(+)
+ create mode 100644 cosmic-settings/src/pages/display/night.rs
+
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 4d34d1651..16c2ddcaf 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -5,6 +5,7 @@ pub mod arrangement;
+ mod auto_fsr;
+ mod auto_hdr;
+ mod hdr;
++mod night;
+ mod tearing;
+ // pub mod night_light;
+ 
+@@ -149,6 +150,8 @@ pub enum Message {
+     HdrCalibrateCancel,
+     /// Start the calibration the dialog describes.
+     HdrCalibrateStart,
++    /// Mesmerize: night light.
++    Night(night::Change),
+     /// Once a second while HDR is on trial.
+     HdrTrial,
+     /// Keep what is on trial, or put it back.
+@@ -246,6 +249,9 @@ pub struct Page {
+     auto_hdr_scopes: Vec<String>,
+     /// Fullscreen games may tear.
+     tearing: bool,
++    night: night::Settings,
++    night_schedules: Vec<String>,
++    night_times: Vec<String>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -319,6 +325,9 @@ impl Default for Page {
+             auto_hdr_windows: BTreeMap::new(),
+             auto_hdr_scopes: Vec::new(),
+             tearing: false,
++            night: night::Settings::default(),
++            night_schedules: Vec::new(),
++            night_times: Vec::new(),
+         }
+     }
+ }
+@@ -372,6 +381,8 @@ impl page::Page<crate::pages::Message> for Page {
+             sections.insert(display_arrangement()),
+             // Display configuration
+             sections.insert(display_configuration()),
++            // Mesmerize: night light
++            sections.insert(night_light_section()),
+             // Mesmerize: Auto HDR
+             sections.insert(auto_hdr_section()),
+             // Mesmerize: Auto FSR
+@@ -403,6 +414,13 @@ impl page::Page<crate::pages::Message> for Page {
+         self.hdr_state = hdr::load_state();
+         self.icc_profiles = hdr::load_icc();
+         self.tearing = tearing::load();
++        self.night = night::load();
++        self.night_schedules = vec![
++            fl!("night-light", "sunset"),
++            fl!("night-light", "hours"),
++            fl!("night-light", "always"),
++        ];
++        self.night_times = night::times(night::military());
+         self.auto_fsr = auto_fsr::load();
+         self.auto_fsr_status = auto_fsr::status();
+         self.auto_fsr_installed = auto_fsr::installed();
+@@ -866,6 +884,11 @@ impl Page {
+ 
+             Message::HdrApply => return self.save_hdr(),
+ 
++            Message::Night(change) => {
++                self.night.change(change, night::now());
++                night::save(&self.night);
++            }
++
+             Message::Tearing(tearing) => {
+                 self.tearing = tearing;
+                 tearing::save(tearing);
+@@ -1778,6 +1801,79 @@ pub fn display_arrangement() -> Section<crate::pages::Message> {
+         })
+ }
+ 
++/// The section with the night light.
++pub fn night_light_section() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        enable = fl!("night-light");
++        enable_desc = fl!("night-light", "desc");
++        schedule = fl!("night-light", "schedule");
++        warmth = fl!("night-light", "warmth");
++        from = fl!("night-light", "from");
++        to = fl!("night-light", "to");
++    });
++
++    Section::default()
++        .title(fl!("night-light"))
++        .descriptions(descriptions)
++        // the compositor that has it also says what it knows about HDR
++        .show_while::<Page>(|page| page.hdr_state.is_some())
++        .view::<Page>(move |_binder, page, section| {
++            let descriptions = &section.descriptions;
++            let settings = &page.night;
++            let choose = |list: &'_ [String], at: usize, set: fn(usize) -> night::Change| {
++                dropdown::popup_dropdown(
++                    list.to_vec(),
++                    Some(at),
++                    move |at| Message::Night(set(at)),
++                    cosmic::iced::window::Id::RESERVED,
++                    Message::Surface,
++                    |a| crate::app::Message::PageMessage(crate::pages::Message::Displays(a)),
++                )
++            };
++
++            let mut items = list_column().add(
++                widget::settings::item::builder(&descriptions[enable])
++                    .description(&descriptions[enable_desc])
++                    .toggler(settings.enabled, |on| Message::Night(night::Change::Enable(on))),
++            );
++            if settings.enabled {
++                items = items.add(widget::settings::item(
++                    &descriptions[warmth],
++                    auto_hdr_slider(
++                        night::KELVIN,
++                        night::Settings::flip(settings.kelvin),
++                        100,
++                        fl!("night-light", "kelvin", value = settings.kelvin),
++                        |at| Message::Night(night::Change::Kelvin(night::Settings::flip(at))),
++                    ),
++                ));
++                let schedules = night::Schedule::ALL;
++                items = items.add(widget::settings::item(
++                    &descriptions[schedule],
++                    choose(
++                        &page.night_schedules,
++                        schedules.iter().position(|s| *s == settings.schedule).unwrap_or(0),
++                        night::Change::Schedule,
++                    ),
++                ));
++                if settings.schedule == night::Schedule::Hours {
++                    let at = |minutes: u32| (minutes / night::STEP) as usize;
++                    items = items
++                        .add(widget::settings::item(
++                            &descriptions[from],
++                            choose(&page.night_times, at(settings.from), night::Change::From),
++                        ))
++                        .add(widget::settings::item(
++                            &descriptions[to],
++                            choose(&page.night_times, at(settings.to), night::Change::To),
++                        ));
++                }
++            }
++
++            Element::from(items).map(crate::pages::Message::Displays)
++        })
++}
++
+ /// The section with the tearing switch.
+ pub fn tearing_section() -> Section<crate::pages::Message> {
+     crate::slab!(descriptions {
+diff --git a/cosmic-settings/src/pages/display/night.rs b/cosmic-settings/src/pages/display/night.rs
+new file mode 100644
+index 000000000..e332f07ea
+--- /dev/null
++++ b/cosmic-settings/src/pages/display/night.rs
+@@ -0,0 +1,166 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Mesmerize: night light.
++//!
++//! The key `night_light` of the cosmic-config entry `net.mesmerize.Display` (v1), read by the compositor
++//! (`cosmic-comp/src/backend/kms/night_light.rs`), which does the rest.
++
++use cosmic::cosmic_config::{self, ConfigGet, ConfigSet};
++use serde::{Deserialize, Serialize};
++use std::ops::RangeInclusive;
++
++const CONFIG_ID: &str = "net.mesmerize.Display";
++const VERSION: u64 = 1;
++const KEY: &str = "night_light";
++
++/// Colour temperatures to choose from; the slider goes the other way, to the right is warmer.
++pub const KELVIN: RangeInclusive<u32> = 2000..=6000;
++/// Minutes between the times to choose from.
++pub const STEP: u32 = 30;
++/// How long it is shown by day while it is being set.
++const PREVIEW: u64 = 4;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum Schedule {
++    Sunset,
++    Hours,
++    Always,
++}
++
++impl Schedule {
++    pub const ALL: [Self; 3] = [Self::Sunset, Self::Hours, Self::Always];
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Settings {
++    pub enabled: bool,
++    pub kelvin: u32,
++    pub schedule: Schedule,
++    /// Minutes since midnight.
++    pub from: u32,
++    pub to: u32,
++    /// Shown whatever the time is until then, in seconds since 1970.
++    pub preview: u64,
++}
++
++impl Default for Settings {
++    fn default() -> Self {
++        Self {
++            enabled: false,
++            kelvin: 4000,
++            schedule: Schedule::Sunset,
++            from: 21 * 60,
++            to: 7 * 60,
++            preview: 0,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++pub enum Change {
++    Enable(bool),
++    Schedule(usize),
++    Kelvin(u32),
++    From(usize),
++    To(usize),
++}
++
++impl Settings {
++    /// The slider's place for the warmth, and back.
++    pub fn flip(kelvin: u32) -> u32 {
++        KELVIN.start() + KELVIN.end() - kelvin.clamp(*KELVIN.start(), *KELVIN.end())
++    }
++
++    pub fn change(&mut self, change: Change, now: u64) {
++        match change {
++            Change::Enable(enabled) => self.enabled = enabled,
++            Change::Schedule(at) => {
++                self.schedule = Schedule::ALL.get(at).copied().unwrap_or(self.schedule);
++            }
++            Change::Kelvin(kelvin) => self.kelvin = kelvin,
++            Change::From(at) => self.from = at as u32 * STEP,
++            Change::To(at) => self.to = at as u32 * STEP,
++        }
++        // so that something is seen by day as well
++        self.preview = match change {
++            Change::Enable(true) | Change::Kelvin(_) => now + PREVIEW,
++            _ => 0,
++        };
++    }
++}
++
++/// `21:00`, or `9:00 PM`, for every time to choose from.
++pub fn times(military: bool) -> Vec<String> {
++    (0..24 * 60 / STEP)
++        .map(|at| {
++            let (hour, minute) = (at * STEP / 60, at * STEP % 60);
++            if military {
++                format!("{hour:02}:{minute:02}")
++            } else {
++                let half = if hour < 12 { "AM" } else { "PM" };
++                format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
++            }
++        })
++        .collect()
++}
++
++/// The panel's clock says how this person reads time.
++pub fn military() -> bool {
++    cosmic_config::Config::new("com.system76.CosmicAppletTime", 1)
++        .and_then(|config| config.get("military_time"))
++        .unwrap_or(false)
++}
++
++pub fn load() -> Settings {
++    cosmic_config::Config::new(CONFIG_ID, VERSION)
++        .and_then(|config| config.get(KEY))
++        .unwrap_or_default()
++}
++
++pub fn save(settings: &Settings) {
++    if let Err(why) = cosmic_config::Config::new(CONFIG_ID, VERSION)
++        .and_then(|config| config.set(KEY, settings))
++    {
++        tracing::error!(?why, "the night light could not be saved");
++    }
++}
++
++pub fn now() -> u64 {
++    std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map_or(0, |time| time.as_secs())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn times_to_choose_from() {
++        let (long, short) = (times(true), times(false));
++        assert_eq!((long.len(), long[0].as_str(), long[43].as_str()), (48, "00:00", "21:30"));
++        assert_eq!((short[0].as_str(), short[24].as_str(), short[43].as_str()), ("12:00 AM", "12:00 PM", "9:30 PM"));
++        let mut settings = Settings::default();
++        settings.change(Change::From(43), 0);
++        assert_eq!(settings.from, 21 * 60 + 30);
++    }
++
++    #[test]
++    fn it_is_seen_while_it_is_set() {
++        let mut settings = Settings::default();
++        settings.change(Change::Enable(true), 100);
++        assert_eq!((settings.enabled, settings.preview), (true, 104));
++        settings.change(Change::Schedule(1), 100);
++        assert_eq!((settings.schedule, settings.preview), (Schedule::Hours, 0));
++        settings.change(Change::Enable(false), 100);
++        assert_eq!(settings.preview, 0);
++        assert_eq!(Settings::flip(2000), 6000);
++        assert_eq!(Settings::flip(Settings::flip(3400)), 3400);
++    }
++
++    #[test]
++    fn stored_the_way_the_compositor_reads_it() {
++        let text = ron::to_string(&Settings::default()).unwrap();
++        assert_eq!(text, "(enabled:false,kelvin:4000,schedule:Sunset,from:1260,to:420,preview:0)");
++    }
++}
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 938f44a0f..c6ba27527 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -650,6 +650,14 @@ mirroring = Mirroring
+ night-light = Night light
+     .auto = Automatic (sunset to sunrise)
+     .desc = Reduce blue light with warmer colors
++    .schedule = When
++    .sunset = Sunset to sunrise
++    .hours = Set hours
++    .always = Always
++    .warmth = Warmth
++    .kelvin = { $value } K
++    .from = From
++    .to = Until
+ 
+ orientation = Orientation
+     .standard = Standard
+-- 
+2.98.0
+

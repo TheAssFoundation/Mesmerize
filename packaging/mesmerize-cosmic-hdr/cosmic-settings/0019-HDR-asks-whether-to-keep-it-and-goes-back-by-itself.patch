@@ -1,0 +1,448 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:48:41 -0500
+Subject: [PATCH] HDR asks whether to keep it, and goes back by itself
+
+Settings and the panel applet switch HDR with `cosmic-hdr try` and show its question.
+
+Assisted-by: Claude
+---
+ cosmic-hdr-applet/src/app.rs             | 60 +++++++++++++++--
+ cosmic-hdr-applet/src/model.rs           | 10 ++-
+ cosmic-hdr-applet/src/strings.rs         |  8 +++
+ cosmic-settings/src/pages/display/hdr.rs | 74 +++++++++++++++++++++
+ cosmic-settings/src/pages/display/mod.rs | 85 ++++++++++++++++++++++--
+ 5 files changed, 221 insertions(+), 16 deletions(-)
+
+diff --git a/cosmic-hdr-applet/src/app.rs b/cosmic-hdr-applet/src/app.rs
+index 81a262f40..c4a79ef0e 100644
+--- a/cosmic-hdr-applet/src/app.rs
++++ b/cosmic-hdr-applet/src/app.rs
+@@ -36,6 +36,8 @@ pub struct App {
+     outputs: Result<HdrOutputs, String>,
+     /// The SDR brightness being dragged, per connector; saved on release.
+     dragging: HashMap<Target, u32>,
++    /// HDR was switched and waits for an answer.
++    trial: Option<hdr::Trial>,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -43,6 +45,8 @@ pub enum Message {
+     /// Re-read the compositor state and the stored settings.
+     Tick,
+     Toggle(Target, bool),
++    /// Keep what is on trial, or put it back.
++    Answer(bool),
+     SdrChanged(Target, u32),
+     SdrReleased(Target),
+     OpenSettings,
+@@ -50,10 +54,18 @@ pub enum Message {
+     Surface(cosmic::surface::Action<Message>),
+ }
+ 
++fn tick_later() -> Task<Message> {
++    cosmic::task::future(async {
++        tokio::time::sleep(AFTER_SAVE).await;
++        Message::Tick
++    })
++}
++
+ impl App {
+     /// Reads the compositor state and the stored settings.
+     fn read(&mut self) {
+         self.state = hdr::load_state();
++        self.trial = hdr::trial();
+         self.dragging
+             .retain(|target, _| target.current(self.state.as_ref()).is_some());
+         match hdr::load() {
+@@ -90,10 +102,7 @@ impl App {
+             }
+         }
+ 
+-        cosmic::task::future(async {
+-            tokio::time::sleep(AFTER_SAVE).await;
+-            Message::Tick
+-        })
++        tick_later()
+     }
+ 
+     fn open_settings(&mut self) -> Task<Message> {
+@@ -118,7 +127,9 @@ impl App {
+         let empty = HdrOutputs::new();
+         let stored = self.outputs.as_ref().unwrap_or(&empty);
+ 
+-        let mut list = widget::Column::new().spacing(space.space_m);
++        let mut list = widget::Column::new()
++            .spacing(space.space_m)
++            .padding([space.space_xxs, space.space_s]);
+         if !editable {
+             list = list.push(widget::text::body(strings::UNREADABLE));
+         }
+@@ -180,6 +191,29 @@ impl App {
+             }
+         }
+ 
++        if let Some(trial) = self
++            .trial
++            .as_ref()
++            .filter(|trial| trial.connector == target.connector)
++        {
++            block = block
++                .push(widget::text::body(strings::keep_question(
++                    trial.seconds_left,
++                )))
++                .push(
++                    widget::Row::new()
++                        .spacing(space.space_xs)
++                        .push(
++                            widget::button::suggested(strings::KEEP)
++                                .on_press(Message::Answer(true)),
++                        )
++                        .push(
++                            widget::button::standard(strings::PUT_BACK)
++                                .on_press(Message::Answer(false)),
++                        ),
++                );
++        }
++
+         if row.refused {
+             block = block.push(widget::text::caption(strings::REFUSED));
+         }
+@@ -209,6 +243,7 @@ impl cosmic::Application for App {
+             state: None,
+             outputs: Ok(HdrOutputs::new()),
+             dragging: HashMap::new(),
++            trial: None,
+         };
+         app.read();
+         (app, Task::none())
+@@ -221,7 +256,20 @@ impl cosmic::Application for App {
+     fn update(&mut self, message: Message) -> Task<Message> {
+         match message {
+             Message::Tick => self.read(),
+-            Message::Toggle(target, on) => return self.save(target, Change::Enabled(on)),
++            Message::Toggle(target, on) => {
++                if let Err(why) = hdr::try_enabled(&target, on) {
++                    tracing::error!(why = why.to_string(), "failed to switch HDR");
++                }
++                self.read();
++                return tick_later();
++            }
++            Message::Answer(keep) => {
++                if let Err(why) = hdr::answer(keep) {
++                    tracing::error!(why = why.to_string(), "failed to answer about HDR");
++                }
++                self.read();
++                return tick_later();
++            }
+             Message::SdrChanged(target, nits) => {
+                 self.dragging.insert(target, nits);
+             }
+diff --git a/cosmic-hdr-applet/src/model.rs b/cosmic-hdr-applet/src/model.rs
+index 6741780a2..1a54a1af3 100644
+--- a/cosmic-hdr-applet/src/model.rs
++++ b/cosmic-hdr-applet/src/model.rs
+@@ -69,7 +69,6 @@ pub fn screen(state: Option<&HdrState>, outputs: &HdrOutputs) -> Screen {
+ /// One field of a display's settings that the popup changes.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Change {
+-    Enabled(bool),
+     SdrBrightness(u32),
+ }
+ 
+@@ -77,7 +76,6 @@ pub enum Change {
+ pub fn edits(target: Target, change: Change) -> hdr::Edits {
+     let mut fields = hdr::Changes::default();
+     match change {
+-        Change::Enabled(on) => fields.enabled = Some(on),
+         Change::SdrBrightness(nits) => fields.brightness = Some(nits),
+     }
+     hdr::Edits::from([(target, fields)])
+@@ -235,10 +233,10 @@ mod tests {
+             &HdrOutputs::new(),
+             &state,
+             "HDMI-A-1",
+-            Change::Enabled(true),
++            Change::SdrBrightness(250),
+         );
+         assert_eq!(result.len(), 1);
+-        assert!(result["GSM TV 1"].enabled);
++        assert_eq!(result["GSM TV 1"].sdr_brightness_nits, 250);
+     }
+ 
+     #[test]
+@@ -254,10 +252,10 @@ mod tests {
+                 },
+             ),
+         ]);
+-        let result = with_change(&stored, &state, "HDMI-A-1", Change::Enabled(true));
++        let result = with_change(&stored, &state, "HDMI-A-1", Change::SdrBrightness(250));
+         assert_eq!(result.len(), 2);
+         assert!(!result.contains_key("HDMI-A-1"));
+-        assert!(result["GSM TV 1"].enabled);
++        assert_eq!(result["GSM TV 1"].sdr_brightness_nits, 250);
+         assert_eq!(result["DP-3"], stored["DP-3"]);
+     }
+ 
+diff --git a/cosmic-hdr-applet/src/strings.rs b/cosmic-hdr-applet/src/strings.rs
+index e6eda9a03..8c3485863 100644
+--- a/cosmic-hdr-applet/src/strings.rs
++++ b/cosmic-hdr-applet/src/strings.rs
+@@ -13,6 +13,14 @@ pub const UNREADABLE: &str = "The stored HDR settings cannot be read, so they ar
+ pub const SDR_BRIGHTNESS: &str = "SDR brightness";
+ pub const DISPLAY_SETTINGS: &str = "Display settings…";
+ 
++pub const KEEP: &str = "Keep";
++pub const PUT_BACK: &str = "Put back";
++
++/// The question after HDR was switched.
++pub fn keep_question(seconds: u64) -> String {
++    format!("Keep this? HDR goes back by itself in {seconds} s.")
++}
++
+ /// A brightness value as shown on the slider, e.g. "200 nits".
+ pub fn nits(value: u32) -> String {
+     format!("{value} nits")
+diff --git a/cosmic-settings/src/pages/display/hdr.rs b/cosmic-settings/src/pages/display/hdr.rs
+index b84576d82..bf07eab3c 100644
+--- a/cosmic-settings/src/pages/display/hdr.rs
++++ b/cosmic-settings/src/pages/display/hdr.rs
+@@ -364,6 +364,68 @@ pub fn save(edits: Edits) -> Result<HdrOutputs, cosmic_config::Error> {
+     Ok(stored)
+ }
+ 
++/// HDR was switched on or off with `cosmic-hdr try` and waits for an answer. That program puts it back when none comes; here
++/// is only what the question needs.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Trial {
++    pub connector: String,
++    pub seconds_left: u64,
++}
++
++impl Trial {
++    fn from_text(text: &str, now: u64) -> Option<Self> {
++        let field = |name: &str| {
++            text.lines()
++                .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
++        };
++        Some(Self {
++            connector: field("connector")?.to_owned(),
++            seconds_left: field("until")?.parse::<u64>().ok()?.saturating_sub(now),
++        })
++    }
++}
++
++pub fn trial() -> Option<Trial> {
++    let dir = std::env::var_os("XDG_STATE_HOME")
++        .map(std::path::PathBuf::from)
++        .filter(|dir| dir.is_absolute())
++        .or_else(|| {
++            Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state"))
++        })?;
++    let now = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .ok()?
++        .as_secs();
++    Trial::from_text(
++        &std::fs::read_to_string(dir.join("cosmic-hdr/trial")).ok()?,
++        now,
++    )
++}
++
++/// Switch HDR on trial.
++pub fn try_enabled(target: &Target, enabled: bool) -> std::io::Result<()> {
++    cosmic_hdr(
++        std::process::Command::new("cosmic-hdr")
++            .env("COSMIC_HDR_EXPECTED_KEY", &target.key)
++            .args(["try", if enabled { "on" } else { "off" }, &target.connector]),
++    )
++}
++
++/// The answer to the question: keep it, or put it back now.
++pub fn answer(keep: bool) -> std::io::Result<()> {
++    cosmic_hdr(std::process::Command::new("cosmic-hdr").arg(if keep { "keep" } else { "undo" }))
++}
++
++fn cosmic_hdr(command: &mut std::process::Command) -> std::io::Result<()> {
++    let output = command.stdin(std::process::Stdio::null()).output()?;
++    if output.status.success() {
++        return Ok(());
++    }
++    Err(std::io::Error::other(
++        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
++    ))
++}
++
+ /// The stored ICC profiles. A missing or unreadable key is an empty map: the
+ /// page only shows them, and never writes this key.
+ pub fn load_icc() -> IccOutputs {
+@@ -475,6 +537,18 @@ mod tests {
+         state
+     }
+ 
++    #[test]
++    fn the_trial_of_cosmic_hdr() {
++        let text = "until=100\nconnector=HDMI-A-1\nbefore=false\nkey=GSM LG=TV\n";
++        let trial = Trial::from_text(text, 90).unwrap();
++        assert_eq!(
++            (trial.connector.as_str(), trial.seconds_left),
++            ("HDMI-A-1", 10)
++        );
++        assert_eq!(Trial::from_text(text, 120).unwrap().seconds_left, 0);
++        assert_eq!(Trial::from_text("connector=HDMI-A-1\n", 1), None);
++    }
++
+     #[test]
+     fn merge_changes_only_the_edited_displays() {
+         let state = state_with(
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 4bc6bc1d7..4d34d1651 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -149,6 +149,10 @@ pub enum Message {
+     HdrCalibrateCancel,
+     /// Start the calibration the dialog describes.
+     HdrCalibrateStart,
++    /// Once a second while HDR is on trial.
++    HdrTrial,
++    /// Keep what is on trial, or put it back.
++    HdrTrialAnswer(bool),
+     /// `cosmic-hdr calibrate` has ended: the connector it ran for, and what it
+     /// said when it failed.
+     HdrCalibrateResult(String, Arc<Result<(), String>>),
+@@ -216,6 +220,8 @@ pub struct Page {
+     hdr_edited: hdr::Edits,
+     /// The stored HDR settings could not be read: nothing is changed or written.
+     hdr_unreadable: bool,
++    /// HDR was switched and waits for "Keep".
++    hdr_trial: Option<hdr::Trial>,
+     /// The live HDR state reported by the compositor, if one is running.
+     hdr_state: Option<hdr::HdrState>,
+     /// The colour profiles stored for the compositor, by connector name or display id.
+@@ -300,6 +306,7 @@ impl Default for Page {
+             hdr_outputs: hdr::HdrOutputs::new(),
+             hdr_edited: hdr::Edits::new(),
+             hdr_unreadable: false,
++            hdr_trial: None,
+             hdr_state: None,
+             icc_profiles: hdr::IccOutputs::new(),
+             icc_error: None,
+@@ -405,6 +412,13 @@ impl page::Page<crate::pages::Message> for Page {
+ 
+         let mut tasks = Vec::with_capacity(3);
+         tasks.push(cosmic::task::future(on_enter()));
++        // switched from the panel, or this window was closed meanwhile
++        self.hdr_trial = hdr::trial();
++        if self.hdr_trial.is_some() {
++            tasks.push(cosmic::task::message(crate::pages::Message::Displays(
++                Message::HdrTrial,
++            )));
++        }
+ 
+         if let Some((canceller, handle)) = self.randr_handle.take() {
+             _ = canceller.send(());
+@@ -620,7 +634,7 @@ impl page::Page<crate::pages::Message> for Page {
+     /// Task.
+     fn dialog(&self) -> Option<Element<'_, pages::Message>> {
+         if self.dialog.is_none() {
+-            return self.calibrate_dialog();
++            return self.hdr_trial_dialog().or_else(|| self.calibrate_dialog());
+         }
+         let element = widget::dialog()
+             .title(fl!("dialog", "title"))
+@@ -786,12 +800,45 @@ impl Page {
+             }
+ 
+             Message::Hdr(enabled) => {
+-                if let Some(edit) = self.hdr_edit() {
+-                    edit.enabled = Some(enabled);
+-                    return self.save_hdr();
++                // what else was changed is not on trial
++                let saved = self.save_hdr();
++                let Some(target) = self.active_hdr_target() else {
++                    return saved;
++                };
++                let already = self.hdr_trial.is_some();
++                if let Err(why) = hdr::try_enabled(&target, enabled) {
++                    tracing::error!(why = why.to_string(), "failed to switch HDR");
++                }
++                self.reload_hdr();
++                self.hdr_trial = hdr::trial();
++                if already {
++                    return saved;
++                }
++                return Task::batch([saved, hdr_trial_later()]);
++            }
++
++            Message::HdrTrial => {
++                let before = self.hdr_trial.take();
++                self.hdr_trial = hdr::trial();
++                if self.hdr_trial.is_some() {
++                    return hdr_trial_later();
++                }
++                if before.is_some() {
++                    // put back
++                    self.reload_hdr();
++                    return refresh_hdr_state_later();
+                 }
+             }
+ 
++            Message::HdrTrialAnswer(keep) => {
++                if let Err(why) = hdr::answer(keep) {
++                    tracing::error!(why = why.to_string(), "failed to answer about HDR");
++                }
++                self.hdr_trial = hdr::trial();
++                self.reload_hdr();
++                return refresh_hdr_state_later();
++            }
++
+             Message::HdrSdrBrightness(nits) => {
+                 if let Some(edit) = self.hdr_edit() {
+                     edit.brightness = Some(nits);
+@@ -1110,6 +1157,28 @@ impl Page {
+         matches!(&self.calibration, Some(Calibration::Running(name)) if name == connector)
+     }
+ 
++    /// HDR was switched: keep it? Whether or not anybody sees this, it goes back when the time is over.
++    fn hdr_trial_dialog(&self) -> Option<Element<'_, pages::Message>> {
++        let trial = self.hdr_trial.as_ref()?;
++        let element = widget::dialog()
++            .title(fl!("dialog", "title"))
++            .body(fl!(
++                "dialog",
++                "change-prompt",
++                time = (trial.seconds_left as usize)
++            ))
++            .primary_action(
++                widget::button::suggested(fl!("dialog", "keep-changes"))
++                    .on_press(pages::Message::Displays(Message::HdrTrialAnswer(true))),
++            )
++            .secondary_action(
++                widget::button::standard(fl!("dialog", "revert-settings"))
++                    .on_press(pages::Message::Displays(Message::HdrTrialAnswer(false))),
++            )
++            .into();
++        Some(element)
++    }
++
+     /// The dialog that says what calibration shows and which keys it takes:
+     /// once it has started, the pattern covers the display.
+     fn calibrate_dialog(&self) -> Option<Element<'_, pages::Message>> {
+@@ -2426,6 +2495,14 @@ fn hdr_slider<'a>(
+ 
+ /// Re-reads the compositor's HDR state, and the stored colour profiles, shortly
+ /// after a change: the compositor needs a moment before its state shows it.
++/// Look again at what is on trial.
++fn hdr_trial_later() -> Task<app::Message> {
++    cosmic::task::future(async {
++        tokio::time::sleep(time::Duration::from_secs(1)).await;
++        app::Message::from(Message::HdrTrial)
++    })
++}
++
+ fn refresh_hdr_state_later() -> Task<app::Message> {
+     Task::batch([1, 4].map(|secs| {
+         cosmic::task::future(async move {
+-- 
+2.98.0
+

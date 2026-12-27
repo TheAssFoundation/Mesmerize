@@ -1,0 +1,578 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:00:09 -0500
+Subject: [PATCH] Night light
+
+Less blue in the evening, in SDR and in HDR: at sunset, at fixed hours or always, slowly in the evening and in a second
+when it is switched. It is a table in the display hardware, so it costs the GPU nothing, leaves direct scanout alone and is
+not in screenshots.
+
+Assisted-by: Claude
+---
+ src/backend/kms/mod.rs         |   1 +
+ src/backend/kms/night_light.rs | 435 +++++++++++++++++++++++++++++++++
+ src/backend/kms/surface/mod.rs |  35 ++-
+ src/lib.rs                     |   3 +
+ 4 files changed, 471 insertions(+), 3 deletions(-)
+ create mode 100644 src/backend/kms/night_light.rs
+
+diff --git a/src/backend/kms/mod.rs b/src/backend/kms/mod.rs
+index 1790dc5ab..c2f8f2b69 100644
+--- a/src/backend/kms/mod.rs
++++ b/src/backend/kms/mod.rs
+@@ -67,6 +67,7 @@ pub mod hdr;
+ pub mod icc;
+ pub mod render;
+ mod surface;
++pub mod night_light;
+ mod tearing;
+ mod vrr_policy;
+ use device::*;
+diff --git a/src/backend/kms/night_light.rs b/src/backend/kms/night_light.rs
+new file mode 100644
+index 000000000..f2d70b4b9
+--- /dev/null
++++ b/src/backend/kms/night_light.rs
+@@ -0,0 +1,435 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Night light: less blue in the evening, in SDR and in HDR.
++//!
++//! The settings are the key `night_light` of the store `net.mesmerize.Display`, written by Settings > Displays, off by
++//! default. The warmth is a table in the display hardware (`GAMMA_LUT`) that every value passes on its way to the display:
++//! it costs the GPU nothing, a game's picture can still go to the display as it is, and screenshots and recordings keep
++//! their colours, because they never see it.
++
++use crate::state::State;
++use calloop::{
++    LoopHandle, RegistrationToken,
++    timer::{TimeoutAction, Timer},
++};
++use cosmic_comp_color::{
++    primaries::{BT709, BT2020, Chromaticities},
++    tf,
++};
++use serde::{Deserialize, Serialize};
++use std::{
++    path::{Path, PathBuf},
++    sync::atomic::{AtomicU32, Ordering},
++    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
++};
++
++const DAY: f64 = 86400.0;
++/// The white of a display, where nothing is changed.
++const NEUTRAL: f64 = 6500.0;
++/// How long evening and morning take.
++const RAMP: f64 = 20.0 * 60.0;
++/// From nothing to the warmest when it is switched by hand.
++const GLIDE: Duration = Duration::from_millis(1200);
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++pub enum Schedule {
++    /// Between sunset and sunrise where the time zone is.
++    Sunset,
++    /// Between `from` and `to`.
++    Hours,
++    /// All the time.
++    Always,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct Settings {
++    pub enabled: bool,
++    /// Colour temperature at night.
++    pub kelvin: u32,
++    pub schedule: Schedule,
++    /// Minutes since midnight, local time.
++    pub from: u32,
++    pub to: u32,
++    /// Shown whatever the time is until then (seconds since 1970), to see it while it is being set.
++    pub preview: u64,
++}
++
++impl Default for Settings {
++    fn default() -> Self {
++        Settings {
++            enabled: false,
++            kelvin: 4000,
++            schedule: Schedule::Sunset,
++            from: 21 * 60,
++            to: 7 * 60,
++            preview: 0,
++        }
++    }
++}
++
++fn load() -> Settings {
++    std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .filter(|path| path.is_absolute())
++        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
++        .and_then(|config| {
++            std::fs::read_to_string(config.join("cosmic/net.mesmerize.Display/v1/night_light")).ok()
++        })
++        .and_then(|text| ron::from_str(&text).ok())
++        .unwrap_or_default()
++}
++
++/// Seconds since midnight UTC of sunset and sunrise on the day of `now` (seconds since 1970).
++/// `Err(true)`: the sun does not rise, `Err(false)`: it does not set.
++fn sun(latitude: f64, longitude: f64, now: f64) -> Result<(f64, f64), bool> {
++    // https://en.wikipedia.org/wiki/Sunrise_equation, days since noon of 1 January 2000
++    let day = (now / DAY - 10957.5 + longitude / 360.0).round() - longitude / 360.0;
++    let anomaly = (357.5291 + 0.98560028 * day).to_radians();
++    let center = 1.9148 * anomaly.sin() + 0.02 * (2.0 * anomaly).sin() + 0.0003 * (3.0 * anomaly).sin();
++    let ecliptic = anomaly + (center + 180.0 + 102.9372).to_radians();
++    let noon = day + 0.0053 * anomaly.sin() - 0.0069 * (2.0 * ecliptic).sin();
++    let declination = (ecliptic.sin() * 23.44_f64.to_radians().sin()).asin();
++    let latitude = latitude.to_radians();
++    let hour = ((-0.833_f64).to_radians().sin() - latitude.sin() * declination.sin())
++        / (latitude.cos() * declination.cos());
++    if !(-1.0..=1.0).contains(&hour) {
++        return Err(hour > 1.0);
++    }
++    let half = hour.acos().to_degrees() / 360.0;
++    let seconds = |days: f64| ((days + 0.5).rem_euclid(1.0)) * DAY;
++    Ok((seconds(noon + half), seconds(noon - half)))
++}
++
++/// `+404251-0740023` and `+4230-08303`: degrees, minutes, maybe seconds.
++fn position(text: &str) -> Option<(f64, f64)> {
++    let split = text.rfind(['+', '-']).filter(|at| *at > 0)?;
++    let part = |text: &str, degrees: usize| {
++        let (sign, digits) = (if text.starts_with('-') { -1.0 } else { 1.0 }, text.get(1..)?);
++        let number = |range: std::ops::Range<usize>| digits.get(range)?.parse::<f64>().ok();
++        let seconds = number(degrees + 2..degrees + 4).unwrap_or(0.0);
++        Some(sign * (number(0..degrees)? + number(degrees..degrees + 2)? / 60.0 + seconds / 3600.0))
++    };
++    Some((part(&text[..split], 2)?, part(&text[split..], 3)?))
++}
++
++/// Where the time zone of this computer is: the city it is named after.
++fn place() -> Option<(f64, f64)> {
++    let zones = Path::new("/usr/share/zoneinfo");
++    let zone = std::fs::canonicalize("/etc/localtime").ok()?;
++    let named = std::fs::read_link("/etc/localtime").ok();
++    let name = |path: &Path| {
++        let text = path.to_str()?;
++        Some(text.split_once("zoneinfo/")?.1.to_owned())
++    };
++    let names = [named.as_deref().and_then(name), name(&zone)];
++    ["zone.tab", "zone1970.tab"].iter().find_map(|table| {
++        let table = std::fs::read_to_string(zones.join(table)).ok()?;
++        table.lines().find_map(|line| {
++            let mut fields = line.split('\t').skip(1);
++            let (at, zone) = (fields.next()?, fields.next()?);
++            (names.iter().flatten().any(|name| name == zone)).then(|| position(at))?
++        })
++    })
++}
++
++/// How much of the night there is `now`, between `from` and `to` (seconds of a day): 0 by day, 1 at night.
++fn night(from: f64, to: f64, now: f64) -> f64 {
++    let length = (to - from).rem_euclid(DAY);
++    let since = (now - from).rem_euclid(DAY);
++    if since >= length {
++        return 0.0;
++    }
++    let ramp = RAMP.min(length / 2.0);
++    (since / ramp).min((length - since) / ramp).min(1.0)
++}
++
++/// `offset`: seconds the local time is ahead of UTC.
++fn strength(settings: &Settings, now: f64, offset: f64, place: Option<(f64, f64)>) -> f64 {
++    if !settings.enabled {
++        return 0.0;
++    }
++    if now < settings.preview as f64 {
++        return 1.0;
++    }
++    let local = now + offset;
++    match settings.schedule {
++        Schedule::Always => 1.0,
++        Schedule::Hours => night(settings.from as f64 * 60.0, settings.to as f64 * 60.0, local),
++        Schedule::Sunset => match place.map(|(latitude, longitude)| sun(latitude, longitude, now)) {
++            Some(Ok((set, rise))) => night(set, rise, now),
++            Some(Err(dark)) => dark as u8 as f64,
++            // a zone without a place (UTC)
++            None => night(20.0 * 3600.0, 7.0 * 3600.0, local),
++        },
++    }
++}
++
++/// Seconds the local time is ahead of UTC at `now`.
++fn utc_offset(now: f64) -> f64 {
++    unsafe extern "C" {
++        fn tzset();
++    }
++    let time = now as libc::time_t;
++    // SAFETY: plain C calls with valid pointers; tzset only reads /etc/localtime.
++    unsafe {
++        tzset();
++        let mut local = std::mem::zeroed::<libc::tm>();
++        if libc::localtime_r(&time, &mut local).is_null() {
++            return 0.0;
++        }
++        local.tm_gmtoff as f64
++    }
++}
++
++/// What the outputs show, in mired (a million by kelvin: equal steps look equal), as bits of an `f32`.
++static SHOWN: AtomicU32 = AtomicU32::new(0);
++
++fn mired(kelvin: f64) -> f64 {
++    1e6 / kelvin
++}
++
++struct Light {
++    settings: Settings,
++    place: Option<(f64, f64)>,
++    shown: f64,
++    last: Instant,
++}
++
++impl Light {
++    fn new(settings: Settings, shown: f64) -> Self {
++        Light { settings, place: place(), shown, last: Instant::now() }
++    }
++
++    /// The next step, and when to look again: `None` when there is nothing left to do.
++    fn step(&mut self) -> Option<Duration> {
++        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |time| time.as_secs_f64());
++        let night = mired(f64::from(self.settings.kelvin.clamp(1900, 6500)));
++        let share = strength(&self.settings, now, utc_offset(now), self.place);
++        let target = mired(NEUTRAL) + (night - mired(NEUTRAL)) * share;
++        let most = (mired(1900.0) - mired(NEUTRAL)) * self.last.elapsed().as_secs_f64().min(0.1) / GLIDE.as_secs_f64();
++        self.last = Instant::now();
++        let left = target - self.shown;
++        self.shown += left.clamp(-most, most);
++        if left.abs() > most {
++            return Some(Duration::from_millis(16));
++        }
++        let wait = if now < self.settings.preview as f64 { 1 } else { 10 };
++        (self.settings.enabled && self.settings.schedule != Schedule::Always).then_some(Duration::from_secs(wait))
++    }
++}
++
++fn start(handle: &LoopHandle<'static, State>, after: Duration) -> Option<RegistrationToken> {
++    let shown = f64::from(f32::from_bits(SHOWN.load(Ordering::Relaxed)));
++    let mut light = Light::new(load(), if shown == 0.0 { mired(NEUTRAL) } else { shown });
++    handle
++        .insert_source(Timer::from_duration(after), move |_, _, state| {
++            let next = light.step();
++            let bits = (light.shown as f32).to_bits();
++            if SHOWN.swap(bits, Ordering::Relaxed) != bits {
++                let outputs: Vec<_> = state.common.shell.read().outputs().cloned().collect();
++                for output in outputs {
++                    state.backend.schedule_render(&output);
++                }
++            }
++            next.map_or(TimeoutAction::Drop, TimeoutAction::ToDuration)
++        })
++        .ok()
++}
++
++pub fn watch(handle: LoopHandle<'static, State>) -> anyhow::Result<()> {
++    let config = cosmic_config::Config::new("net.mesmerize.Display", 1)?;
++    let source = cosmic_config::calloop::ConfigWatchSource::new(&config)?;
++    // not while the desktop is still appearing
++    let mut timer = start(&handle, Duration::from_secs(3));
++    let inner = handle.clone();
++    handle
++        .insert_source(source, move |(_, keys), (), _| {
++            if keys.iter().any(|key| key == "night_light") {
++                if let Some(timer) = timer.take() {
++                    inner.remove(timer);
++                }
++                timer = start(&inner, Duration::ZERO);
++            }
++        })
++        .map_err(|err| anyhow::anyhow!("{err}"))?;
++    Ok(())
++}
++
++/// What the values sent to a display mean.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Encoding {
++    Sdr,
++    Pq,
++    Hlg,
++}
++
++/// The warmth an output shows now, to be compared: a table is only made when it changes.
++pub fn shown() -> u32 {
++    match SHOWN.load(Ordering::Relaxed) {
++        0 => (mired(NEUTRAL) as f32).to_bits(),
++        shown => shown,
++    }
++}
++
++/// The light of a glowing body at `kelvin` as linear RGB, not normalised.
++fn glow(kelvin: f64, primaries: &Chromaticities) -> [f64; 3] {
++    // Kim et al. 2002, 1667 K to 25000 K
++    let t = 1e3 / kelvin;
++    let x = if kelvin <= 4000.0 {
++        ((-0.2661239 * t - 0.2343589) * t + 0.8776956) * t + 0.179910
++    } else {
++        ((-3.0258469 * t + 2.1070379) * t + 0.2226347) * t + 0.240390
++    };
++    let y = if kelvin <= 2222.0 {
++        ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683
++    } else if kelvin <= 4000.0 {
++        ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867
++    } else {
++        ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483
++    };
++    primaries.xyz_to_rgb().mul_vec([x / y, 1.0, (1.0 - x - y) / y])
++}
++
++/// How much of red, green and blue is left, in linear light.
++fn gains(kelvin: f64, primaries: &Chromaticities) -> [f64; 3] {
++    let (warm, white) = (glow(kelvin, primaries), glow(NEUTRAL, primaries));
++    let ratio = [0, 1, 2].map(|i| (warm[i] / white[i]).max(0.0));
++    let top = ratio.iter().fold(f64::MIN_POSITIVE, |a, b| a.max(*b));
++    ratio.map(|value| value / top)
++}
++
++/// The table for a display that is sent `encoding`; empty when nothing is changed.
++pub fn table(shown: u32, encoding: Encoding, size: usize) -> Vec<[u16; 3]> {
++    let shown = f64::from(f32::from_bits(shown));
++    if shown <= mired(NEUTRAL) + 0.05 || size < 2 {
++        return Vec::new();
++    }
++    let primaries = match encoding {
++        Encoding::Sdr => BT709,
++        Encoding::Pq | Encoding::Hlg => BT2020,
++    };
++    let gains = gains(1e6 / shown, &primaries);
++    (0..size)
++        .map(|i| {
++            let value = i as f64 / (size - 1) as f64;
++            gains.map(|gain| {
++                let warm = match encoding {
++                    Encoding::Sdr => value * gain.powf(1.0 / 2.2),
++                    Encoding::Pq => tf::pq_inv_eotf(gain * tf::pq_eotf(value)),
++                    Encoding::Hlg => tf::hlg_oetf(gain * tf::hlg_inv_oetf(value)),
++                };
++                (warm.clamp(0.0, 1.0) * 65535.0).round() as u16
++            })
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn hours(text: &str) -> f64 {
++        let (h, m) = text.split_once(':').unwrap();
++        h.parse::<f64>().unwrap() * 3600.0 + m.parse::<f64>().unwrap() * 60.0
++    }
++
++    #[test]
++    fn sunset_and_sunrise() {
++        // Detroit on 26 December 2026: 08:00 and 17:06 local time (UTC-5)
++        let (set, rise) = sun(42.33, -83.05, 1_798_300_800.0).unwrap();
++        assert!((set - hours("22:06")).abs() < 240.0, "{}", set / 3600.0);
++        assert!((rise - hours("13:00")).abs() < 240.0, "{}", rise / 3600.0);
++        // Sydney on the longest day: 05:41 and 20:05 local time (UTC+11)
++        let (set, rise) = sun(-33.87, 151.2, 1_797_811_200.0).unwrap();
++        assert!((set - hours("9:05")).abs() < 240.0, "{}", set / 3600.0);
++        assert!((rise - hours("18:41")).abs() < 240.0, "{}", rise / 3600.0);
++        // Tromsø: no sunrise in December, no sunset in June
++        assert_eq!(sun(69.65, 18.95, 1_797_811_200.0), Err(true));
++        assert_eq!(sun(69.65, 18.95, 1_782_000_000.0), Err(false));
++    }
++
++    #[test]
++    fn places_of_the_zone_table() {
++        let (lat, long) = position("+421953-0830245").unwrap();
++        assert!((lat - 42.33).abs() < 0.01 && (long + 83.05).abs() < 0.01);
++        let (lat, long) = position("-3352+15113").unwrap();
++        assert!((lat + 33.87).abs() < 0.01 && (long - 151.22).abs() < 0.01);
++        assert_eq!(position("nonsense"), None);
++        assert_eq!(position(""), None);
++    }
++
++    #[test]
++    fn evening_and_morning_are_slow() {
++        let at = |time: &str| night(hours("21:00"), hours("7:00"), hours(time));
++        assert_eq!((at("12:00"), at("20:59"), at("21:00")), (0.0, 0.0, 0.0));
++        assert_eq!((at("21:10"), at("21:20"), at("3:00")), (0.5, 1.0, 1.0));
++        assert_eq!((at("6:50"), at("7:00"), at("7:01")), (0.5, 0.0, 0.0));
++        // from and to the same: never
++        assert_eq!(night(100.0, 100.0, 100.0), 0.0);
++    }
++
++    #[test]
++    fn schedules() {
++        let noon = 1_798_243_200.0 + hours("17:00"); // in Detroit
++        let place = Some((42.33, -83.05));
++        let mut settings = Settings { enabled: true, ..Settings::default() };
++        assert_eq!(strength(&settings, noon, hours("19:00"), place), 0.0);
++        assert_eq!(strength(&settings, noon + hours("8:00"), 0.0, place), 1.0);
++        settings.preview = noon as u64 + 4;
++        assert_eq!(strength(&settings, noon, 0.0, place), 1.0);
++        assert_eq!(strength(&settings, noon + 5.0, 0.0, place), 0.0);
++        settings.schedule = Schedule::Always;
++        assert_eq!(strength(&settings, noon, 0.0, None), 1.0);
++        settings.enabled = false;
++        assert_eq!(strength(&settings, noon, 0.0, None), 0.0);
++    }
++
++    #[test]
++    fn settings_as_they_are_written() {
++        let written: Settings = ron::from_str("(enabled: true, kelvin: 3400, schedule: Hours, from: 1290, to: 390, preview: 0)").unwrap();
++        assert_eq!(written, Settings { enabled: true, kelvin: 3400, schedule: Schedule::Hours, from: 1290, to: 390, preview: 0 });
++        assert_eq!(ron::from_str::<Settings>("(enabled: true)").unwrap().kelvin, 4000);
++    }
++
++    #[test]
++    fn warm_white() {
++        for primaries in [BT709, BT2020] {
++            let near = gains(6499.0, &primaries);
++            assert!(near.iter().all(|gain| (gain - 1.0).abs() < 0.001), "{near:?}");
++            let mut before = 1.0;
++            for kelvin in [6000.0, 5000.0, 4000.0, 3400.0, 2700.0, 2000.0] {
++                let [r, g, b] = gains(kelvin, &primaries);
++                assert_eq!(r, 1.0);
++                assert!(g < 1.0 && b < g && b < before, "{kelvin} {g} {b}");
++                before = b;
++            }
++        }
++        // 4000 K is #ffd8a4
++        let [_, g, b] = gains(4000.0, &BT709).map(|gain| gain.powf(1.0 / 2.2) * 255.0);
++        assert!((g - 216.0).abs() < 2.0 && (b - 164.0).abs() < 2.0, "{g} {b}");
++    }
++
++    #[test]
++    fn tables() {
++        assert!(table((mired(6500.0) as f32).to_bits(), Encoding::Pq, 4096).is_empty());
++        for encoding in [Encoding::Sdr, Encoding::Pq, Encoding::Hlg] {
++            let table = table((mired(3400.0) as f32).to_bits(), encoding, 4096);
++            assert_eq!(table.len(), 4096);
++            assert_eq!(table[0], [0; 3]);
++            // red stays as it is, nothing is out of order
++            for (i, entry) in table.iter().enumerate() {
++                assert!((f64::from(entry[0]) - i as f64 / 4095.0 * 65535.0).abs() < 2.0, "{encoding:?} {i} {entry:?}");
++                assert!(i == 0 || (0..3).all(|c| entry[c] >= table[i - 1][c]));
++            }
++            let last = table[4095];
++            assert!(last[1] < last[0] && last[2] < last[1]);
++        }
++        // the same light in PQ: 100 nits of blue become the same share as in SDR arithmetic
++        let table = table((mired(3400.0) as f32).to_bits(), Encoding::Pq, 4096);
++        let i = (tf::pq_inv_eotf(100.0) * 4095.0).round() as usize;
++        let before = tf::pq_eotf(i as f64 / 4095.0);
++        let after = tf::pq_eotf(f64::from(table[i][2]) / 65535.0);
++        assert!((after / before - gains(3400.0, &BT2020)[2]).abs() < 0.002);
++    }
++}
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index 48bae2a6b..a4ef55fa9 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -140,9 +140,10 @@ use super::{
+     drm_helpers,
+     hdr::{self, HdrParams},
+     icc::{self, IccOutput},
++    night_light,
+     render::gles::GbmGlowBackend,
+ };
+-use cosmic_comp_color::pipeline::ICC_SHADER_MODE;
++use cosmic_comp_color::pipeline::{ICC_SHADER_MODE, OutputSignal};
+ use smithay::backend::drm::ColorState;
+ 
+ #[cfg(feature = "debug")]
+@@ -202,6 +203,8 @@ pub struct SurfaceThreadState {
+     frame_callback_seq: usize,
+     /// Frames are shown at once, without waiting for vblank (see `tearing`).
+     tearing: bool,
++    /// The night light the display's table was made for.
++    night_light: Option<(u32, night_light::Encoding)>,
+     /// Start of a drawn frame that had nothing new to show; it counts as shown at the next (estimated) vblank.
+     empty_frame: Option<Time<Monotonic>>,
+     thread_sender: Sender<SurfaceCommand>,
+@@ -766,6 +769,7 @@ fn surface_thread(
+         pace_reason: "",
+         frame_callback_seq: 0,
+         tearing: false,
++        night_light: None,
+         empty_frame: None,
+         thread_sender,
+ 
+@@ -1064,6 +1068,7 @@ impl SurfaceThreadState {
+         }
+         self.compositor = Some(compositor);
+ 
++        self.night_light = None;
+         // a new surface starts out as SDR
+         self.hdr = HdrThreadState::default();
+         hdr::set_engaged(&self.output, None, false);
+@@ -1712,6 +1717,30 @@ impl SurfaceThreadState {
+             self.tearing = tearing;
+         }
+ 
++        let light = (
++            night_light::shown(),
++            match self.hdr.params.map(|params| params.signal) {
++                None => night_light::Encoding::Sdr,
++                Some(OutputSignal::Pq) => night_light::Encoding::Pq,
++                Some(OutputSignal::Hlg) => night_light::Encoding::Hlg,
++            },
++        );
++        let light_waits = compositor.with_compositor(|c| {
++            if self.night_light != Some(light) {
++                let first = self.night_light.replace(light).is_none();
++                if let Some(size) = c.surface().gamma_lut_size() {
++                    let table = night_light::table(light.0, light.1, size);
++                    // a new surface has no table to take away
++                    if !(first && table.is_empty())
++                        && let Err(err) = c.surface().set_gamma_lut(&table)
++                    {
++                        warn!("Unable to set the night light: {}", err);
++                    }
++                }
++            }
++            c.surface().gamma_lut_waiting()
++        });
++
+         color::watch_hdr_content(
+             self.hdr.params.map_or(1.0, |p| p.headroom() as f64),
+             self.hdr.params.map(|p| (p.sdr_nits as f64, p.peak_nits as f64)),
+@@ -2052,7 +2081,7 @@ impl SurfaceThreadState {
+                 (cursor_plane && self.mirroring.is_none()).then_some(&mut self.hdr_cursor),
+                 cursor_changed,
+             );
+-            if self.timings.pacing() {
++            if self.timings.pacing() || light_waits {
+                 elements.insert(0, paced_frame_damage());
+             }
+ 
+@@ -2069,7 +2098,7 @@ impl SurfaceThreadState {
+             )
+         } else {
+             self.hdr_cursor.clear();
+-            if self.timings.pacing() {
++            if self.timings.pacing() || light_waits {
+                 elements.insert(0, paced_frame_damage());
+             }
+             if let Err(err) = compositor.with_compositor(|c| c.use_vrr(vrr)) {
+diff --git a/src/lib.rs b/src/lib.rs
+index eb8eb87d7..0c898900e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -204,6 +204,9 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
+     if let Err(err) = backend::render::auto_fsr::watch(event_loop.handle()) {
+         warn!(?err, "Failed to set up Auto FSR");
+     }
++    if let Err(err) = backend::kms::night_light::watch(event_loop.handle()) {
++        warn!(?err, "Failed to set up the night light");
++    }
+     if let Err(err) = utils::term_signal::watch(&event_loop.handle()) {
+         warn!(?err, "Failed to watch termination signals");
+     }
+-- 
+2.98.0
+

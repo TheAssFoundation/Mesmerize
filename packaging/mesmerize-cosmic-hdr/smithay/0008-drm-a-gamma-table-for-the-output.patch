@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 23:00:09 -0500
+Subject: [PATCH] drm: a gamma table for the output
+
+GAMMA_LUT of the CRTC goes along with a page flip, is made again after a suspend and taken away with the surface.
+
+Assisted-by: Claude
+---
+ src/backend/drm/surface/atomic.rs | 143 ++++++++++++++++++++++++++++--
+ src/backend/drm/surface/mod.rs    |  28 ++++++
+ 2 files changed, 165 insertions(+), 6 deletions(-)
+
+diff --git a/src/backend/drm/surface/atomic.rs b/src/backend/drm/surface/atomic.rs
+index 2fbeb7b8c..78c1235d9 100644
+--- a/src/backend/drm/surface/atomic.rs
++++ b/src/backend/drm/surface/atomic.rs
+@@ -12,7 +12,7 @@ use std::collections::HashMap;
+ use std::collections::HashSet;
+ #[cfg(debug_assertions)]
+ use std::fmt;
+-use std::os::unix::io::AsRawFd;
++use std::os::unix::io::{AsFd, AsRawFd};
+ use std::sync::{
+     Arc, Mutex, RwLock,
+     atomic::{AtomicBool, Ordering},
+@@ -61,6 +61,17 @@ pub struct ColorRaw {
+     pub hdr_blob: u64,
+ }
+ 
++/// `GAMMA_LUT` of the CRTC. Not part of [`State`]: it never needs a modeset, and goes along with a page flip.
++#[derive(Debug, Default)]
++struct Gamma {
++    /// What was asked for last, to make it again after a suspend. Empty: no table.
++    table: Vec<[u16; 4]>,
++    /// The blob of it that waits for a page flip; `Some(0)` takes the table away.
++    waiting: Option<u64>,
++    /// The blob the CRTC has now.
++    set: u64,
++}
++
+ impl PartialEq for State {
+     #[inline]
+     fn eq(&self, other: &Self) -> bool {
+@@ -206,6 +217,7 @@ pub struct AtomicDrmSurface {
+     prop_mapping: Arc<RwLock<PropMapping>>,
+     state: RwLock<State>,
+     pending: RwLock<State>,
++    gamma: Mutex<Gamma>,
+     pub(super) span: tracing::Span,
+ }
+ 
+@@ -255,6 +267,7 @@ impl AtomicDrmSurface {
+             prop_mapping,
+             state: RwLock::new(state),
+             pending: RwLock::new(pending),
++            gamma: Mutex::new(Gamma::default()),
+             span,
+         };
+ 
+@@ -1176,6 +1189,64 @@ impl AtomicDrmSurface {
+         result
+     }
+ 
++    /// Entries of a table for [`Self::set_gamma_lut`]; `None` when the CRTC takes none.
++    pub fn gamma_lut_size(&self) -> Option<usize> {
++        let prop_mapping = self.prop_mapping.read().unwrap();
++        prop_mapping.crtc_prop_handle(self.crtc, "GAMMA_LUT").ok()?;
++        let size = prop_mapping.crtc_prop_handle(self.crtc, "GAMMA_LUT_SIZE").ok()?;
++        self.fd
++            .get_properties(self.crtc)
++            .ok()?
++            .iter()
++            .find_map(|(&prop, &value)| (prop == size).then_some(value as usize))
++            .filter(|size| *size >= 2)
++    }
++
++    /// Takes `table` along with the next page flip that does not tear.
++    pub fn set_gamma_lut(&self, table: &[[u16; 3]]) -> Result<(), Error> {
++        if !self.active.load(Ordering::SeqCst) {
++            return Err(Error::DeviceInactive);
++        }
++        self.prop_mapping
++            .read()
++            .unwrap()
++            .crtc_prop_handle(self.crtc, "GAMMA_LUT")?;
++        let mut gamma = self.gamma.lock().unwrap();
++        // `struct drm_color_lut`: red, green, blue, reserved
++        gamma.table = table.iter().map(|&[r, g, b]| [r, g, b, 0]).collect();
++        self.gamma_blob(&mut gamma)
++    }
++
++    pub fn gamma_lut_waiting(&self) -> bool {
++        self.gamma.lock().unwrap().waiting.is_some()
++    }
++
++    fn gamma_blob(&self, gamma: &mut Gamma) -> Result<(), Error> {
++        let blob = if gamma.table.is_empty() {
++            0
++        } else {
++            let mut bytes: Vec<u8> = gamma
++                .table
++                .iter()
++                .flatten()
++                .flat_map(|value| value.to_ne_bytes())
++                .collect();
++            drm_ffi::mode::create_property_blob(self.fd.as_fd(), &mut bytes)
++                .map_err(|source| {
++                    Error::Access(AccessError {
++                        errmsg: "Failed to create Property Blob for the gamma table",
++                        dev: self.fd.dev_path(),
++                        source,
++                    })
++                })?
++                .blob_id as u64
++        };
++        if let Some(unused) = gamma.waiting.replace(blob) {
++            self.destroy_hdr_blob(unused);
++        }
++        Ok(())
++    }
++
+     #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
+     #[profiling::function]
+     pub fn page_flip<'a>(
+@@ -1193,7 +1264,10 @@ impl AtomicDrmSurface {
+ 
+         // page flips work just like commits with fewer parameters..
+         let prop_mapping = self.prop_mapping.read().unwrap();
+-        let req = AtomicRequest::build_request(
++        let mut gamma = self.gamma.lock().unwrap();
++        // the kernel takes nothing but a new buffer in a flip that tears
++        let table = gamma.waiting.filter(|_| !tearing);
++        let mut req = AtomicRequest::build_request(
+             &prop_mapping,
+             self.crtc,
+             None,
+@@ -1203,6 +1277,10 @@ impl AtomicDrmSurface {
+             [],
+             &*planes,
+         )?;
++        let plain = req.build()?;
++        if let Some(blob) = table {
++            req.set_gamma_lut(self.crtc, blob)?;
++        }
+ 
+         // .. and without `AtomicCommitFlags::AllowModeset`.
+         // If we would set anything here, that would require a modeset, this would fail,
+@@ -1211,10 +1289,23 @@ impl AtomicDrmSurface {
+         let mut flags = AtomicCommitFlags::NONBLOCK;
+         flags.set(AtomicCommitFlags::PAGE_FLIP_EVENT, event);
+         flags.set(AtomicCommitFlags::PAGE_FLIP_ASYNC, tearing);
+-        let res = self
+-            .fd
+-            .atomic_commit(flags, req.build()?)
+-            .map_err(|source| {
++        let mut res = self.fd.atomic_commit(flags, req.build()?);
++        if let Some(blob) = table {
++            if let Err(err) = res {
++                // a picture without the table is better than none
++                res = self.fd.atomic_commit(flags, plain);
++                if res.is_ok() {
++                    warn!("Gamma table refused: {}", err);
++                    gamma.waiting = None;
++                    self.destroy_hdr_blob(blob);
++                }
++            } else {
++                gamma.waiting = None;
++                let old = std::mem::replace(&mut gamma.set, blob);
++                self.destroy_hdr_blob(old);
++            }
++        }
++        let res = res.map_err(|source| {
+                 Error::Access(AccessError {
+                     errmsg: "Page flip commit failed",
+                     dev: self.fd.dev_path(),
+@@ -1291,6 +1382,11 @@ impl AtomicDrmSurface {
+         // disable crtc
+         req.reset_crtc(self.crtc)?;
+         std::mem::drop(current);
++        // the next one here did not ask for our gamma table
++        let mut gamma = self.gamma.lock().unwrap();
++        if gamma.set != 0 {
++            req.set_gamma_lut(self.crtc, 0)?;
++        }
+ 
+         let res = self
+             .fd
+@@ -1306,6 +1402,12 @@ impl AtomicDrmSurface {
+         if res.is_ok() {
+             self.used_planes.lock().unwrap().clear();
+             self.state.write().unwrap().clear();
++            let old = std::mem::take(&mut gamma.set);
++            self.destroy_hdr_blob(old);
++            // for when this output is switched on again
++            if !gamma.table.is_empty() {
++                self.gamma_blob(&mut gamma)?;
++            }
+         }
+ 
+         res
+@@ -1354,6 +1456,14 @@ impl AtomicDrmSurface {
+         let old_hdr_blob = std::mem::replace(&mut pending.color_raw.hdr_blob, hdr_blob);
+         self.destroy_hdr_blob(old_hdr_blob);
+ 
++        // and for the gamma table, which someone else may have replaced as well
++        let mut gamma = self.gamma.lock().unwrap();
++        if gamma.set != 0 || !gamma.table.is_empty() {
++            let old = std::mem::take(&mut gamma.set);
++            self.destroy_hdr_blob(old);
++            self.gamma_blob(&mut gamma)?;
++        }
++
+         Ok(())
+     }
+ 
+@@ -1402,6 +1512,10 @@ impl Drop for AtomicDrmSurface {
+             }
+         }
+ 
++        let gamma = std::mem::take(self.gamma.get_mut().unwrap());
++        self.destroy_hdr_blob(gamma.set);
++        self.destroy_hdr_blob(gamma.waiting.unwrap_or(0));
++
+         // destroy the HDR metadata blobs, current and pending may share one
+         self.destroy_hdr_blob(pending_blob);
+         if current_blob != pending_blob {
+@@ -1492,6 +1606,14 @@ impl<'a> AtomicRequest<'a> {
+         Ok(())
+     }
+ 
++    fn set_gamma_lut(&mut self, crtc: crtc::Handle, blob: u64) -> Result<(), Error> {
++        self.crtc_props
++            .entry(crtc)
++            .or_default()
++            .insert("GAMMA_LUT", property::Value::Blob(blob));
++        Ok(())
++    }
++
+     fn set_connector_color(&mut self, conn: connector::Handle, raw: ColorRaw) -> Result<(), Error> {
+         let connector_props = self.connector_props.entry(conn).or_default();
+         if self.mapping.conn_prop_handle(conn, "Colorspace").is_ok() {
+@@ -1705,6 +1827,15 @@ impl<'a> AtomicRequest<'a> {
+         Ok(())
+     }
+ 
++    fn set_gamma_lut(&mut self, crtc: crtc::Handle, blob: u64) -> Result<(), Error> {
++        self.request.add_property(
++            crtc,
++            self.mapping.crtc_prop_handle(crtc, "GAMMA_LUT")?,
++            property::Value::Blob(blob),
++        );
++        Ok(())
++    }
++
+     fn set_connector_color(&mut self, conn: connector::Handle, raw: ColorRaw) -> Result<(), Error> {
+         if let Ok(prop) = self.mapping.conn_prop_handle(conn, "Colorspace") {
+             self.request
+diff --git a/src/backend/drm/surface/mod.rs b/src/backend/drm/surface/mod.rs
+index a1058ba02..adb35c8cc 100644
+--- a/src/backend/drm/surface/mod.rs
++++ b/src/backend/drm/surface/mod.rs
+@@ -398,6 +398,34 @@ impl DrmSurface {
+         }
+     }
+ 
++    /// Entries of a table for [`DrmSurface::set_gamma_lut`]; `None` when there is no such thing.
++    pub fn gamma_lut_size(&self) -> Option<usize> {
++        match &*self.internal {
++            DrmSurfaceInternal::Atomic(surf) => surf.gamma_lut_size(),
++            DrmSurfaceInternal::Legacy(_) => None,
++        }
++    }
++
++    /// Sets the table (red, green, blue) every value sent to the display goes through, or takes it away when empty.
++    /// It goes along with the next page flip that does not tear, see [`DrmSurface::gamma_lut_waiting`].
++    pub fn set_gamma_lut(&self, table: &[[u16; 3]]) -> Result<(), Error> {
++        match &*self.internal {
++            DrmSurfaceInternal::Atomic(surf) => surf.set_gamma_lut(table),
++            DrmSurfaceInternal::Legacy(_) => Err(Error::UnknownProperty {
++                handle: self.crtc.into(),
++                name: "GAMMA_LUT",
++            }),
++        }
++    }
++
++    /// Whether a table set with [`DrmSurface::set_gamma_lut`] has not been sent yet.
++    pub fn gamma_lut_waiting(&self) -> bool {
++        match &*self.internal {
++            DrmSurfaceInternal::Atomic(surf) => surf.gamma_lut_waiting(),
++            DrmSurfaceInternal::Legacy(_) => false,
++        }
++    }
++
+     fn legacy_color_state(&self, color: ColorState) -> Result<(), Error> {
+         if color == ColorState::default() {
+             Ok(())
+-- 
+2.98.0
+
