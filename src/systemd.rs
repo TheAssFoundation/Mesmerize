@@ -26,6 +26,28 @@ pub fn stop_systemd_target() {
 	)
 }
 
+/// The desktop portals are started over D-Bus, not by this session, and would
+/// otherwise outlive the compositor and the settings daemon they are connected
+/// to. Waits until they are stopped, for at most two seconds.
+pub async fn stop_portals() {
+	let stop = tokio::process::Command::new("systemctl")
+		.args([
+			"--user",
+			"stop",
+			"xdg-desktop-portal.service",
+			"org.freedesktop.impl.portal.desktop.cosmic.service",
+		])
+		.stdin(Stdio::null())
+		.stderr(Stdio::null())
+		.status();
+	if tokio::time::timeout(std::time::Duration::from_secs(2), stop)
+		.await
+		.is_err()
+	{
+		warn!("the desktop portals did not stop in time");
+	}
+}
+
 async fn load_systemd_env() -> zbus::Result<Vec<String>> {
 	let connection = Connection::session().await?;
 	let systemd_manager = SystemdManagerProxy::new(&connection).await?;

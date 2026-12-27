@@ -412,6 +412,10 @@ async fn start(
 		}
 	}
 
+	#[cfg(feature = "systemd")]
+	if *is_systemd_used() {
+		systemd::stop_portals().await;
+	}
 	compositor_handle.abort();
 	token.cancel();
 	// Logout, shutdown or session restart: stop every managed service. This
