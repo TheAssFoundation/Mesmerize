@@ -1,0 +1,167 @@
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index e949ad4..2a191a5 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -364,6 +364,10 @@ live-wallpaper-no-player = Flux is not running
+ live-wallpaper-next = Next video
+ live-wallpaper-pause = Pause
+ live-wallpaper-play = Play
++live-wallpaper-plays = { $times ->
++    [one] Play this one once, then the next
++    *[other] Play this one {$times} times
++}
+ live-wallpaper-shuffle = Shuffle videos
+ live-wallpaper-autostart = Start at login
+ live-wallpaper-restart = Restart shuffle
+diff --git a/src/app.rs b/src/app.rs
+index 3d81ffd..17d80ee 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -143,6 +143,7 @@ pub enum Action {
+     KronNowPlaying,
+     KronOpenFolder,
+     KronPlayPause,
++    KronPlays(u16),
+     KronRestart,
+     KronShuffle,
+     KronAutostart,
+@@ -223,6 +224,7 @@ impl Action {
+             Self::KronNowPlaying => Message::None,
+             Self::KronOpenFolder => Message::Kron(crate::kron::Control::OpenFolder),
+             Self::KronPlayPause => Message::Kron(crate::kron::Control::PlayPause),
++            Self::KronPlays(times) => Message::Kron(crate::kron::Control::Plays(*times)),
+             Self::KronRestart => Message::Kron(crate::kron::Control::Restart),
+             Self::KronShuffle => Message::Kron(crate::kron::Control::Shuffle),
+             Self::KronAutostart => Message::Kron(crate::kron::Control::Autostart),
+diff --git a/src/kron.rs b/src/kron.rs
+index 01be3f1..4a6d60b 100644
+--- a/src/kron.rs
++++ b/src/kron.rs
+@@ -32,6 +32,8 @@ pub struct State {
+     pub current: Option<String>,
+     /// Kron's video folder, from its config.
+     pub folder: Option<PathBuf>,
++    /// How often this video plays before the next one (`None`: not one of Kron's, or a Kron without that).
++    pub plays: Option<u16>,
+ }
+ 
+ static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| RwLock::new(State::default()));
+@@ -46,6 +48,9 @@ pub fn store(state: State) {
+     }
+ }
+ 
++/// What the menu offers for [`Control::Plays`].
++pub const PLAYS: [u16; 4] = [1, 2, 4, 8];
++
+ /// A control in the menu. The toggles are resolved against the state when they run.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Control {
+@@ -55,6 +60,8 @@ pub enum Control {
+     Autostart,
+     Restart,
+     OpenFolder,
++    /// Play the video of now this often before the next one, today and later.
++    Plays(u16),
+ }
+ 
+ /// One command to run for a control, given the current state. `None`: nothing to do.
+@@ -98,6 +105,11 @@ pub fn plan(control: Control, state: &State) -> Option<Vec<String>> {
+         Control::Autostart if state.autostart => sys(&["disable", UNIT]),
+         Control::Autostart => sys(&["enable", UNIT]),
+         Control::Restart => sys(&["restart", UNIT]),
++        Control::Plays(times) => state.current.as_ref().map(|name| {
++            ["kron-shuffle", "plays", name, &times.to_string()]
++                .map(str::to_owned)
++                .to_vec()
++        }),
+         Control::OpenFolder => state.folder.as_ref().map(|folder| {
+             vec![
+                 "cosmic-files".to_owned(),
+@@ -148,6 +160,14 @@ fn config_folder(text: &str, home: Option<PathBuf>) -> Option<PathBuf> {
+     })
+ }
+ 
++/// The number of `name` in the list of `kron-shuffle plays` ("   4x  name.mp4").
++fn plays_of(list: &str, name: &str) -> Option<u16> {
++    list.lines().find_map(|line| {
++        let (times, file) = line.trim_start().split_once("x  ")?;
++        (file == name).then(|| times.parse().ok())?
++    })
++}
++
+ /// Read the state now. Blocking: a few short `systemctl` and `busctl` calls.
+ pub fn query() -> State {
+     let enabled = output(&["systemctl", "--user", "is-enabled", UNIT]).unwrap_or_default();
+@@ -180,7 +200,11 @@ pub fn query() -> State {
+     let folder = dirs::config_dir()
+         .map(|d| d.join("kron-shuffle/config.json"))
+         .and_then(|p| std::fs::read_to_string(p).ok())
+-        .and_then(|text| config_folder(&text, dirs::home_dir()));
++        .and_then(|text| config_folder(&text, dirs::home_dir()))
++        .or_else(|| Some(PathBuf::from("/usr/share/mesmerize/videos")).filter(|p| p.is_dir()));
++    let plays = current
++        .as_ref()
++        .and_then(|name| plays_of(&output(&["kron-shuffle", "plays"])?, name));
+     State {
+         installed,
+         shuffling: active == "active",
+@@ -188,6 +212,7 @@ pub fn query() -> State {
+         playing,
+         current,
+         folder,
++        plays,
+     }
+ }
+ 
+@@ -239,6 +264,7 @@ mod tests {
+             playing,
+             current: None,
+             folder: Some(PathBuf::from("/v")),
++            plays: None,
+         }
+     }
+ 
+@@ -327,6 +353,21 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn plays() {
++        let list = "   1x  a b.mp4\n  12x  x  b.mp4\n";
++        assert_eq!(plays_of(list, "a b.mp4"), Some(1));
++        assert_eq!(plays_of(list, "x  b.mp4"), Some(12));
++        assert_eq!(plays_of(list, "b.mp4"), None);
++        let mut state = st(true, true, Some(true));
++        assert_eq!(cmd(Control::Plays(4), &state), None);
++        state.current = Some("a b.mp4".into());
++        assert_eq!(
++            plan(Control::Plays(4), &state).unwrap(),
++            ["kron-shuffle", "plays", "a b.mp4", "4"]
++        );
++    }
++
+     #[test]
+     fn short_names() {
+         assert_eq!(short("frieren-dark-elf.mp4", 30), "frieren-dark-elf");
+diff --git a/src/menu.rs b/src/menu.rs
+index 29420be..82b143f 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -74,6 +74,17 @@ fn live_wallpaper_menu(state: &crate::kron::State) -> Option<menu::Item<TabActio
+         None => items.push(disabled(fl!("live-wallpaper-pause"), Action::KronPlayPause)),
+     }
+     items.push(menu::Item::Divider);
++    if let Some(plays) = state.plays {
++        for times in crate::kron::PLAYS {
++            items.push(menu::Item::CheckBox(
++                fl!("live-wallpaper-plays", times = i64::from(times)),
++                None,
++                plays == times,
++                TabAction(Action::KronPlays(times)),
++            ));
++        }
++        items.push(menu::Item::Divider);
++    }
+     items.push(menu::Item::CheckBox(
+         fl!("live-wallpaper-shuffle"),
+         None,

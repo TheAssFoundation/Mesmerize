@@ -1,0 +1,13 @@
+[Unit]
+Description=Kron Shuffle: one wallpaper video after the other, played by Flux
+Requires=cosmic-ext-flux-daemon.service
+After=graphical-session.target cosmic-ext-flux-daemon.service
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/kron-shuffle
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

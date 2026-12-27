@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Kron Shuffle: gives Flux one video after the other, in random order.
+
+  kron-shuffle                 run (the user service kron-shuffle)
+  kron-shuffle plays           how often each video plays before the next one
+  kron-shuffle plays NAME N    play NAME N times (a file name, or * for every video without a number of its own)
+  kron-shuffle plays NAME -    take that back
+
+~/.config/kron-shuffle/config.json: "folder", "recursive", "plays": {"name.mp4": 4, "*": 1}. A folder can bring numbers for its
+videos in a file plays.json of the same form; the ones in config.json go first. Without a config: the videos of Mesmerize."""
+
+import json
+import random
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+CONFIG = Path.home() / ".config/kron-shuffle/config.json"
+SHIPPED = Path("/usr/share/mesmerize/videos")
+MOST = 999
+
+BUS = "io.github.franz_net.CosmicExtFlux1"
+OBJECT = "/io/github/franz_net/CosmicExtFlux"
+INTERFACE = BUS
+
+EXTENSIONS = {
+    ".mp4", ".mkv", ".webm", ".mov",
+    ".avi", ".m4v", ".gif", ".ogv"
+}
+
+wake = threading.Event()
+
+
+def read(path):
+    """A JSON object, or nothing: a mistake in it must not stop the wallpaper."""
+    try:
+        value = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        print(f"{path}: {error}", file=sys.stderr, flush=True)
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def videos(config):
+    folder = Path(config.get("folder") or SHIPPED).expanduser()
+    if not folder.is_dir():
+        raise RuntimeError(f"Wallpaper folder missing: {folder}")
+    files = folder.rglob("*") if config.get("recursive", True) else folder.iterdir()
+    return list(dict.fromkeys(sorted(p.resolve() for p in files if p.is_file() and p.suffix.lower() in EXTENSIONS)))
+
+
+def plays(path, config):
+    """How often a video plays before the next one."""
+    for numbers in (config.get("plays"), read(path.parent / "plays.json")):
+        if isinstance(numbers, dict):
+            for name in (path.name, "*"):
+                n = numbers.get(name)
+                if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                    return min(n, MOST)
+    return 1
+
+
+def plays_command(args):
+    config = read(CONFIG)
+    if not args:
+        for path in videos(config):
+            print(f"{plays(path, config):4}x  {path.name}")
+        return 0
+    if len(args) != 2 or not (args[1] == "-" or args[1].isdecimal() and 0 < int(args[1]) <= MOST):
+        print(__doc__, file=sys.stderr)
+        return 2
+    name, n = args
+    if name != "*" and name not in {path.name for path in videos(config)}:
+        print(f"There is no video {name}. The names: kron-shuffle plays", file=sys.stderr)
+        return 1
+    if CONFIG.exists() and not config:
+        return 1  # said by read(); never written over
+    numbers = config.setdefault("plays", {})
+    if n == "-":
+        numbers.pop(name, None)
+    else:
+        numbers[name] = int(n)
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    new = CONFIG.with_suffix(".new")
+    new.write_text(json.dumps(config, indent=4, ensure_ascii=False) + "\n")
+    new.replace(CONFIG)
+    return 0
+
+
+def flux(method, *args):
+    subprocess.run(
+        ["busctl", "--user", "call",
+         BUS, OBJECT, INTERFACE, method, *args],
+        check=True, timeout=15
+    )
+
+def duration(path):
+    result = subprocess.check_output(
+        ["ffprobe", "-v", "error",
+         "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1",
+         str(path)],
+        text=True, timeout=30
+    )
+    seconds = float(result.strip())
+    if not 0 < seconds < 86400:
+        raise ValueError("Invalid video duration")
+    return seconds
+
+def from_login_screen():
+    """The video the login screen was showing, if it is still playing: (path, seconds left). See mesmer-login."""
+    try:
+        run = Path("/run/mesmer-login")
+        since = time.clock_gettime(time.CLOCK_BOOTTIME) - float((run / "state/handoff").read_text().split()[0])
+        if not 0 <= since < 30:
+            return None
+        path = Path((run / "scene").read_text().rstrip("\n"))
+        at = int((run / "state/at").read_text().split()[0]) / 1e9
+        return path, duration(path) - at - since
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def main():
+    signal.signal(signal.SIGUSR1, lambda *_: wake.set())
+    previous, playlist = None, []
+
+    if going_on := from_login_screen():
+        previous, left = going_on
+        config = read(CONFIG)
+        try:
+            left += (plays(previous, config) - 1) * duration(previous)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        print(f"Going on: {previous} ({left:.1f}s left)", flush=True)
+        wake.wait(max(2.0, left))
+        wake.clear()
+
+    while True:
+        config = read(CONFIG)
+        if not playlist:
+            playlist = videos(config)
+            if not playlist:
+                raise RuntimeError("No supported wallpapers found")
+            random.shuffle(playlist)
+            if len(playlist) > 1 and playlist[0] == previous:
+                playlist[0], playlist[1] = playlist[1], playlist[0]
+
+        path = playlist.pop(0)
+
+        try:
+            seconds, times = duration(path), 0
+            print(f"Playing: {path} ({seconds:.1f}s, {plays(path, config)}x)", flush=True)
+            flux("SetSource", "s", str(path))
+            previous = path
+            # Flux plays it over and over by itself; the number is read again each time, it may have been changed
+            while not wake.wait(max(2.0, seconds)) and (times := times + 1) < plays(path, read(CONFIG)):
+                pass
+            wake.clear()
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print(f"Playback error: {path}: {error}", flush=True)
+            wake.wait(5)
+            wake.clear()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["plays"]:
+        sys.exit(plays_command(sys.argv[2:]))
+    if len(sys.argv) > 1:
+        print(__doc__)
+        sys.exit(0 if sys.argv[1] in ("-h", "--help") else 2)
+    main()

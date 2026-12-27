@@ -1,0 +1,119 @@
+From b8bfb02e4b8807a16475b718ad359736687bd199 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:49:28 -0500
+Subject: [PATCH] Loop a video without the pause at its end
+
+A segment seek without a flush: the last picture is followed by the first one on time (17 ms at 60 pictures a second; it was
+25 to 37 ms). A source that cannot do that is sought back to its start as before.
+
+Assisted-by: Claude
+---
+ daemon/src/decoder.rs | 67 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 65 insertions(+), 2 deletions(-)
+
+diff --git a/daemon/src/decoder.rs b/daemon/src/decoder.rs
+index c5a9fc9..ce85f0e 100644
+--- a/daemon/src/decoder.rs
++++ b/daemon/src/decoder.rs
+@@ -211,7 +211,9 @@ impl DecoderPipeline {
+                 .build(),
+         );
+ 
+-        // Loop playback: listen for EOS on the bus and seek back to start.
++        // Loop playback: the source is played as a segment, and when that is done the next one follows without a flush, so
++        // the clock runs on and the last picture is followed by the first one on time. A source that cannot do that ends
++        // with EOS and is sought back to the start, which takes a moment.
+         // Short timed_pop (100ms) + shutdown flag so thread exits quickly on drop.
+         let has_error = Arc::new(AtomicBool::new(false));
+         let error_message: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+@@ -224,7 +226,7 @@ impl DecoderPipeline {
+                 let ready = pipeline.set_state(gst::State::Paused).is_ok()
+                     && pipeline.state(gst::ClockTime::from_seconds(10)).0.is_ok();
+                 there.store(true, Ordering::Release);
+-                let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
++                let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE | gst::SeekFlags::SEGMENT;
+                 let start = gst::ClockTime::from_nseconds(start.as_nanos() as u64);
+                 if !ready || pipeline.seek_simple(flags, start).is_err() {
+                     tracing::warn!("Cannot go on at {start}, playing from the beginning");
+@@ -233,6 +235,8 @@ impl DecoderPipeline {
+             });
+         }
+ 
++        // The pipeline that goes on somewhere is a segment by that seek. A GIF says it can be one, and then its position is wrong.
++        let mut is_segment = start.is_some() || path.to_ascii_lowercase().ends_with(".gif");
+         let bus = pipeline.bus().expect("pipeline has no bus");
+         let pipeline_weak = pipeline.downgrade();
+         let err_flag = Arc::clone(&has_error);
+@@ -248,6 +252,26 @@ impl DecoderPipeline {
+                     None => continue,
+                 };
+                 match msg.view() {
++                    gst::MessageView::AsyncDone(_) if !is_segment => {
++                        is_segment = true;
++                        if let Some(pipeline) = pipeline_weak.upgrade() {
++                            let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::SEGMENT;
++                            if pipeline.seek_simple(flags, gst::ClockTime::ZERO).is_err() {
++                                tracing::info!("The source cannot be looped without a pause");
++                            }
++                        }
++                    }
++                    gst::MessageView::SegmentDone(_) => {
++                        let Some(pipeline) = pipeline_weak.upgrade() else {
++                            break;
++                        };
++                        if pipeline.seek_simple(gst::SeekFlags::SEGMENT, gst::ClockTime::ZERO).is_err() {
++                            let _ = pipeline.seek_simple(
++                                gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
++                                gst::ClockTime::ZERO,
++                            );
++                        }
++                    }
+                     gst::MessageView::Eos(_) => {
+                         if let Some(pipeline) = pipeline_weak.upgrade() {
+                             let _ = pipeline.seek_simple(
+@@ -327,3 +351,42 @@ impl Drop for DecoderPipeline {
+         let _ = self.pipeline.set_state(gst::State::Null);
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    /// FLUX_TEST_VIDEO=some.mp4 cargo test -- --ignored --nocapture loops
++    #[test]
++    #[ignore = "needs a short video"]
++    fn loops_without_a_pause() {
++        gst::init().unwrap();
++        let path = std::env::var("FLUX_TEST_VIDEO").expect("FLUX_TEST_VIDEO");
++        let dirty = Arc::new(AtomicBool::new(false));
++        let p = DecoderPipeline::new(&path, Arc::default(), dirty.clone(), 640, 360, 0, None).unwrap();
++        p.play();
++        let start = Instant::now();
++        let (mut last, mut at, mut turns, mut worst, mut worst_at_turn) =
++            (None::<Instant>, Duration::ZERO, 0, Duration::ZERO, Duration::ZERO);
++        while start.elapsed() < Duration::from_secs(12) {
++            if dirty.swap(false, Ordering::Acquire) {
++                let (now, position) = (Instant::now(), p.position());
++                let gap = last.replace(now).map_or(Duration::ZERO, |last| now - last);
++                if start.elapsed() > Duration::from_secs(1) {
++                    if position < at {
++                        turns += 1;
++                        worst_at_turn = worst_at_turn.max(gap);
++                    } else {
++                        worst = worst.max(gap);
++                    }
++                }
++                at = position;
++            }
++            std::thread::sleep(Duration::from_micros(300));
++        }
++        println!("{turns} turns; longest wait for a picture {worst:.1?}, at a turn {worst_at_turn:.1?}");
++        assert!(!p.has_error(), "{:?}", p.error_message());
++        assert!(turns > 1 && worst_at_turn < Duration::from_millis(60));
++    }
++}
+-- 
+2.98.0
+

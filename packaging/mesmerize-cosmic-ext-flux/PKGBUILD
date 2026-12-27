@@ -1,6 +1,6 @@
 pkgname=cosmic-ext-flux-git
 pkgver=3.1.1.r34.cc9897d
-pkgrel=10
+pkgrel=11
 pkgdesc="Native COSMIC video wallpapers with GStreamer"
 arch=('x86_64')
 url="https://github.com/franz-net/cosmic-ext-flux"
@@ -36,7 +36,7 @@ provides=('cosmic-ext-flux')
 conflicts=('cosmic-ext-flux')
 
 # Mesmerize: upstream at a fixed commit plus the frame-size gates and the cross-fade fix (offered upstream),
-# the applet on a libcosmic that knows frosted popups, and going on where the login screen left the video.
+# the applet on a libcosmic that knows frosted popups, going on where the login screen left the video, and loops without a pause.
 source=("git+${url}.git#commit=cc9897d28e07bca59195a7e4e903c0618c7a3fcd"
         "0001-daemon-never-read-a-frame-with-a-size-it-does-not-ha.patch"
         "0002-daemon-cross-fade-redraws-per-video-frame-or-every-1.patch"
@@ -44,6 +44,7 @@ source=("git+${url}.git#commit=cc9897d28e07bca59195a7e4e903c0618c7a3fcd"
         "0004-Pause-for-a-lone-tiled-window-count-only-windows-tha.patch"
         "0005-applet-leave-quietly-when-the-panel-is-gone-instead-.patch"
         "0006-Start-at-another-player-s-position-and-write-the-las.patch"
+        "0007-Loop-a-video-without-the-pause-at-its-end.patch"
         text-outline.py session.conf)
 sha256sums=('SKIP'
             'ef2bbfdc9aaa200f81d7b0513854b02d4f2b1c30c840118d1b1518818b4b89da'
@@ -52,6 +53,7 @@ sha256sums=('SKIP'
             'c5147f24366c6e505b68c7c3d0668ae3477611ed232a1e450e7eb9625885a41c'
             '5e5646a6469cfbf604a9b439d120f1a90d3bebb0d42d80e6ad412dcce3accaac'
             '97e7827b809b61cba3deff8c7cce176f362d8b6330fb4765a529087352eb5c5d'
+            'aedfc330b30f09b7b9f9cad0b418021482beed33c96ee1e6001dd4fff59c346c'
             'SKIP' 'SKIP')
 
 pkgver() {
@@ -77,6 +79,8 @@ prepare() {
     git apply "$srcdir/0005-applet-leave-quietly-when-the-panel-is-gone-instead-.patch"
     git apply --check "$srcdir/0006-Start-at-another-player-s-position-and-write-the-las.patch"
     git apply "$srcdir/0006-Start-at-another-player-s-position-and-write-the-las.patch"
+    git apply --check "$srcdir/0007-Loop-a-video-without-the-pause-at-its-end.patch"
+    git apply "$srcdir/0007-Loop-a-video-without-the-pause-at-its-end.patch"
     cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"

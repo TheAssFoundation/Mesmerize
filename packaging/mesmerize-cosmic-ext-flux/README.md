@@ -47,6 +47,9 @@ Built from upstream commit cc9897d with six patches of ours (cross-fade at upstr
 - For the login screen: `--source FILE` plays one video without reading or writing the user's settings, `--publish FILE`
   keeps its position in a file, `--at FILE` starts at such a position, `--remember FILE` notes which video was last played.
 
+`0007-…patch` (pkgrel 11, written with AI assistance, not offered yet): a video starts again without a pause. Its last picture is
+followed by the first one on time (17 ms at 60 pictures a second; it was 25 to 37 ms). GIFs loop as before. Short loops need this.
+
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 
 Not in makedepends here: `wayland-protocols` (upstream AUR recipe lists it; the build does not use it, the protocol files come with the crates).

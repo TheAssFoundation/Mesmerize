@@ -1,5 +1,5 @@
 # Mesmerize: COSMIC Files with a "Live wallpaper" flyout in the desktop's right-click menu (blank area):
-# now playing, Next video, Pause/Play, Shuffle videos, Start at login, Restart shuffle, Open video folder.
+# now playing, Next video, Pause/Play, how often this video plays, Shuffle videos, Start at login, Restart shuffle, Open video folder.
 # It drives the kron-shuffle systemd user service (systemctl --user, SIGUSR1 for next) and Flux
 # (cosmic-ext-flux, io.github.franz_net.CosmicExtFlux1 Play/Pause, GPL-3.0-only by franz-net). The flyout is
 # hidden when kron-shuffle is not installed.
@@ -7,7 +7,7 @@
 #
 # cosmic-files is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
 pkgname=mesmerize-cosmic-files
-pkgver=1.12.0.mz5
+pkgver=1.12.0.mz6
 pkgrel=1
 epoch=1
 pkgdesc='File manager (Mesmerize; from COSMIC Files by System76: live wallpaper controls in the desktop menu)'
@@ -17,7 +17,8 @@ license=(GPL-3.0-only)
 groups=(cosmic)
 depends=(cosmic-icon-theme libgcc glib2 glibc gvfs libxkbcommon xdg-utils zstd)
 makedepends=(cargo clang git)
-optdepends=('cosmic-ext-flux: live video wallpaper player driven by the desktop menu')
+optdepends=('mesmerize-videos: videos made for the desktop, and Kron Shuffle that changes them'
+            'cosmic-ext-flux: live video wallpaper player driven by the desktop menu')
 provides=("cosmic-files=1:1.12.0")
 conflicts=(cosmic-files)
 _tag=epoch-1.12.0
@@ -26,10 +27,12 @@ options=(!lto)
 source=("git+https://github.com/pop-os/cosmic-files.git#tag=${_tag}"
         0001-live-wallpaper-menu.patch
         0003-copy-path-in-menu.patch
+        0004-live-wallpaper-plays.patch
         rebrand.py text-outline.py)
 b2sums=('SKIP'
         'a0963b5b70652e80b64b99ad44be3eaf3edeca1be20f576658f1f3222c2d2014033cd606c9ccb7b3f4201fe856fd70074c0e423683ea6fcf269f439f2229b086'
         '06f2c9bae22825eb9d2990364ca3b198a64349916a67b2dec3a83150012bbecbe043c62991bcf4d0fd9dfb1221cd544f5b81d4b06033f3545c36aca2c6dd718c'
+        '52b60ef1c73e63c011aa92a7ec8dc3834488b292f98da5cf6fd07d402212fc0baa36e2781afec63d2fd21b67fa3ed9aca1d6966b85eb00f6a4292716ab987b1e'
         'SKIP' 'SKIP')
 
 prepare() {
@@ -39,6 +42,8 @@ prepare() {
   git apply ../0001-live-wallpaper-menu.patch
   git apply --check ../0003-copy-path-in-menu.patch
   git apply ../0003-copy-path-in-menu.patch
+  git apply --check ../0004-live-wallpaper-plays.patch
+  git apply ../0004-live-wallpaper-plays.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .

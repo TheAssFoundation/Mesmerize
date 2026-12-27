@@ -1,0 +1,16 @@
+// samples: 8, crf: 28
+// Rain on a window, the lights of a city behind it.
+vec3 city(vec2 p,float blur,float t){ vec3 k=mix(vec3(.006,.006,.018),vec3(.022,.012,.034),smoothstep(-1.,.7,-p.y+.25*noise3(vec3(p*1.2,3.)))); k+=vec3(.16,.06,.05)*exp(-abs(p.y+.28)*3.6)*.30;
+  for(int l=0;l<4;l++){ float s=1.5+float(l)*.75; vec2 g=p*s+float(l)*vec2(3.7,1.9); vec2 i=floor(g); for(int k2=0;k2<9;k2++){ vec2 c=i+vec2(k2%3-1,k2/3-1); float h=hash(c+float(l)*31.); if(h<.42) continue; vec2 o=c+.5+(hash2(c+float(l)*17.)-.5)*.8; float y=o.y/s-float(l)*1.9/s; if(abs(y+.22)>.62*(.35+hash(c+5.))) continue;
+      float r=(.16+.20*hash(c+9.))*mix(.35,1.,blur),d=length(g-o); float w=mix(.03,.05,blur); float disc=smoothstep(r+w,r-w,d)*(.62+.5*smoothstep(r*.55,r,d)); float q=hash(c+float(l)*7.); vec3 tint=q<.34?vec3(1.,.55,.20):q<.55?vec3(1.,.80,.52):q<.72?vec3(.98,.16,.22):q<.88?vec3(.22,.55,1.):vec3(.35,.95,.72);
+      float beat=.86+.14*sin(TAU*(t*(1.+floor(3.*hash(c+2.)))+h*7.)); k+=tint*disc*beat*.16*(.3+h)*mix(2.2,1.,blur); } }
+  return k; }
+// height of the water: standing drops, and drops that run down and leave a trail
+vec2 still(vec2 p,float s,float t){ vec2 g=p*s,i=floor(g); float r=0.,wet=0.; for(int k=0;k<9;k++){ vec2 c=i+vec2(k%3-1,k/3-1); float h=hash(c+s); vec2 o=c+.5+(hash2(c+s*3.)-.5)*.7; float life=fract(t+h*3.7); float a=smoothstep(0.,.06,life)*smoothstep(1.,.75,life); vec2 d=g-o; d.x*=1.+.25*noise3(vec3(c,s)); d.y*=.88; float R=(.10+.26*h*h)*a; r=max(r,max(0.,1.-dot(d,d)/max(R*R,1e-4))); } return vec2(sqrt(r),wet); }
+vec2 run(vec2 p,float s,float t,float turns){ vec2 a=vec2(5.2,1.); vec2 g=p*s*a; float col_=floor(g.x); float r=0.,wet=0.; for(int k=-1;k<=1;k++){ float c=col_+float(k),h=hash1(uint(int(c)+900)*7U+uint(s*10.)); float y=g.y+t*turns*2.+h*9.; float cell=floor(y/2.),f=fract(y/2.)*2.; float q=hash(vec2(c,mod(cell,turns*1.)+40.)); if(q<.35) continue;
+    float slip=fract(t*turns); float x0=c+.5+(q-.5)*.35+.13*sin(p.y*s*5.+q*20.)*.7+.05*sin(p.y*s*13.+q*9.); vec2 d=vec2((g.x-x0)/a.x,(f-.45-.18*sin(TAU*(t*turns+q)))); d.y*=.72; float R=.055+.035*q; r=max(r,max(0.,1.-dot(d,d)/(R*R)));
+    float tail=smoothstep(.0,.03,d.y)*smoothstep(1.25,.0,d.y); float w=R*.62*tail; wet=max(wet,smoothstep(w,w*.4,abs(d.x))*tail); vec2 e=vec2(d.x,mod(d.y,.085)-.0425); float b=.018*tail*hash1(uint(int(floor(d.y/.085)))+uint(int(c)+99)*13U); r=max(r,.8*max(0.,1.-dot(e,e)/max(b*b,1e-6))*step(.05,d.y)); } return vec2(sqrt(r),wet); }
+vec2 water(vec2 p,float t){ vec2 a=run(p,1.25,t,2.),b=run(p*1.0+vec2(.37,.2),2.1,t,3.),c=still(p,9.,t),d=still(p+3.,21.,t); return vec2(max(max(a.x,b.x*.8),max(c.x*.55*(1.-a.y),d.x*.25*(1.-max(a.y,b.y)))),max(a.y,b.y)); }
+vec3 scene(vec2 p,float t){ p.x+=5.; const float e=.0022; vec2 m=water(p,t); vec2 n=vec2(water(p+vec2(e,0),t).x-m.x,water(p+vec2(0,e),t).x-m.x)/e; vec2 q=p-vec2(5,0); n=clamp(n*.030,-1.,1.); float in_=smoothstep(.02,.2,m.x);
+  vec3 mist=city(q,1.,t)*.72+vec3(.005,.006,.011); vec3 clear=city(q*1.03,.75,t); vec3 k=mix(mist,clear,m.y*.55*(1.-in_)); vec3 lens=city(-q*.35*vec2(1,1)-n*1.05+vec2(0,-.10),.45,t)*1.25; k=mix(k,lens,in_); float rim=length(n); k*=1.-.45*in_*smoothstep(.35,1.1,rim); k+=vec3(.75,.82,1.)*.55*in_*pow(max(0.,dot(normalize(vec3(-n*1.6,1.)),normalize(vec3(-.5,.75,.55)))),26.);
+  k*=1.-.16*dot(q,q)*.5; return film(k*1.5); }

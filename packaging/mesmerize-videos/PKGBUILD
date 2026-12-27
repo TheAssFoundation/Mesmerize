@@ -1,0 +1,32 @@
+# Videos made for the Mesmerize desktop (videos/) and Kron Shuffle, which hands Flux one after the other (kron-shuffle/).
+# The films are not in git: MESMERIZE_VIDEOS names the folder with silk.mp4 and so on, made by videos/render.py.
+pkgname=mesmerize-videos
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Mesmerize: six looping 4K wallpaper videos, and Kron Shuffle to play them'
+arch=('any')
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=('CC0-1.0' 'GPL-3.0-only')
+depends=('python' 'systemd' 'ffmpeg')
+optdepends=('cosmic-ext-flux: the player')
+# already compressed
+PKGEXT='.pkg.tar'
+_scenes=(silk aurora glass nebula rain ocean)
+
+prepare() {
+  : "${MESMERIZE_REPO:?the Mesmerize checkout}" "${MESMERIZE_VIDEOS:?the folder with the films}"
+  (cd "$MESMERIZE_VIDEOS" && sha256sum -c "$startdir/films.sha256")
+}
+
+check() {
+  python3 "$MESMERIZE_REPO/kron-shuffle/tests/test.py"
+}
+
+package() {
+  local s
+  for s in "${_scenes[@]}"; do install -Dm644 "$MESMERIZE_VIDEOS/$s.mp4" "$pkgdir/usr/share/mesmerize/videos/Mesmerize ${s^}.mp4"; done
+  cd "$MESMERIZE_REPO"
+  install -Dm644 videos/plays.json -t "$pkgdir/usr/share/mesmerize/videos"
+  install -Dm755 kron-shuffle/kron-shuffle -t "$pkgdir/usr/bin"
+  install -Dm644 kron-shuffle/kron-shuffle.service -t "$pkgdir/usr/lib/systemd/user"
+}
