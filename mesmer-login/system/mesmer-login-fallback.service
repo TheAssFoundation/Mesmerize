@@ -1,7 +1,9 @@
 [Unit]
-Description=Back to the previous login screen, because the Mesmerize one did not work
+Description=The Mesmerize login screen did not start: wait for a display, or go back to the previous login screen
 Documentation=file:///usr/share/doc/mesmer-login-sddm-theme/README.md
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/mesmer-login fallback
+# it waits for as long as the television is off
+TimeoutStartSec=infinity

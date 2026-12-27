@@ -30,6 +30,12 @@ compositor sees the note, waits with its first frame until the video (which skip
 are drawn, and shows everything else only where the pane has already left. Between the two the video stands still for a moment:
 there is no program at that time that could draw it.
 
+## When it does not start
+
+A compositor that ends at once gives the previous login screen back (`mesmer-login-fallback.service`), and so do two
+starts of the computer without a login. Without a display (the television is off, or lost power together with the
+computer) nothing is broken: the service waits, and the login screen starts when a display is there.
+
 ## What the login screen may see
 
 Homes are closed to it. `prepare` (root, before each login screen) reads the few settings listed in `src/main.rs` and

@@ -42,6 +42,15 @@ class Guest:
     def type(self, text):
         for c in text: self.key(KEYS.get(c, c))
 
+    def login(self, password="test", user="kim", tries=4):
+        """Types the password until the session is there; says how often. On a busy computer the form comes later than the
+        greeter's process, and keys typed before that go nowhere."""
+        for n in range(1, tries + 1):
+            self.type(password + "\n")
+            if self.until(f"loginctl list-sessions --no-legend | grep -w {user} | grep -w seat0", user, 8):
+                print(f"       logged in at try {n}"); return n
+        return 0
+
     def run(self, script, wait=30):
         self.n = getattr(self, "n", 0) + 1; cmd = self.work / f"cmd{self.n}" # a new name each time: the guest caches names
         cmd.with_suffix(".part").write_text(script); cmd.with_suffix(".part").rename(cmd)

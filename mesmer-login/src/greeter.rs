@@ -7,9 +7,9 @@
 
 use crate::{CONFIG, RUN, STATE, config_dirs, copy_tree, uptime};
 use std::{
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     time::{Duration, Instant},
 };
 
@@ -17,6 +17,11 @@ use std::{
 const KEEP: Duration = Duration::from_millis(4300);
 /// A compositor that ends sooner than this did not work.
 const TOO_SOON: Duration = Duration::from_secs(8);
+
+/// It broke, as opposed to: it was asked to end.
+fn broke(status: ExitStatus) -> bool {
+    !status.success() && status.signal() != Some(libc::SIGTERM)
+}
 
 fn compositor() -> &'static str {
     ["/usr/lib/cosmic-hdr/cosmic-comp", "/usr/bin/cosmic-comp"].into_iter().find(|p| Path::new(p).exists()).unwrap_or("cosmic-comp")
@@ -134,27 +139,31 @@ pub fn run() -> Result<(), String> {
 
     // Until SDDM says stop, or the compositor is gone.
     loop {
-        if told_to_stop(&signals, Duration::from_millis(500)) {
-            break;
-        }
-        if let Ok(Some(status)) = comp.try_wait() {
+        let told = told_to_stop(&signals, Duration::from_millis(500));
+        // SDDM's own window falls over with the compositor, and then SDDM says stop before this has looked.
+        if let Some(status) = comp.try_wait().ok().flatten().filter(|status| !told || broke(*status)) {
             for child in scene.iter_mut().chain(&mut backdrop) {
                 stop(child, Duration::from_millis(300));
             }
             if began.elapsed() < TOO_SOON {
                 // SDDM would try again without end, on a black display
-                eprintln!("mesmer-login: the compositor ended at once ({status}): back to the previous login screen");
+                eprintln!("mesmer-login: the compositor ended at once ({status})");
                 root_service("mesmer-login-fallback.service", false);
             }
             return Err(format!("the compositor ended: {status}"));
+        }
+        if told {
+            break;
         }
     }
 
     // Has someone logged in? Then their session gets the display, on a terminal of its own.
     let own_terminal = std::env::var("XDG_VTNR").map(|n| format!("tty{n}")).unwrap_or_default();
+    // On a cold start that takes a second. logind knows about them before SDDM says stop.
+    let limit = if crate::root::someone_is_at_the_display() { 3000 } else { 700 };
     let asked = Instant::now();
     let mut login = false;
-    while !login && asked.elapsed() < Duration::from_millis(700) {
+    while !login && asked.elapsed() < Duration::from_millis(limit) {
         login = !own_terminal.is_empty() && active_terminal() != own_terminal;
         if !login {
             std::thread::sleep(Duration::from_millis(5));
@@ -187,4 +196,16 @@ pub fn run() -> Result<(), String> {
     stop(&mut comp, Duration::from_millis(400));
     let _ = std::fs::remove_dir_all(&own);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_or_asked_to_end() {
+        let ended = |raw| broke(ExitStatus::from_raw(raw));
+        assert!(ended(1 << 8) && ended(libc::SIGSEGV) && ended(libc::SIGABRT));
+        assert!(!ended(0) && !ended(libc::SIGTERM));
+    }
 }

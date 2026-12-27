@@ -1,7 +1,7 @@
 # The glass clock and the login screen that turns into the desktop. Source: mesmer-login/ in this repository.
 pkgname=mesmer-login-sddm-theme
 pkgver=0.1.0
-pkgrel=3
+pkgrel=5
 pkgdesc='Mesmerize: login screen with the live wallpaper and glass clock of the desktop, which it turns into (SDDM)'
 arch=('x86_64')
 url='https://github.com/TheAssFoundation/Mesmerize'

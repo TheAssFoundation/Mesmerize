@@ -260,19 +260,78 @@ pub fn off() -> Result<(), String> {
     Ok(())
 }
 
-/// The login screen does not work: back to the previous one, at once.
-pub fn fallback() -> Result<(), String> {
-    if Path::new(SDDM_CONF).exists() {
-        off()?;
-        eprintln!("The Mesmerize login screen did not work, so SDDM starts again with the previous one.");
-        // it may have been started too often by now
-        let _ = std::process::Command::new("systemctl").args(["reset-failed", "sddm.service"]).status();
-        std::process::Command::new("systemctl")
-            .args(["--no-block", "restart", "sddm.service"])
-            .status()
-            .map_err(|e| e.to_string())?;
+/// Whether a display is there, from the kernel's connectors as (name, state). Without any connector nobody can tell.
+fn no_display(connectors: &[(String, String)]) -> bool {
+    !connectors.is_empty() && connectors.iter().all(|(_, state)| state == "disconnected")
+}
+
+/// The connectors below `/sys/class/drm`. `ask`: have the graphics card look again first, but not at a connector that
+/// was set by hand on the kernel's command line (`video=HDMI-A-1:d`), which that would undo.
+fn connectors(ask: bool) -> Vec<(String, String)> {
+    let by_hand = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((_, name)) = name.split_once('-').filter(|(_, name)| !name.starts_with("Writeback")) else { continue };
+        let file = entry.path().join("status");
+        if ask && !by_hand.contains(&format!("video={name}:")) {
+            let _ = std::fs::write(&file, "detect");
+        }
+        if let Ok(state) = std::fs::read_to_string(&file) {
+            found.push((name.to_string(), state.trim().to_string()));
+        }
     }
+    found
+}
+
+/// Whether one of systemd-logind's notes is of someone who is logged in at this computer's own display.
+fn is_at_the_display(session: &str) -> bool {
+    let has = |line: &str| session.lines().any(|l| l == line);
+    has("CLASS=user") && has("SEAT=seat0") && !has("STATE=closing")
+}
+
+pub fn someone_is_at_the_display() -> bool {
+    let sessions = std::fs::read_dir("/run/systemd/sessions").into_iter().flatten().flatten();
+    sessions.filter_map(|s| std::fs::read_to_string(s.path()).ok()).any(|s| is_at_the_display(&s))
+}
+
+fn restart_sddm() -> Result<(), String> {
+    // it may have been started too often by now
+    let _ = std::process::Command::new("systemctl").args(["reset-failed", "sddm.service"]).status();
+    std::process::Command::new("systemctl")
+        .args(["--no-block", "restart", "sddm.service"])
+        .status()
+        .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The login screen does not work: back to the previous one, at once. Unless there is no display (a television that is
+/// off, or that lost power together with the computer): then nothing is broken, and it starts again when there is one.
+pub fn fallback() -> Result<(), String> {
+    if !Path::new(SDDM_CONF).exists() {
+        return Ok(());
+    }
+    if no_display(&connectors(true)) {
+        eprintln!("No display is connected. The login screen starts when there is one.");
+        // these are not the starts that `boot` counts
+        let _ = std::fs::remove_file(TRIES);
+        for second in 1u64.. {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if !no_display(&connectors(second % 3 == 0)) {
+                break;
+            }
+        }
+        // SDDM ends the sessions it started when it ends
+        if someone_is_at_the_display() {
+            eprintln!("A display is there, but someone is logged in: SDDM is left alone.");
+            return Ok(());
+        }
+        eprintln!("A display is there: SDDM starts again.");
+        return restart_sddm();
+    }
+    off()?;
+    eprintln!("The Mesmerize login screen did not work, so SDDM starts again with the previous one.");
+    restart_sddm()
 }
 
 /// Before SDDM at each start of the computer. Someone who sees nothing but black switches it off and on again: after the
@@ -304,6 +363,24 @@ mod tests {
         assert_eq!(last_user_name("[Last]\n# Name\nSession=/a.desktop\nUser=kim\n\n"), Some("kim"));
         assert_eq!(last_user_name("[Last]\nUser=\n[Other]\nUser=no\n"), None);
         assert_eq!(last_user_name(""), None);
+    }
+
+    #[test]
+    fn whether_there_is_a_display() {
+        let c = |states: &[&str]| states.iter().map(|s| ("HDMI-A-1".to_string(), s.to_string())).collect::<Vec<_>>();
+        assert!(no_display(&c(&["disconnected", "disconnected"])));
+        // one is there, one cannot say, and no graphics card at all: no reason to wait
+        assert!(!no_display(&c(&["disconnected", "connected"])));
+        assert!(!no_display(&c(&["disconnected", "unknown"])));
+        assert!(!no_display(&[]));
+    }
+
+    #[test]
+    fn who_is_at_the_display() {
+        assert!(is_at_the_display("UID=1000\nSTATE=online\nCLASS=user\nSEAT=seat0\n"));
+        assert!(!is_at_the_display("STATE=closing\nCLASS=user\nSEAT=seat0\n"));
+        assert!(!is_at_the_display("STATE=active\nCLASS=greeter\nSEAT=seat0\n"));
+        assert!(!is_at_the_display("STATE=active\nCLASS=user\n"));
     }
 
     #[test]
