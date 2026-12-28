@@ -40,7 +40,7 @@ its content scrolls, both ways. No card leaves the screen or lies on another, un
 
 **Long names.** A name from outside (song, artist, speakers, game, drive) ends in dots where its room ends. That is GTK's own cut, by drawn
 width: `:limit-width 24` is the width of about 24 average letters, so fewer W's or Japanese signs. The text under the pointer shows up to
-200 letters of it (`feeds.line`). A person can also give each sound output a
+200 letters of it (`feeds.line`), 1.3 times as large as the smallest text of that widget (`HINT` in `native/eww-place.c`). A person can also give each sound output a
 label of their own in the settings of Quick controls (`outputs` in the layout file, by PipeWire's `node.name`); nothing is renamed in the
 system, and an output without one shows the name it reports. A note wraps, breaks long words (`feeds.breakable`) and scrolls.
 
@@ -60,6 +60,7 @@ python3 -m unittest discover -s tests                              # no screen n
 tests/desktop/bench.sh OUT tests/desktop/run.sh                    # edit mode on an invisible Mesmerize desktop, with a real pointer (SCALE=1.5)
 tests/desktop/bench.sh OUT tests/desktop/run.sh load               # what they cost at rest; "film" makes the video
 tests/desktop/bench.sh OUT tests/desktop/run.sh outputs            # a label for a sound output
+tests/desktop/bench.sh OUT tests/desktop/run.sh hint               # pictures of the text under the pointer
 tests/desktop/bench.sh OUT tests/desktop/run.sh switches           # every switch in the settings changes the picture
 LONG=1 tests/desktop/bench.sh OUT tests/desktop/needs.sh           # least sizes with the longest words (MESMERIZE_WIDGETS_TEXT=28 W=3840 H=2160: large text; LONG=W|cjk|emoji|arabic|zalgo: walls of those)
 tests/desktop/bench.sh OUT tests/desktop/text.sh                   # the system's text made larger and back while they run

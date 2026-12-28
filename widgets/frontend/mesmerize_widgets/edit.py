@@ -77,6 +77,7 @@ window.sheet, window.holder { background: none; }
 .pane entry:focus, .pane .paper:focus { background-color: rgba(0, 0, 0, 0.42); }
 .pane textview text { color: white; caret-color: white; }
 .pane selection { background-color: rgba(255, 255, 255, 0.35); }
+tooltip label { font-size: 18px; }
 .pane scrollbar slider { min-width: 6px; min-height: 40px; border-radius: 3px; background-color: rgba(255, 255, 255, 0.35); }
 """
 

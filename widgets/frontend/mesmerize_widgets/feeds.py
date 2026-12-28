@@ -17,6 +17,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -30,6 +31,7 @@ import gi
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
+from . import reminders  # noqa: E402
 from .model import Layout, Problem, glass, scale  # noqa: E402
 
 HOME = Path.home()
@@ -259,17 +261,49 @@ class Calendar(Feed):
 
     def value(self):
         today, pages = datetime.date.today(), {}
+        entries = self.reminders()
         for name, chosen in self.mine():
             count = today.year * 12 + today.month - 1 + self.turned.get(name, 0)
             year, month = count // 12, count % 12 + 1
             first = 0 if chosen.get('monday') else 6
             weeks = calendar.Calendar(first).monthdatescalendar(year, month)
+            marked = reminders.days(entries, year, month)
+
+            def look(day):
+                words = ['day']
+                if day == today:
+                    words.append('today')
+                elif day.month != month:
+                    words.append('other')
+                if day.month == month and day.day in marked:
+                    words.append('event')   # a darker day: see eww.scss
+                return ' '.join(words)
+
             pages[name] = {
                 'title': f'{calendar.month_name[month]} {year}', 'now': not self.turned.get(name),
                 'names': [calendar.day_abbr[(first + day) % 7][:2] for day in range(7)],
-                'weeks': [[{'day': str(day.day), 'look': 'day today' if day == today else 'day other'
-                            if day.month != month else 'day'} for day in week] for week in weeks]}
+                'weeks': [[{'day': str(day.day), 'look': look(day)} for day in week] for week in weeks]}
         return pages
+
+    def reminders(self):
+        """The reminders. A timed one whose time has come is shown as a notification once (ids kept in the runtime folder)."""
+        try:
+            entries = reminders.load()
+        except reminders.Problem as problem:
+            print(f'reminders: {problem}', file=sys.stderr)
+            return []
+        kept = Path(self.server.runtime) / 'reminders-shown.json'
+        try:
+            shown = set(json.loads(read(kept, '[]')))
+        except ValueError:
+            shown = set()
+        for entry in reminders.due(entries, datetime.datetime.now(), shown):
+            output('notify-send', '--app-name=Mesmerize', 'Reminder', entry.get('text', ''))
+            shown.add(entry.get('id'))
+        shown &= {entry.get('id') for entry in entries if isinstance(entry, dict)}
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps(sorted(shown)))
+        return entries
 
     def do(self, name, what, *rest):
         by = {'next': 1, 'previous': -1}.get(what)
