@@ -107,6 +107,19 @@ class CalendarFeed(unittest.TestCase):
     def test_no_reminders_no_event(self):
         self.assertFalse(any('event' in c['look'] for c in self.cells()))
 
+    def test_the_hover_text_lists_the_day_and_a_page_turned_to_next_month_is_marked(self):
+        today = datetime.date.today()
+        nxt = (today.replace(day=1) + datetime.timedelta(days=40)).replace(day=5)
+        reminders.add(nxt.isoformat(), 'dentist', '09:30', file=self.file)
+        reminders.add(nxt.isoformat(), 'bins', file=self.file)
+        self.feed.do('calendar-1', 'next')
+        page = next(iter(self.feed.value().values()))
+        cell = next(c for week in page['weeks'] for c in week if c['day'] == '5' and 'other' not in c['look'])
+        self.assertIn('event', cell['look'].split())
+        self.assertEqual(cell['tip'], '09:30 dentist\nbins')
+        empty = next(c for week in page['weeks'] for c in week if c['day'] == '6' and 'other' not in c['look'])
+        self.assertEqual(empty['tip'], '')
+
     def test_a_due_timed_reminder_is_announced_once(self):
         from unittest import mock
         now = datetime.datetime.now()

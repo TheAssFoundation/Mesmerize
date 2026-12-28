@@ -1,0 +1,138 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 21c9efa4..5f48481f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1245,6 +1245,7 @@ dependencies = [
+  "jiff 0.2.46",
+  "libcosmic",
+  "rust-embed",
++ "serde_json",
+  "timedate1-zbus",
+  "tokio",
+  "tracing",
+diff --git a/cosmic-applet-time/Cargo.toml b/cosmic-applet-time/Cargo.toml
+index 8750eae2..9f931a23 100644
+--- a/cosmic-applet-time/Cargo.toml
++++ b/cosmic-applet-time/Cargo.toml
+@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
+ cosmic-applets-config.workspace = true
+ cosmic-launch = { workspace = true, features = ["systemd", "tokio"] }
+ jiff = "0.2"
++serde_json = "1"
+ i18n-embed-fl.workspace = true
+ i18n-embed.workspace = true
+ libcosmic.workspace = true
+diff --git a/cosmic-applet-time/src/window.rs b/cosmic-applet-time/src/window.rs
+index cb3c1008..1afd3efa 100644
+--- a/cosmic-applet-time/src/window.rs
++++ b/cosmic-applet-time/src/window.rs
+@@ -18,7 +18,7 @@ use cosmic::{
+     surface, theme,
+     widget::{
+         Button, Grid, Id, autosize, button, container, divider, grid, icon, rectangle_tracker::*,
+-        space, text,
++        space, text, tooltip,
+     },
+ };
+ use cosmic_login1_zbus::manager::ManagerProxy;
+@@ -28,6 +28,7 @@ use jiff::{
+     fmt::strtime,
+     tz::TimeZone,
+ };
++use std::collections::HashMap;
+ use std::hash::Hash;
+ use std::sync::LazyLock;
+ use timedate1_zbus::TimeDateProxy;
+@@ -160,6 +161,7 @@ impl Window {
+         }
+         calendar = calendar.insert_row();
+ 
++        let reminders = reminder_lines();
+         for i in 0..42 {
+             if i > 0 && i % 7 == 0 {
+                 calendar = calendar.insert_row();
+@@ -172,7 +174,12 @@ impl Window {
+             let is_day = date == self.date_selected;
+             let is_today = date == self.date_today;
+ 
+-            calendar = calendar.push(date_button(date.day(), is_month, is_day, is_today));
++            let key = format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day());
++            let tip = match reminders.get(&key) {
++                Some(lines) if is_month => Some(lines.join("\n")),
++                _ => None,
++            };
++            calendar = calendar.push(date_button(date.day(), is_month, is_day, is_today, tip));
+         }
+ 
+         calendar
+@@ -768,7 +775,52 @@ impl cosmic::Application for Window {
+     }
+ }
+ 
+-fn date_button(day: i8, is_month: bool, is_day: bool, is_today: bool) -> Button<'static, Message> {
++/// Reminders from the Mesmerize calendar: the same file as the desktop widget and `mesmerize-widgets remind`
++/// (~/.config/mesmerize/reminders.json, or MESMERIZE_REMINDERS). Result: date (YYYY-MM-DD) to one line per
++/// reminder, "09:30 dentist". A missing or unreadable file gives none, and the calendar still works.
++fn reminder_lines() -> HashMap<String, Vec<String>> {
++    let mut lines: HashMap<String, Vec<String>> = HashMap::new();
++    let path = std::env::var_os("MESMERIZE_REMINDERS")
++        .filter(|value| !value.is_empty())
++        .map(std::path::PathBuf::from)
++        .or_else(|| {
++            std::env::var_os("HOME")
++                .map(|home| std::path::PathBuf::from(home).join(".config/mesmerize/reminders.json"))
++        });
++    let Some(raw) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
++        return lines;
++    };
++    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(&raw)
++    else {
++        return lines;
++    };
++    for entry in &entries {
++        let (Some(date), Some(text)) = (
++            entry.get("date").and_then(serde_json::Value::as_str),
++            entry.get("text").and_then(serde_json::Value::as_str),
++        ) else {
++            continue;
++        };
++        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
++        if text.is_empty() {
++            continue;
++        }
++        let line = match entry.get("time").and_then(serde_json::Value::as_str) {
++            Some(time) if !time.is_empty() => format!("{time} {text}"),
++            _ => text,
++        };
++        lines.entry(date.to_owned()).or_default().push(line);
++    }
++    lines
++}
++
++fn date_button(
++    day: i8,
++    is_month: bool,
++    is_day: bool,
++    is_today: bool,
++    tip: Option<String>,
++) -> Element<'static, Message> {
+     let style = if is_day {
+         button::ButtonClass::Suggested
+     } else if is_today {
+@@ -786,9 +838,15 @@ fn date_button(day: i8, is_month: bool, is_day: bool, is_today: bool) -> Button<
+     .height(Length::Fixed(44.0))
+     .width(Length::Fixed(44.0));
+ 
+-    if is_month {
++    let button = if is_month {
+         button.on_press(Message::SelectDay(day))
+     } else {
+         button
++    };
++
++    // a day with reminders: hovering shows them (the tray calendar only shades the selected day)
++    match tip {
++        Some(tip) => tooltip(button, text::body(tip), tooltip::Position::Bottom).into(),
++        None => button.into(),
+     }
+ }
