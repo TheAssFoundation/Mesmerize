@@ -91,7 +91,7 @@
       (box :orientation "v" :space-evenly false
         (for week in {month[id]?.weeks ?: "[]"}
           (box :space-evenly true
-            (for day in week (label :class {day.look} :halign "center" :text {day.day}))))))))
+            (for day in week (label :class {day.look} :halign "center" :text {day.day} :tooltip {day.tip ?: ""}))))))))
 
 (defwindow weather [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "300px" :height "240px" :anchor "top right")

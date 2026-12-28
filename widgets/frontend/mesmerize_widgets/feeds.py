@@ -280,10 +280,18 @@ class Calendar(Feed):
                     words.append('event')   # a darker day: see eww.scss
                 return ' '.join(words)
 
+            def tip(day):
+                """What a hover on the day says: its reminders, one a line. Empty when there are none."""
+                if day.month != month:
+                    return ''
+                return '\n'.join(' '.join(part for part in (entry.get('time'), entry.get('text')) if part)
+                                 for entry in marked.get(day.day, []))
+
             pages[name] = {
                 'title': f'{calendar.month_name[month]} {year}', 'now': not self.turned.get(name),
                 'names': [calendar.day_abbr[(first + day) % 7][:2] for day in range(7)],
-                'weeks': [[{'day': str(day.day), 'look': look(day)} for day in week] for week in weeks]}
+                'weeks': [[{'day': str(day.day), 'look': look(day), 'tip': tip(day)} for day in week]
+                          for week in weeks]}
         return pages
 
     def reminders(self):
