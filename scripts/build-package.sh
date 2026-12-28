@@ -16,7 +16,9 @@ if [ "${MESMERIZE_BUILD_LOCK:-1}" != 0 ]; then
   echo "$n-$V-$R pid $$ since $(date +%T)" > "$L"
 fi
 mkdir -p /tmp/opencode "$D"
-w=$(mktemp -d "/dev/shm/mz-pkg-$n.XXXXXX"); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
+# RAM: /dev/shm or /tmp, whichever has more room (each lets one user fill only part of it, and other builds use them too)
+ram=/dev/shm; [ "$(df --output=avail /tmp/opencode | tail -1)" -le "$(df --output=avail /dev/shm | tail -1)" ] || ram=/tmp/opencode
+w=$(mktemp -d "$ram/mz-pkg-$n.XXXXXX"); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE | tail -1)" = tmpfs ] || { echo "$w is not in RAM"; exit 1; }
 mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; cp -rL "$S/." "$w/pkgb/"
 grep -q text-outline.py "$S/PKGBUILD" && cp "$M/packaging/mesmerize-iced/text-outline.py" "$w/pkgb/" # shared by every recipe that draws text
