@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Edit Desktop Widgets
+Comment=Move, resize, add and remove the widgets on the desktop
+Exec=mesmerize-widgets edit
+Icon=preferences-desktop-wallpaper
+Categories=Settings;DesktopSettings;
+Keywords=widget;widgets;desktop;clock;calendar;weather;eww;
+StartupNotify=false

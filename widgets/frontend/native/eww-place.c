@@ -1,0 +1,159 @@
+/* A GTK module for eww: moves and resizes its windows while they are on the screen.
+ *
+ * eww sets a window's place and size once, when it opens it. Moving one means opening it anew, which blinks. This small
+ * module is loaded into eww by GTK itself (GTK_MODULES), listens on a datagram socket only this user can reach, and sets
+ * the same two things eww does: the layer-shell margins and the window's size. eww itself is the stock one.
+ *
+ * A window is known by the style class "id-NAME" of its first widget. One command per datagram:
+ *   box NAME SCREEN CORNER X Y W H FONT   corner: tl tr bl br; FONT in hundredths of a pixel: all sizes follow it (em)
+ *   layer top|bottom                      above the windows while editing, on the desktop otherwise
+ *   forget NAME
+ *   list                                  answered with one "NAME WIDTH HEIGHT" line per window, as large as it really is
+ * A box is remembered and given to a window of that name when it opens.
+ *
+ * SPDX-License-Identifier: GPL-3.0-only */
+#include <gtk/gtk.h>
+#include <gtk-layer-shell.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+typedef struct { int screen, x, y, w, h, font; char corner[3]; } Box;
+static GHashTable *boxes;               /* name -> Box */
+static GtkLayerShellLayer layer = GTK_LAYER_SHELL_LAYER_BOTTOM;
+static int sock = -1;
+
+/* the name of an eww window, from its first widget's class; NULL for every other window. Free it. */
+static char *name_of(GtkWidget *window, GtkWidget **root) {
+  if (!GTK_IS_WINDOW(window) || !gtk_layer_is_layer_window(GTK_WINDOW(window))) return NULL;
+  GtkWidget *child = gtk_bin_get_child(GTK_BIN(window));
+  if (!child) return NULL;
+  char *name = NULL;
+  GList *classes = gtk_style_context_list_classes(gtk_widget_get_style_context(child));
+  for (GList *c = classes; c && !name; c = c->next)
+    if (g_str_has_prefix(c->data, "id-")) name = g_strdup((char *)c->data + 3);
+  g_list_free(classes);
+  if (name && root) *root = child;
+  return name;
+}
+
+static void put(GtkWidget *window, GtkWidget *root, const Box *b) {
+  GtkWindow *w = GTK_WINDOW(window);
+  gboolean left = b->corner[1] == 'l', top = b->corner[0] == 't';
+  GdkMonitor *m = gdk_display_get_monitor(gtk_widget_get_display(window), b->screen);
+  if (m && gtk_layer_get_monitor(w) != m) gtk_layer_set_monitor(w, m);
+  gtk_layer_set_anchor(w, GTK_LAYER_SHELL_EDGE_LEFT, left);
+  gtk_layer_set_anchor(w, GTK_LAYER_SHELL_EDGE_RIGHT, !left);
+  gtk_layer_set_anchor(w, GTK_LAYER_SHELL_EDGE_TOP, top);
+  gtk_layer_set_anchor(w, GTK_LAYER_SHELL_EDGE_BOTTOM, !top);
+  gtk_layer_set_margin(w, GTK_LAYER_SHELL_EDGE_LEFT, left ? b->x : 0);
+  gtk_layer_set_margin(w, GTK_LAYER_SHELL_EDGE_RIGHT, left ? 0 : b->x);
+  gtk_layer_set_margin(w, GTK_LAYER_SHELL_EDGE_TOP, top ? b->y : 0);
+  gtk_layer_set_margin(w, GTK_LAYER_SHELL_EDGE_BOTTOM, top ? 0 : b->y);
+  if (gtk_layer_get_layer(w) != layer) gtk_layer_set_layer(w, layer);
+  if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(root), "place-font")) != b->font) {
+    GtkCssProvider *css = g_object_get_data(G_OBJECT(root), "place-css");
+    if (!css) {
+      css = gtk_css_provider_new();
+      gtk_style_context_add_provider(gtk_widget_get_style_context(root), GTK_STYLE_PROVIDER(css),
+                                     GTK_STYLE_PROVIDER_PRIORITY_USER + 200);
+      g_object_set_data_full(G_OBJECT(root), "place-css", css, g_object_unref);
+    }
+    char *text = g_strdup_printf("* { font-size: %d.%02dpx; }", b->font / 100, b->font % 100);
+    gtk_css_provider_load_from_data(css, text, -1, NULL);
+    g_free(text);
+    g_object_set_data(G_OBJECT(root), "place-font", GINT_TO_POINTER(b->font));
+  }
+  int was_w, was_h;
+  gtk_widget_get_size_request(window, &was_w, &was_h);
+  if (was_w != b->w || was_h != b->h) {
+    gtk_widget_set_size_request(window, b->w, b->h);
+    gtk_window_resize(w, b->w, b->h);
+  }
+}
+
+static void each(void (*what)(GtkWidget *, GtkWidget *, const char *, gpointer), gpointer data) {
+  GList *all = gtk_window_list_toplevels();
+  for (GList *l = all; l; l = l->next) {
+    GtkWidget *root = NULL;
+    char *name = name_of(l->data, &root);
+    if (name) what(l->data, root, name, data);
+    g_free(name);
+  }
+  g_list_free(all);
+}
+static void put_named(GtkWidget *window, GtkWidget *root, const char *name, gpointer data) {
+  Box *b = g_hash_table_lookup(boxes, name);
+  if (b && (!data || !strcmp(name, data))) put(window, root, b);
+}
+static void set_layer(GtkWidget *window, GtkWidget *root, const char *name, gpointer data) {
+  (void)root; (void)name; (void)data;
+  if (gtk_layer_get_layer(GTK_WINDOW(window)) != layer) gtk_layer_set_layer(GTK_WINDOW(window), layer);
+}
+static void say_size(GtkWidget *window, GtkWidget *root, const char *name, gpointer data) {
+  (void)root;
+  if (gtk_widget_get_mapped(window))
+    g_string_append_printf(data, "%s %d %d\n", name, gtk_widget_get_allocated_width(window), gtk_widget_get_allocated_height(window));
+}
+
+static gboolean on_command(GIOChannel *channel, GIOCondition condition, gpointer data) {
+  (void)channel; (void)condition; (void)data;
+  char text[512], name[128], corner[3];
+  struct sockaddr_un from; socklen_t size = sizeof from;
+  ssize_t n;
+  while ((n = recvfrom(sock, text, sizeof text - 1, MSG_DONTWAIT, (struct sockaddr *)&from, &size)) >= 0) {
+    text[n] = 0;
+    Box b = {0};
+    if (sscanf(text, "box %127s %d %2s %d %d %d %d %d", name, &b.screen, corner, &b.x, &b.y, &b.w, &b.h, &b.font) == 8
+        && strchr("tb", corner[0]) && corner[1] && strchr("lr", corner[1])
+        && b.w > 0 && b.h > 0 && b.w <= 16384 && b.h <= 16384 && b.font >= 100 && b.font <= 40000) {
+      memcpy(b.corner, corner, 3);
+      g_hash_table_replace(boxes, g_strdup(name), g_memdup2(&b, sizeof b));
+      each(put_named, name);
+    } else if (sscanf(text, "forget %127s", name) == 1) g_hash_table_remove(boxes, name);
+    else if (!strncmp(text, "layer ", 6)) {
+      layer = !strncmp(text + 6, "top", 3) ? GTK_LAYER_SHELL_LAYER_TOP : GTK_LAYER_SHELL_LAYER_BOTTOM;
+      each(set_layer, NULL);
+    } else if (!strncmp(text, "list", 4) && size > sizeof(sa_family_t)) {
+      GString *answer = g_string_new("");
+      each(say_size, answer);
+      sendto(sock, answer->str, answer->len, MSG_DONTWAIT, (struct sockaddr *)&from, size);
+      g_string_free(answer, TRUE);
+    }
+    size = sizeof from;
+  }
+  return G_SOURCE_CONTINUE;
+}
+
+/* eww realizes a window before it shows it: the place is right from the first picture on */
+static gboolean on_realize(GSignalInvocationHint *hint, guint n, const GValue *values, gpointer data) {
+  (void)hint; (void)n; (void)data;
+  GtkWidget *root = NULL, *window = g_value_get_object(values);
+  char *name = GTK_IS_WINDOW(window) ? name_of(window, &root) : NULL;
+  if (name) put_named(window, root, name, NULL);
+  g_free(name);
+  return TRUE;
+}
+
+G_MODULE_EXPORT void gtk_module_init(gint *argc, gchar ***argv) {
+  (void)argc; (void)argv;
+  const char *path = g_getenv("MESMERIZE_EWW_PLACE");
+  struct sockaddr_un at = {.sun_family = AF_UNIX};
+  if (!path || strlen(path) >= sizeof at.sun_path) return;
+  strcpy(at.sun_path, path);
+  g_unsetenv("MESMERIZE_EWW_PLACE");    /* programs started from eww are none of this */
+  if ((sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)) < 0) return;
+  unlink(at.sun_path);
+  mode_t old = umask(0177);
+  int bad = bind(sock, (struct sockaddr *)&at, sizeof at);
+  umask(old);
+  if (bad) { g_warning("eww-place: %s cannot be used", at.sun_path); close(sock); return; }
+  boxes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  GIOChannel *channel = g_io_channel_unix_new(sock);
+  g_io_add_watch(channel, G_IO_IN, on_command, NULL);
+  g_type_class_unref(g_type_class_ref(GTK_TYPE_WIDGET));
+  g_signal_add_emission_hook(g_signal_lookup("realize", GTK_TYPE_WIDGET), 0, on_realize, NULL, NULL);
+}

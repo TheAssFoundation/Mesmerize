@@ -1,14 +1,14 @@
 [Unit]
-Description=Mesmerize Desktop Widgets
+Description=Mesmerize desktop widgets
 PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/eww --config %h/.config/eww/mesmerize-test daemon
-ExecStart=/usr/bin/eww --config %h/.config/eww/mesmerize-test open-many mesmer-stack mesmer-controls
-ExecStop=/usr/bin/eww --config %h/.config/eww/mesmerize-test kill
+# starts eww and feeds it; ends when either does, and starts both again
+ExecStart=/usr/bin/mesmerize-widgets watch
+Restart=on-failure
+RestartSec=3
+Slice=app.slice
 
 [Install]
 WantedBy=graphical-session.target
