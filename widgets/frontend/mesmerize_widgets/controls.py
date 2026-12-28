@@ -2,6 +2,7 @@
 Flux and the settings files report changes."""
 import os
 import re
+import shutil
 import subprocess
 
 from gi.repository import Gio, GLib
@@ -58,7 +59,10 @@ def network():
 
 
 def files():
-    return {"dnd": read(DND) == "true", "hdr": bool(re.search(r"\benabled:\s*true", read(HDR)))}
+    # the last four: whether there is anything behind these buttons on this desktop
+    return {"has_hdr": bool(shutil.which("cosmic-hdr")), "has_quiet": bool(shutil.which("cosmic-notifications")),
+            "has_settings": bool(shutil.which("cosmic-settings")), "has_wallpaper": bool(shutil.which("cosmic-ext-flux-daemon")),
+            "dnd": read(DND) == "true", "hdr": bool(re.search(r"\benabled:\s*true", read(HDR)))}
 
 
 def wallpaper():

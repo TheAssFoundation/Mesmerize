@@ -7,9 +7,10 @@ use (the screen less the panels). The layout file stores each widget by its near
 right stays on the right when the screen gets wider.
 """
 import json
+import math
 import os
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 STEP = 32               # a new widget lands this far from one already in the middle
 BUTTON, INSET = 32, 8   # a widget's buttons in edit mode (settings, remove): this large, this far in from the corner
@@ -17,6 +18,7 @@ GRIP = 14               # this close to an edge a press takes the edge; two edge
 PULL = 10               # an edge this close to a line jumps onto it
 GAP = 16                # widgets side by side leave this much between them
 FONT = 16               # the size of text all other sizes in eww.scss are counted from, at a widget's normal size
+SMALLEST = 14        # pixels: the smallest text in a widget at that size (0.875em in eww.scss)
 ANCHORS = ('top left', 'top right', 'bottom left', 'bottom right')
 RESIZE = ('both', 'width', 'height', 'none')
 
@@ -32,10 +34,12 @@ class Kind:
     title: str          # what people read
     about: str          # one line under the title
     size: tuple         # how large a new one is
-    min: tuple          # the least it can be: what its content needs
+    min: tuple          # the least it can be: what its content needs when its smallest text is as large as the system's
     resize: str         # which way the corner may be dragged: both, width, height, none
     many: bool          # whether a second one may be added
     icon: str = 'preferences-desktop-symbolic'
+    need: tuple = None  # what the content needs at a text size of FONT; everything is drawn in proportion to this
+    each: tuple = ()            # (a setting that is a list, width per entry, entries when it is empty): that much more
     settings: tuple = ()        # what can be set: tables with "key", "title", "type", "default" (see catalog.json)
 
     def defaults(self):
@@ -57,9 +61,20 @@ class Widget:
     settings: dict = field(default_factory=dict)        # only what differs from the kind's defaults
 
 
+def glass():
+    """Whether the compositor draws glass behind widgets and panes. MESMERIZE_WIDGETS_GLASS=1 or 0 says so outright; left to
+    itself this goes by whether Mesmerize's glass settings are there."""
+    said = os.environ.get('MESMERIZE_WIDGETS_GLASS')
+    if said in ('0', '1'):
+        return said == '1'
+    home = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+    return os.path.isdir(os.path.join(home, 'cosmic', 'net.mesmerize.Glass', 'v1'))
+
+
 def scale(widget, kind):
     """How much larger than normal everything in the widget is: it fills its card, whichever way that is shaped."""
-    return min(widget.w / kind.size[0], widget.h / kind.size[1])
+    need = kind.need or kind.size
+    return min(widget.w / need[0], widget.h / need[1])
 
 
 def _pair(value):
@@ -79,21 +94,22 @@ class Catalog:
         self.start = list(start)
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, text=1):
+        """`text`: how large the system's own text is, 1 being SMALLEST. No widget may be so small that its text is smaller."""
         try:
             with open(path) as file:
                 data = json.load(file)
         except ValueError as error:
             raise Problem(f'{path} is not valid JSON: {error}') from None
-        return cls.from_data(data, path)
+        return cls.from_data(data, path, text)
 
     @classmethod
     def from_windows(cls, names):
         """With no catalog file, every window eww knows can be added, at a guessed size."""
-        return cls({name: Kind(name, name, '', (300, 200), (48, 48), 'both', True) for name in names})
+        return cls({name: Kind(name, name, '', (300, 200), (48, 48), 'both', True, need=(300, 200)) for name in names})
 
     @classmethod
-    def from_data(cls, data, path):
+    def from_data(cls, data, path, text=1):
         def wrong(what):
             return Problem(f'{path}: {what}')
 
@@ -111,9 +127,14 @@ class Catalog:
             resize = entry.get('resize', 'both')
             if resize not in RESIZE:
                 raise wrong(f'{name}: "resize" must be one of {", ".join(RESIZE)}')
-            kinds[name] = Kind(name, str(entry.get('title', name)), str(entry.get('about', '')), tuple(entry['size']),
-                               tuple(least), resize, entry.get('many', True) is not False,
-                               str(entry.get('icon', Kind.icon)), cls._settings(entry.get('settings', []), name, wrong))
+            each = entry.get('each', [])
+            if each and (len(each) != 3 or not isinstance(each[0], str) or not _pair(each[1:])):
+                raise wrong(f'{name}: "each" must be [setting, width, how many when it is empty]')
+            readable = tuple(math.ceil(part * text) for part in least)
+            kinds[name] = Kind(name, str(entry.get('title', name)), str(entry.get('about', '')),
+                               tuple(map(max, entry['size'], readable)), readable, resize, entry.get('many', True) is not False,
+                               str(entry.get('icon', Kind.icon)), tuple(least), tuple(each),
+                               cls._settings(entry.get('settings', []), name, wrong))
         start = data.get('start', [])
         if not isinstance(start, list):
             raise wrong('"start" must be a list')
@@ -142,6 +163,7 @@ class Layout:
 
     def __init__(self, path, catalog, widgets):
         self.path, self.catalog, self.widgets = path, catalog, widgets
+        self.grown = {}         # {id: (width, height) in the file} of those that had to become larger to be readable
 
     @classmethod
     def load(cls, path, catalog):
@@ -179,7 +201,35 @@ class Layout:
                 raise Problem(f'{path}: {name}: "settings" must be a table and "display" a text')
             layout.widgets.append(Widget(name, entry['kind'], entry['screen'], entry['anchor'], entry['x'], entry['y'],
                                          entry['w'], entry['h'], entry.get('display', ''), settings))
+            layout.hold(layout.widgets[-1])
+            if (layout.widgets[-1].w, layout.widgets[-1].h) != (entry['w'], entry['h']):
+                layout.grown[name] = (entry['w'], entry['h'])
         return layout
+
+    def make_room(self, seats, sizes):
+        """Widgets that had to grow for their text may now lie on others, and covered text cannot be read either: those
+        go to the nearest free place. What lay on each other before is left so: somebody wanted that. `seats` says which
+        screen each is on, `sizes` how large the screens are."""
+        if not self.grown:
+            return
+        for screen, area in enumerate(sizes):
+            settled = []        # (widget, its box in the file, its box now)
+            here = [widget for widget in self.known() if seats.get(widget.id) == screen]
+            for widget in sorted(here, key=lambda one: box_of(one, area)[1::-1]):
+                size = self.grown.get(widget.id, (widget.w, widget.h))
+                old = fit(box_of(replace(widget, w=size[0], h=size[1]), area), area)
+                box = fit(box_of(widget, area), area)
+                if any(_overlap(box, now) and not _overlap(old, before) for before, now in settled):
+                    taken = [now for _before, now in settled]
+                    across = [box[0], GAP, area[0] - GAP - box[2]] + [at for one in taken for at in (one[0], one[0] + one[2] + GAP, one[0] - GAP - box[2])]
+                    down = [box[1], GAP, area[1] - GAP - box[3]] + [at for one in taken for at in (one[1], one[1] + one[3] + GAP, one[1] - GAP - box[3])]
+                    free = [spot for x in across for y in down if (spot := (x, y, *box[2:])) == fit(spot, area)
+                            and not any(_overlap(spot, one) for one in taken)]
+                    if free:
+                        box = min(free, key=lambda one: math.hypot(one[0] - box[0], one[1] - box[1]))
+                        self.set_box(widget, box, area)
+                settled.append((old, box))
+        self.grown = {}
 
     def save(self):
         """Write the file whole or not at all: a crash half way leaves the old one."""
@@ -209,6 +259,22 @@ class Layout:
     def go_back(self, picture):
         self.widgets = [Widget(**one) for one in picture]
 
+    def kind(self, widget):
+        """The widget's kind, with the room this very one needs: one more program in the shortcuts takes more."""
+        kind = self.catalog.kinds[widget.kind]
+        if not kind.each:
+            return kind
+        key, wide, usual = kind.each
+        more = wide * (len(self.settings_of(widget).get(key) or ()) or usual)
+        text = kind.min[1] / kind.need[1]
+        return replace(kind, need=(kind.need[0] + more, kind.need[1]), min=(kind.min[0] + math.ceil(more * text), kind.min[1]),
+                       size=(kind.size[0] + math.ceil(more * text), kind.size[1]))
+
+    def hold(self, widget):
+        """No smaller than its text can be read at."""
+        if widget.kind in self.catalog.kinds:
+            widget.w, widget.h = map(max, (widget.w, widget.h), self.kind(widget).min)
+
     def settings_of(self, widget):
         """Every setting of the widget, with the kind's defaults where nothing was chosen."""
         kind = self.catalog.kinds.get(widget.kind)
@@ -219,6 +285,7 @@ class Layout:
             widget.settings.pop(key, None)
         else:
             widget.settings[key] = value
+        self.hold(widget)
 
     def seat(self, names):
         """Which screen each widget is on now, as {id: number}, for screens called `names` in the order GTK has them.
@@ -260,8 +327,8 @@ class Layout:
             raise Problem(f'There is no widget called {kind}. The catalog has: {", ".join(self.catalog.kinds)}.')
         if not self.addable(kind):
             raise Problem(f'{self.catalog.kinds[kind].title} is already on the desktop, and there can be only one.')
-        width, height = self.catalog.kinds[kind].size
-        widget = Widget(self._name(kind), kind, screen, 'top left', where[0], where[1], width, height)
+        widget = Widget(self._name(kind), kind, screen, 'top left', where[0], where[1], 1, 1)
+        widget.w, widget.h = self.kind(widget).size
         self.widgets.append(widget)
         return widget
 
@@ -290,11 +357,16 @@ def corner_of(box, area):
             top if down == 'top' else area[1] - top - height)
 
 
-def fit(box, area, kind):
+def _overlap(one, other):
+    return all(one[axis] < other[axis] + other[axis + 2] and other[axis] < one[axis] + one[axis + 2] for axis in (0, 1))
+
+
+def fit(box, area, kind=None):
     """The nearest box that is on the screen, no smaller than the kind's least size and no larger than the screen."""
     left, top, width, height = box
-    width = max(kind.min[0], min(width, area[0]))
-    height = max(kind.min[1], min(height, area[1]))
+    if kind:
+        width = max(kind.min[0], min(width, area[0]))
+        height = max(kind.min[1], min(height, area[1]))
     return (max(0, min(left, area[0] - width)), max(0, min(top, area[1] - height)), width, height)
 
 

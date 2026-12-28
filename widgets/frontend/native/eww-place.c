@@ -9,6 +9,7 @@
  *   layer top|bottom                      above the windows while editing, on the desktop otherwise
  *   forget NAME
  *   list                                  answered with one "NAME WIDTH HEIGHT" line per window, as large as it really is
+ *   need                                  the same, but the least its content can be drawn in, and how many texts are cut with dots
  * A box is remembered and given to a window of that name when it opens.
  *
  * SPDX-License-Identifier: GPL-3.0-only */
@@ -99,6 +100,20 @@ static void say_size(GtkWidget *window, GtkWidget *root, const char *name, gpoin
     g_string_append_printf(data, "%s %d %d\n", name, gtk_widget_get_allocated_width(window), gtk_widget_get_allocated_height(window));
 }
 
+static void count_cut(GtkWidget *widget, gpointer count) {
+  if (!gtk_widget_get_visible(widget)) return;
+  if (GTK_IS_LABEL(widget) && pango_layout_is_ellipsized(gtk_label_get_layout(GTK_LABEL(widget)))) ++*(int *)count;
+  if (GTK_IS_CONTAINER(widget)) gtk_container_forall(GTK_CONTAINER(widget), count_cut, count);
+}
+static void say_need(GtkWidget *window, GtkWidget *root, const char *name, gpointer data) {
+  GtkRequisition least;
+  int cut = 0;
+  (void)window;
+  gtk_widget_get_preferred_size(root, &least, NULL);
+  count_cut(root, &cut);
+  g_string_append_printf(data, "%s %d %d %d\n", name, least.width, least.height, cut);
+}
+
 static gboolean on_command(GIOChannel *channel, GIOCondition condition, gpointer data) {
   (void)channel; (void)condition; (void)data;
   char text[512], name[128], corner[3];
@@ -117,9 +132,9 @@ static gboolean on_command(GIOChannel *channel, GIOCondition condition, gpointer
     else if (!strncmp(text, "layer ", 6)) {
       layer = !strncmp(text + 6, "top", 3) ? GTK_LAYER_SHELL_LAYER_TOP : GTK_LAYER_SHELL_LAYER_BOTTOM;
       each(set_layer, NULL);
-    } else if (!strncmp(text, "list", 4) && size > sizeof(sa_family_t)) {
+    } else if ((!strncmp(text, "list", 4) || !strncmp(text, "need", 4)) && size > sizeof(sa_family_t)) {
       GString *answer = g_string_new("");
-      each(say_size, answer);
+      each(text[0] == 'l' ? say_size : say_need, answer);
       sendto(sock, answer->str, answer->len, MSG_DONTWAIT, (struct sockaddr *)&from, size);
       g_string_free(answer, TRUE);
     }

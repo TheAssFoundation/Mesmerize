@@ -30,7 +30,7 @@ display manager
       ├─ xdg-desktop-portal-cosmic, CosmicStatusNotifierWatcher   D-Bus activated, Restart=no
       ├─ cosmic-ext-flux-daemon          Restart=on-failure, 3 s, 5 starts / 10 s
       ├─ kron-shuffle, ass-reconnect     Restart=on-failure, 10 s, 5 starts / 10 s, PartOf graphical-session
-      ├─ mesmerize-widgets               oneshot, Restart=no
+      ├─ mesmerize-widgets               only where cosmic-session does not have it (below): Restart=always, 2 s, 10 starts / 120 s
       ├─ mesmer-meter                    Restart=always, 10 s     (not part of this work; never touched)
       ├─ pipewire, wireplumber, portals  their packages' settings
       └─ XDG autostart entries as app-*@autostart.service         no restart
@@ -232,6 +232,11 @@ Since mz10 (2026-12-26):
 - **Settings put back** by group (displays, look, panel, shortcuts), at the next login, into a backup that can be brought back.
 - Windows across a compositor restart: [compositor-restart.md](compositor-restart.md).
 - Session-preserving compositor recovery (investigation not started).
-- User services under systemd (Flux, Kron Shuffle, Ass Reconnect, widgets): still on their units'
+- **Desktop widgets** (28 December): the 13th protected part, where `mesmerize-widgets` is installed and not in safe mode. Bus name
+  `net.mesmerize.Widgets`; a hang is restarted; 1 GiB memory limit. Its systemd unit asks the ledger first (`ExecCondition`,
+  `mesmerize-widgets protected`) and stays off when cosmic-session has it, so there is one supervisor. It watches its own eww and main
+  loop (the bus library answers pings from another thread, so a ping alone would not notice) and takes eww down with it.
+  Tests: `tests/recovery_session.rs` and `widgets/frontend/tests/desktop/session.sh`, `protect.sh`.
+- User services under systemd (Flux, Kron Shuffle, Ass Reconnect): still on their units'
   `Restart=` settings; not yet reviewed against the budget, quarantine and ledger requirements.
 - Resource cost of the supervisor on a real session; notification appearance on the real desktop.

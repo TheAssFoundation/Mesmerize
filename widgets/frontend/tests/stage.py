@@ -17,6 +17,7 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 folder = Path(sys.argv[1])
 folder.mkdir(parents=True, exist_ok=True)
+LONG = bool(os.environ.get('LONG'))      # the longest words that may come
 
 
 def picture(path, colours, text, width=600, height=900):
@@ -40,7 +41,7 @@ for number, colours in enumerate([[(.1, .5, .6), (.9, .8, .5)], [(.5, .2, .6), (
     picture(folder / f'pictures/picture-{number}.png', colours, f'Picture {number + 1}', 1200, 800)
 steam = Path(os.environ['HOME']) / '.local/share/Steam'
 (steam / 'steamapps').mkdir(parents=True, exist_ok=True)
-for number, (name, colours) in enumerate({'Test Survivors': [(.6, .1, .2), (.1, .1, .3)], 'Hollow Test': [(.1, .3, .5), (.7, .8, .9)],
+for number, (name, colours) in enumerate({('The Extraordinarily Long Survivors: Definitive Edition' if LONG else 'Test Survivors'): [(.6, .1, .2), (.1, .1, .3)], 'Hollow Test': [(.1, .3, .5), (.7, .8, .9)],
                                           'Test Valley': [(.2, .6, .2), (.9, .9, .4)], 'Half Test 2': [(.9, .5, .1), (.3, .2, .1)],
                                           'Proton 10': [(0, 0, 0), (1, 1, 1)]}.items()):
     (steam / f'steamapps/appmanifest_{100 + number}.acf').write_text(
@@ -48,11 +49,12 @@ for number, (name, colours) in enumerate({'Test Survivors': [(.6, .1, .2), (.1, 
     picture(steam / f'appcache/librarycache/{100 + number}/library_600x900.jpg', colours, name)
 tools = folder / 'bin'
 tools.mkdir(exist_ok=True)
-for name, text in {'wpctl': 'case $1 in get-volume) echo "Volume: 0.42";; inspect) echo "  node.description = \\"Test speakers\\"";; *) echo "$@" >> "$STAGE/did";; esac',
+SPEAKERS = 'Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 3) [Beyond TV]' if LONG else 'Test speakers'
+for name, text in {'wpctl': 'case $1 in get-volume) echo "Volume: ${VOLUME:-0.42}";; inspect) echo "  node.description = \\"{SPEAKERS}\\"";; *) echo "$@" >> "$STAGE/did";; esac',
                    'pactl': 'exec sleep 1000', 'systemctl': 'echo "systemctl $@" >> "$STAGE/did"; echo active',
                    'notify-send': 'echo "notify-send $@" >> "$STAGE/did"', 'steam': 'echo "steam $@" >> "$STAGE/did"',
                    'cosmic-settings': 'echo "cosmic-settings $@" >> "$STAGE/did"', 'cosmic-hdr': 'echo "cosmic-hdr $@" >> "$STAGE/did"'}.items():
-    (tools / name).write_text(f'#!/bin/bash\n{text}\n')
+    (tools / name).write_text('#!/bin/bash\n' + text.replace('{SPEAKERS}', SPEAKERS) + '\n')
     (tools / name).chmod(0o755)
 
 
@@ -62,10 +64,11 @@ class Weather(http.server.BaseHTTPRequestHandler):
         if 'search' in self.path:
             text = json.dumps({'results': [{'name': 'Testville', 'admin1': 'Testland', 'country': 'Nowhere', 'latitude': 40.0, 'longitude': -75.0}]})
         else:
-            text = json.dumps({'current': {'temperature_2m': 21.4, 'apparent_temperature': 20.1, 'relative_humidity_2m': 48, 'weather_code': 2,
-                                           'is_day': 1, 'wind_speed_10m': 11},
-                               'daily': {'time': days, 'weather_code': [2, 0, 61, 95, 73], 'temperature_2m_max': [22, 24, 18, 17, 2],
-                                         'temperature_2m_min': [12, 13, 11, 9, -3]}})
+            text = json.dumps({'current': {'temperature_2m': -40 if LONG else 21.4, 'apparent_temperature': -44 if LONG else 20.1,
+                                           'relative_humidity_2m': 100 if LONG else 48, 'weather_code': 96 if LONG else 2,
+                                           'is_day': 1, 'wind_speed_10m': 180 if LONG else 11},
+                               'daily': {'time': days, 'weather_code': [2, 0, 61, 95, 73], 'temperature_2m_max': [-22, -24, -18, -17, -12] if LONG else [22, 24, 18, 17, 2],
+                                         'temperature_2m_min': [-32, -33, -31, -39, -33] if LONG else [12, 13, 11, 9, -3]}})
         self.send_response(200)
         self.end_headers()
         self.wfile.write(text.encode())
@@ -78,11 +81,11 @@ server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Weather)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 did = open(folder / 'did', 'a', buffering=1)
-state = {'player': {'PlaybackStatus': GLib.Variant('s', 'Playing'), 'Position': GLib.Variant('x', 83_000_000), 'Metadata': GLib.Variant('a{sv}', {
-    'xesam:title': GLib.Variant('s', 'A song for the test bench'), 'xesam:artist': GLib.Variant('as', ['The Headless Displays']),
-    'mpris:length': GLib.Variant('x', 214_000_000), 'mpris:trackid': GLib.Variant('o', '/one'),
+state = {'player': {'PlaybackStatus': GLib.Variant('s', 'Playing'), 'Position': GLib.Variant('x', 36_083_000_000 if LONG else 83_000_000), 'Metadata': GLib.Variant('a{sv}', {
+    'xesam:title': GLib.Variant('s', 'A song whose name goes on and on (Extended Donaudampfschifffahrtsgesellschaft Remix)' if LONG else 'A song for the test bench'), 'xesam:artist': GLib.Variant('as', ['Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch feat. Everyone'] if LONG else ['The Headless Displays']),
+    'mpris:length': GLib.Variant('x', 36_214_000_000 if LONG else 214_000_000), 'mpris:trackid': GLib.Variant('o', '/one'),
     'mpris:artUrl': GLib.Variant('s', f'file://{folder}/cover.png')})},
-    'flux': {'Playing': GLib.Variant('b', True), 'Source': GLib.Variant('s', '/videos/Mesmerize Aurora.mp4')}}
+    'flux': {'Playing': GLib.Variant('b', True), 'Source': GLib.Variant('s', '/videos/' + ('Donaudampfschifffahrtsgesellschaft in the rain, 4K, ten hours' if LONG else 'Mesmerize Aurora') + '.mp4')}}
 FACES = {'player': ('org.mpris.MediaPlayer2.stage', '/org/mpris/MediaPlayer2', 'org.mpris.MediaPlayer2.Player',
                     '<method name="PlayPause"/><method name="Next"/><method name="Previous"/><property name="PlaybackStatus" type="s" access="read"/>'
                     '<property name="Position" type="x" access="read"/><property name="Metadata" type="a{sv}" access="read"/>'),

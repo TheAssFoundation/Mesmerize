@@ -20,7 +20,7 @@
 
 ; The card every widget is on. "id-NAME" is how the module that moves windows knows them.
 (defwidget card [id kind]
-  (box :class "card id-${id} ${kind}" :orientation "v" :space-evenly false
+  (box :class "card id-${id} ${kind} ${set[id]?.solid ?: false ? "solid" : ""}" :orientation "v" :space-evenly false
     (box :vexpand true :valign "center" :orientation "v" :space-evenly false (children))))
 
 ; An icon as large as the text around it says
@@ -42,8 +42,8 @@
     (box :space-evenly false :halign "center" :class "clock-row"
       (label :class {set[id]?.seconds ?: false ? "clock-time long" : "clock-time"} :text {clock[id]?.time ?: ""})
       (label :class "clock-half" :valign "end" :visible {(clock[id]?.half ?: "") != ""} :text {clock[id]?.half ?: ""}))
-    (label :class "clock-date" :visible {set[id]?.date ?: true} :text {clock[id]?.date ?: ""})
-    (label :class "quiet" :visible {(clock[id]?.city ?: "") != ""} :text {clock[id]?.city ?: ""})))
+    (label :class "clock-date" :limit-width 40 :visible {set[id]?.date ?: true} :text {clock[id]?.date ?: ""})
+    (label :class "quiet" :limit-width 26 :visible {(clock[id]?.city ?: "") != ""} :text {clock[id]?.city ?: ""})))
 
 ; eww turns a thing around its corner; the shift (from the feed) makes that its middle
 (defwidget hand [at x y class]
@@ -73,8 +73,8 @@
       (hand :at {clock[id]?.minute?.at ?: 0} :x {clock[id]?.minute?.x ?: "0%"} :y {clock[id]?.minute?.y ?: "0%"} :class "minutes")
       (box :visible {set[id]?.seconds ?: true}
         (hand :at {clock[id]?.second?.at ?: 0} :x {clock[id]?.second?.x ?: "0%"} :y {clock[id]?.second?.y ?: "0%"} :class "seconds"))
-      (box :class "pin" :halign "center" :valign "center"))
-    (label :class "quiet" :visible {(clock[id]?.city ?: "") != ""} :text {clock[id]?.city ?: ""})))
+      (box :class "pin" :halign "center" :valign "center")
+      (label :class "quiet dial-city" :limit-width 14 :halign "center" :valign "end" :visible {(clock[id]?.city ?: "") != ""} :text {clock[id]?.city ?: ""}))))
 
 (defwindow calendar [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "300px" :height "280px" :anchor "top right")
@@ -114,7 +114,7 @@
     (box :space-evenly false
       (label :class "moon" :text {sky[id]?.sign ?: ""})
       (box :orientation "v" :space-evenly false :valign "center" :hexpand true
-        (label :class "strong-line" :xalign 0 :text {sky[id]?.moon ?: ""})
+        (label :class "strong-line" :xalign 0 :limit-width 24 :text {sky[id]?.moon ?: ""})
         (label :class "quiet" :xalign 0 :text {sky[id]?.lit ?: ""})))
     (meter :class "sun" :part {sky[id]?.part ?: 0})
     (centerbox
@@ -123,6 +123,7 @@
       (box :halign "end" :space-evenly false (label :class "small gap" :text {sky[id]?.set ?: ""}) (icon :name "daytime-sunset-symbolic")))
     (label :class "quiet" :text {sky[id]?.text ?: ""})))
 
+; eww takes no notice of :visible on a widget made here with defwidget, so a box around it carries that
 (defwidget control [id icon name detail on do tip]
   (button :class {on ? "control on" : "control"} :hexpand true :timeout "5s" :tooltip tip
           :onclick "\"$MESMERIZE_WIDGETS_FEED\" do controls ${id} ${do}"
@@ -135,19 +136,19 @@
   :geometry (geometry :x "40px" :y "40px" :width "300px" :height "300px" :anchor "top right")
   (card :id id :kind "controls"
     (box :class "control-row" :space-evenly true :visible {(set[id]?.network ?: true) || (set[id]?.bluetooth ?: true) || (set[id]?.hdr ?: true)}
-      (control :id id :visible {set[id]?.network ?: true} :icon {controls.network_icon ?: "network-wired-symbolic"} :name "Network"
-               :detail {controls.network_name ?: ""} :on {controls.network ?: false} :tip "Open the network settings" :do "open network")
-      (control :id id :visible {set[id]?.bluetooth ?: true} :icon {controls.bluetooth_icon ?: "bluetooth-disabled-symbolic"} :name "Bluetooth"
-               :detail {controls.bluetooth_name ?: ""} :on {controls.bluetooth ?: false} :tip "Bluetooth on or off" :do "bluetooth")
-      (control :id id :visible {set[id]?.hdr ?: true} :icon "video-display-symbolic" :name "HDR"
-               :detail {controls.hdr ?: false ? "On" : "Off"} :on {controls.hdr ?: false} :tip "HDR on or off" :do "hdr"))
-    (box :class "control-row" :space-evenly true :visible {(set[id]?.quiet ?: true) || (set[id]?.wallpaper ?: true) || (set[id]?.settings ?: true)}
-      (control :id id :visible {set[id]?.quiet ?: true} :icon {controls.dnd ?: false ? "notifications-disabled-symbolic" : "preferences-system-notifications-symbolic"} :name "Quiet"
-               :detail {controls.dnd ?: false ? "On" : "Off"} :on {controls.dnd ?: false} :tip "Do not disturb on or off" :do "dnd")
-      (control :id id :visible {set[id]?.wallpaper ?: true} :icon {controls.wallpaper_icon ?: "media-playback-start-symbolic"} :name "Wallpaper"
-               :detail {controls.wallpaper_name ?: ""} :on {controls.wallpaper ?: false} :tip "Pause or play the moving wallpaper" :do "wallpaper")
-      (control :id id :visible {set[id]?.settings ?: true} :icon "preferences-system-symbolic" :name "Settings" :detail "Open" :on false
-               :tip "Open Settings" :do "open"))
+      (box :visible {set[id]?.network ?: true} (control :id id :icon {controls.network_icon ?: "network-wired-symbolic"} :name "Network"
+               :detail {controls.network_name ?: ""} :on {controls.network ?: false} :tip "Open the network settings" :do "open network"))
+      (box :visible {set[id]?.bluetooth ?: true} (control :id id :icon {controls.bluetooth_icon ?: "bluetooth-disabled-symbolic"} :name "Bluetooth"
+               :detail {controls.bluetooth_name ?: ""} :on {controls.bluetooth ?: false} :tip "Bluetooth on or off" :do "bluetooth"))
+      (box :visible {(set[id]?.hdr ?: true) && (controls.has_hdr ?: true)} (control :id id :icon "video-display-symbolic" :name "HDR"
+               :detail {controls.hdr ?: false ? "On" : "Off"} :on {controls.hdr ?: false} :tip "HDR on or off" :do "hdr")))
+    (box :class "control-row" :space-evenly true :visible {((set[id]?.quiet ?: true) && (controls.has_quiet ?: true)) || ((set[id]?.wallpaper ?: true) && (controls.has_wallpaper ?: true)) || ((set[id]?.settings ?: true) && (controls.has_settings ?: true))}
+      (box :visible {(set[id]?.quiet ?: true) && (controls.has_quiet ?: true)} (control :id id :icon {controls.dnd ?: false ? "notifications-disabled-symbolic" : "preferences-system-notifications-symbolic"} :name "Quiet"
+               :detail {controls.dnd ?: false ? "On" : "Off"} :on {controls.dnd ?: false} :tip "Do not disturb on or off" :do "dnd"))
+      (box :visible {(set[id]?.wallpaper ?: true) && (controls.has_wallpaper ?: true)} (control :id id :icon {controls.wallpaper_icon ?: "media-playback-start-symbolic"} :name "Wallpaper"
+               :detail {controls.wallpaper_name ?: ""} :on {controls.wallpaper ?: false} :tip "Pause or play the moving wallpaper" :do "wallpaper"))
+      (box :visible {(set[id]?.settings ?: true) && (controls.has_settings ?: true)} (control :id id :icon "preferences-system-symbolic" :name "Settings" :detail "Open" :on false
+               :tip "Open Settings" :do "open")))
     (box :orientation "v" :space-evenly false :visible {set[id]?.volume ?: true}
       (box :class "volume-row" :space-evenly false
         (press :name {controls.volume_icon ?: "audio-volume-muted-symbolic"} :tip "Mute" :do "controls ${id} mute")
@@ -168,9 +169,9 @@
       (box :class "cover" :valign "center" :visible {set[id]?.cover ?: true}
            :style {(music.cover ?: "") != "" ? "background-image: url('file://${music.cover}');" : "background-image: -gtk-icontheme('folder-music-symbolic'); background-size: 2em 2em;"})
       (box :orientation "v" :space-evenly false :valign "center" :hexpand true
-        (label :class "strong-line" :xalign 0 :limit-width {set[id]?.cover ?: true ? 22 : 36} :text {music.title ?: ""})
+        (label :class "strong-line" :xalign 0 :limit-width {set[id]?.cover ?: true ? 22 : 36} :tooltip {music.title ?: ""} :text {music.title ?: ""})
         (label :class "quiet" :xalign 0 :limit-width {set[id]?.cover ?: true ? 26 : 42} :text {music.artist ?: ""})
-        (meter :class "song" :visible {(set[id]?.time ?: true) && (music.long ?: "") != ""} :part {music.part ?: 0})
+        (box :visible {(set[id]?.time ?: true) && (music.long ?: "") != ""} (meter :class "song" :part {music.part ?: 0}))
         (centerbox
           (label :class "tiny" :halign "start" :visible {set[id]?.time ?: true} :text {music.at ?: ""})
           (box :space-evenly false :halign "center" :class "buttons"
@@ -184,8 +185,8 @@
   (card :id id :kind "film"
     (box :space-evenly false
       (box :orientation "v" :space-evenly false :valign "center" :hexpand true
-        (label :class "strong-line" :xalign 0 :limit-width 20 :text {film.name ?: ""})
-        (label :class "quiet" :xalign 0 :text {film.state ?: ""}))
+        (label :class "strong-line" :xalign 0 :limit-width 20 :tooltip {film.name ?: ""} :text {film.name ?: ""})
+        (label :class "quiet" :xalign 0 :limit-width 20 :text {film.state ?: ""}))
       (box :space-evenly false :class "buttons" :valign "center"
         (press :class "main" :name {film.icon ?: "media-playback-start-symbolic"} :tip "Play or pause" :do "wallpaper ${id} play")
         (press :name "media-skip-forward-symbolic" :tip "Next video" :do "wallpaper ${id} next")
@@ -204,10 +205,10 @@
   :geometry (geometry :x "40px" :y "40px" :width "340px" :height "130px" :anchor "top right")
   (card :id id :kind "system"
     (box :space-evenly true
-      (ring :visible {set[id]?.cpu ?: true} :name "CPU" :part {system.cpu?.part ?: 0} :more {system.cpu?.more ?: ""} :scale {set[id]?.scale ?: 1})
-      (ring :visible {set[id]?.gpu ?: true} :name "GPU" :part {system.gpu?.part ?: 0} :more {system.gpu?.more ?: ""} :scale {set[id]?.scale ?: 1})
-      (ring :visible {set[id]?.memory ?: true} :name "Memory" :part {system.memory?.part ?: 0} :more {system.memory?.more ?: ""} :scale {set[id]?.scale ?: 1})
-      (ring :visible {set[id]?.video ?: true} :name "VRAM" :part {system.video?.part ?: 0} :more {system.video?.more ?: ""} :scale {set[id]?.scale ?: 1}))))
+      (box :visible {set[id]?.cpu ?: true} (ring :name "CPU" :part {system.cpu?.part ?: 0} :more {system.cpu?.more ?: ""} :scale {set[id]?.scale ?: 1}))
+      (box :visible {set[id]?.gpu ?: true} (ring :name "GPU" :part {system.gpu?.part ?: 0} :more {system.gpu?.more ?: ""} :scale {set[id]?.scale ?: 1}))
+      (box :visible {set[id]?.memory ?: true} (ring :name "Memory" :part {system.memory?.part ?: 0} :more {system.memory?.more ?: ""} :scale {set[id]?.scale ?: 1}))
+      (box :visible {set[id]?.video ?: true} (ring :name "VRAM" :part {system.video?.part ?: 0} :more {system.video?.more ?: ""} :scale {set[id]?.scale ?: 1})))))
 
 (defwidget rate [icon text value]
   (box :orientation "v" :space-evenly false :hexpand true :class "rate"
@@ -267,12 +268,13 @@
 
 (defwindow note [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "260px" :height "180px" :anchor "top right")
-  (card :id id :kind "note"
-    (label :class "note-text" :wrap true :xalign 0 :limit-width 400 :unindent false
-           :text {(set[id]?.text ?: "") != "" ? set[id].text : "An empty note. Edit widgets, then its settings."})))
+  (box :class "card id-${id} note ${set[id]?.solid ?: false ? "solid" : ""}"       ; as card, but all of it is for the text
+    (scroll :vscroll true :hscroll false :vexpand true :hexpand true
+      (label :class "note-text" :wrap true :show-truncated false :xalign 0 :yalign 0 :unindent false
+             :text {(set[id]?.text ?: "") != "" ? set[id].text : "Empty. Its words are in its settings."}))))
 
 (defwindow photo [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "360px" :height "240px" :anchor "top right")
   (box :class "card id-${id} photo" :style {(photo[id]?.file ?: "") != "" ? "background-image: url('file://${photo[id].file}');" : ""}
     (button :class "photo-button" :hexpand true :vexpand true :timeout "2s" :tooltip "Another picture" :onclick "\"$MESMERIZE_WIDGETS_FEED\" do photo ${id} next"
-      (label :class "quiet" :visible {(photo[id]?.file ?: "") == ""} :text "No pictures in ${photo[id]?.folder ?: 'the folder'}"))))
+      (label :class "quiet" :limit-width 60 :visible {(photo[id]?.file ?: "") == ""} :text "No pictures in ${photo[id]?.folder ?: 'the folder'}"))))

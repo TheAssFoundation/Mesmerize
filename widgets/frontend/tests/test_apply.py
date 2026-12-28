@@ -90,6 +90,41 @@ class Recorder:
         return 0, ''
 
 
+class Late(unittest.TestCase):
+    """eww's daemon may be too busy to answer in the tenth of a second eww gives it."""
+
+    def eww(self, script):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log, program = os.path.join(folder.name, 'log'), os.path.join(folder.name, 'eww')
+        with open(program, 'w') as file:
+            file.write(f'#!/bin/sh\nshift 2\necho "$*" >> {self.log}\nn=$(grep -c " open " {self.log})\n{script}\n')
+        os.chmod(program, 0o755)
+        eww = desk.Eww(folder.name, program)
+        eww.ours = True
+        return eww
+
+    def said(self):
+        with open(self.log) as file:
+            return file.read().splitlines()
+
+    def test_a_late_answer_is_not_a_reason_for_a_second_daemon(self):
+        eww = self.eww('case "$*" in *active*) echo "clock-1: clock";; *) echo "Error while forwarding command to server" >&2; exit 1;; esac')
+        self.assertEqual(eww.run(*desk.arguments(CLOCK)), (0, ''))
+        self.assertEqual([line.split()[:2] for line in self.said()], [['--no-daemonize', 'open'], ['--no-daemonize', 'active-windows']])
+
+    def test_what_never_arrived_is_asked_again(self):
+        eww = self.eww('case "$*" in *active*) ;; *) [ $n -ge 3 ] || { echo "Failed to connect to daemon" >&2; exit 1; };; esac')
+        self.assertEqual(eww.run(*desk.arguments(CLOCK))[0], 0)
+        self.assertEqual(sum(' open ' in line for line in self.said()), 3)
+        self.assertNotIn('daemon', self.said())
+
+    def test_a_refusal_is_not_asked_again(self):
+        eww = self.eww('echo "Failed to get monitor 1" >&2; exit 1')
+        self.assertEqual(eww.run(*desk.arguments(CLOCK)), (1, 'Failed to get monitor 1'))
+        self.assertEqual(len(self.said()), 1)
+
+
 class Module:
     """Stands where the module inside eww stands."""
 

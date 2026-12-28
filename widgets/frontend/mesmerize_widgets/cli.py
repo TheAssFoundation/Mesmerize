@@ -49,12 +49,13 @@ class Session:
 
     def catalog(self):
         path = os.path.join(self.config, 'catalog.json')
-        return Catalog.load(path) if os.path.exists(path) else Catalog.from_windows(self.eww.windows())
+        return Catalog.load(path, desk.text()) if os.path.exists(path) else Catalog.from_windows(self.eww.windows())
 
     def layout(self):
         layout = Layout.load(self.layout_path, self.catalog())
+        names = desk.screens()
+        layout.make_room(layout.seat(names), desk.sizes())
         if not os.path.exists(self.layout_path):
-            desk.screens()
             layout.wrap(next((height for _width, height in desk.sizes()), 1080))
         return layout
 
@@ -111,7 +112,7 @@ def _resize(session, options):
     widget = layout.get(options.id)
     if widget.kind not in layout.catalog.kinds:
         raise Problem(f'{widget.id} is a {widget.kind}, which the catalog no longer has, so its sizes are not known.')
-    kind = layout.catalog.kinds[widget.kind]
+    kind = layout.kind(widget)
     if kind.resize in ('both', 'width'):
         widget.w = max(kind.min[0], options.width)
     if kind.resize in ('both', 'height'):
@@ -171,7 +172,7 @@ def _set(session, options):
     try:
         value = json.loads(options.value)
     except (TypeError, ValueError):
-        value = options.value
+        value = {'on': True, 'off': False}.get(options.value, options.value)
     layout.set(widget, options.key, value)
     layout.save()
     return 0
@@ -180,6 +181,11 @@ def _set(session, options):
 def _watch(session, options):
     from . import watch
     return watch.run(session)
+
+
+def _protected(session, options):
+    from . import watch
+    return 0 if watch.protected() else 1
 
 
 def _edit(session, options):
@@ -212,6 +218,7 @@ def main(arguments=None):
     apply.add_argument('--force', action='store_true', help='open every widget again, also those that seem to be there')
     apply.set_defaults(run=_apply)
     commands.add_parser('watch', help='apply, and apply again whenever a screen appears').set_defaults(run=_watch)
+    commands.add_parser('protected', help="exit status 0 when Mesmerize's process protection looks after `watch`").set_defaults(run=_protected)
     commands.add_parser('list', help='what is on the desktop and what can be added').set_defaults(run=_list)
     add = commands.add_parser('add', help='put one more widget on the desktop; prints its name')
     add.add_argument('kind')

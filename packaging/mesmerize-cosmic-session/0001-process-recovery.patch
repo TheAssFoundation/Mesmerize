@@ -3414,10 +3414,10 @@ index 0000000..a9616e0
 +}
 diff --git a/src/recovery/services.rs b/src/recovery/services.rs
 new file mode 100644
-index 0000000..1d771d0
+index 0000000..44aa8e8
 --- /dev/null
 +++ b/src/recovery/services.rs
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,192 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! The services cosmic-session supervises, with the readiness and health
 +//! criteria each one declares.
@@ -3547,6 +3547,25 @@ index 0000000..1d771d0
 +	def
 +}
 +
++/// Mesmerize's desktop widgets: feeds the widgets and keeps their eww going,
++/// which it starts again itself when it comes back. It keeps nothing that is
++/// not on disk, so one that hangs is started again. Only where they are
++/// installed, and not in safe mode, which is the desktop without additions.
++/// The package's own systemd unit steps aside for this.
++fn widgets() -> ServiceDef {
++	let mut def = named("mesmerize-widgets", "net.mesmerize.Widgets");
++	def.args = vec!["watch".to_string()];
++	def.spec.restart_on_hang = true;
++	def.spec.memory_limit_mib = Some(1024);
++	def
++}
++
++fn installed(def: &ServiceDef) -> bool {
++	std::env::var_os("PATH").is_some_and(|path| {
++		std::env::split_paths(&path).any(|dir| dir.join(&def.executable).is_file())
++	})
++}
++
 +/// Every other component asks this daemon for its settings watchers as soon as
 +/// it starts. Started in the same millisecond, they asked before the daemon had
 +/// its bus name: at every login each logged "Failed to create watcher" for each
@@ -3567,7 +3586,7 @@ index 0000000..1d771d0
 +	// Runs only while the accessibility setting asks for it.
 +	screen_reader.spec.autostart = false;
 +
-+	vec![
++	let mut services = vec![
 +		settings_daemon(),
 +		notifications(),
 +		with_peer(
@@ -3585,7 +3604,11 @@ index 0000000..1d771d0
 +		unnamed("cosmic-files-applet"),
 +		unnamed("cosmic-idle"),
 +		screen_reader,
-+	]
++	];
++	if std::env::var_os("MESMERIZE_SAFE_MODE").is_none() {
++		services.extend(Some(widgets()).filter(installed));
++	}
++	services
 +}
 diff --git a/src/recovery/tests.rs b/src/recovery/tests.rs
 new file mode 100644
@@ -4792,10 +4815,10 @@ index 07a9b4d..83d67c2 100644
  	let systemd_manager = SystemdManagerProxy::new(&connection).await?;
 diff --git a/tests/recovery_session.rs b/tests/recovery_session.rs
 new file mode 100644
-index 0000000..c5bf8b4
+index 0000000..9f738e9
 --- /dev/null
 +++ b/tests/recovery_session.rs
-@@ -0,0 +1,1048 @@
+@@ -0,0 +1,1082 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Fault injection against the real cosmic-session binary, in isolation: a
 +//! private session bus without service activation, a stand-in compositor and
@@ -4815,7 +4838,7 @@ index 0000000..c5bf8b4
 +use std::process::{Child, Command, Stdio};
 +use std::time::{Duration, Instant};
 +
-+const COMPONENTS: [&str; 12] = [
++const COMPONENTS: [&str; 13] = [
 +	"cosmic-settings-daemon",
 +	"cosmic-notifications",
 +	"cosmic-panel",
@@ -4828,6 +4851,7 @@ index 0000000..c5bf8b4
 +	"cosmic-greeter",
 +	"cosmic-files-applet",
 +	"cosmic-idle",
++	"mesmerize-widgets",
 +];
 +
 +/// Short times so that a test takes seconds; the same code paths as the
@@ -4963,6 +4987,7 @@ index 0000000..c5bf8b4
 +			.env("FAULT_DIR", &self.dir)
 +			.env("MESMERIZE_RECOVERY_POLICY", self.dir.join("policy.json"))
 +			.env("NO_COLOR", "1")
++			.envs(self.dir.join("safe").exists().then_some(("MESMERIZE_SAFE_MODE", "1")))
 +			.stdin(Stdio::null())
 +			.stdout(log.try_clone().unwrap())
 +			.stderr(log)
@@ -5171,6 +5196,38 @@ index 0000000..c5bf8b4
 +		.rev()
 +		.find(|r| r["service"] == id)
 +		.unwrap_or(Value::Null)
++}
++
++/// The widgets are optional: supervised where installed, and like the others
++/// brought back after a crash, a kill, an exit nobody asked for and a hang.
++#[test]
++fn desktop_widgets_are_protected() {
++	let s = Session::start("widgets");
++	for how in ["KILL", "ABRT", "TERM"] {
++		let pid = s.pid("mesmerize-widgets");
++		signal(pid, how);
++		s.wait("the widgets back", 5_000, |s| {
++			s.pid("mesmerize-widgets") != pid && s.is_ready("mesmerize-widgets")
++		});
++	}
++	drop(s);
++	let s = Session::start("widgets-hang");
++	let pid = s.pid("mesmerize-widgets");
++	signal(pid, "STOP");
++	s.wait("a new one after the hang", 10_000, |s| {
++		let new = s.service("mesmerize-widgets");
++		new["pid"] != pid && new["health"] == "healthy"
++	});
++	drop(s);
++	let s = Session::start_with("no-widgets", |dir| {
++		std::fs::remove_file(dir.join("bin/mesmerize-widgets")).unwrap();
++	});
++	assert!(!s.ledger().to_string().contains("mesmerize-widgets"));
++	drop(s);
++	let s = Session::start_with("safe-mode", |dir| {
++		std::fs::write(dir.join("safe"), "").unwrap();
++	});
++	assert!(!s.ledger().to_string().contains("mesmerize-widgets"));
 +}
 +
 +#[test]
@@ -5997,10 +6054,10 @@ index 0000000..1041d08
 +    main()
 diff --git a/tests/support/fake.rs b/tests/support/fake.rs
 new file mode 100644
-index 0000000..61bd1a5
+index 0000000..c781d68
 --- /dev/null
 +++ b/tests/support/fake.rs
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,164 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Stand-in for the compositor and for every session component, for the
 +//! recovery fault-injection tests. What it does is decided by the name it is
@@ -6028,6 +6085,7 @@ index 0000000..61bd1a5
 +		"cosmic-workspaces" => "com.system76.CosmicWorkspaces",
 +		"cosmic-osd" => "com.system76.CosmicOsd",
 +		"cosmic-osk" => "com.system76.CosmicOSK",
++		"mesmerize-widgets" => "net.mesmerize.Widgets",
 +		_ => return None,
 +	})
 +}

@@ -19,6 +19,7 @@ SCALE = float(os.environ.get('SCALE', '1'))
 FILE = Path(os.environ['XDG_CONFIG_HOME']) / 'mesmerize/widgets.json'
 PROGRAM = [sys.executable, '-I', str(HERE.parent.parent / 'mesmerize-widgets')]
 place = Place(os.environ['XDG_RUNTIME_DIR'] + '/mesmerize-widgets/place')
+LEAST = tuple(json.loads((HERE.parent.parent.parent / 'eww/catalog.json').read_text())['widgets']['clock']['min'])
 bad = []
 pointer = subprocess.Popen([sys.executable, str(HERE / 'ptr.py')], stdin=subprocess.PIPE, text=True, bufsize=1)
 SW, SH = W / SCALE, H / SCALE       # the screen in the pixels widgets are counted in
@@ -181,14 +182,15 @@ def main():
     big = box('clock-1')
     check('dragged large, everything in it grows', place.sizes()['clock-1'], big[2:])
     drag('clock-1', 'se', -2000, -2000)
-    check('dragged small, it stops at its least size', box('clock-1')[2:], (180, 84))
-    check('  ... which the window can really be', place.sizes()['clock-1'], (180, 84))
+    check('dragged small, it stops at its least size', box('clock-1')[2:], LEAST)
+    check('  ... which the window can really be', place.sizes()['clock-1'], LEAST)
+    check('  ... with no text cut and none smaller than the system\'s', place.needs()['clock-1'][2], 0)
 
     was = FILE.read_text()
     drag('clock-1', 'move', 300, 200, 'key Escape', 'glide 100 100 .2')
     check('Escape takes the drag back', (FILE.read_text() == was, run('status')), (True, 'editing'))
     drag('clock-1', 'e', 300, 0, 'key Escape')
-    check('Escape takes a resize back, too', (FILE.read_text() == was, place.sizes()['clock-1']), (True, (180, 84)))
+    check('Escape takes a resize back, too', (FILE.read_text() == was, place.sizes()['clock-1']), (True, LEAST))
     do('hold Control_L', 'key z', 'let Control_L')
     check('Ctrl+Z goes one step back', box('clock-1')[2:], big[2:])
     press(editor, 'Undo')

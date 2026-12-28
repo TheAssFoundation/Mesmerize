@@ -3,7 +3,7 @@
   "widgets": {
     "clock": {
       "title": "Clock", "about": "Time and date, here or in another city",
-      "icon": "preferences-system-time-symbolic", "size": [300, 140], "min": [180, 84],
+      "icon": "preferences-system-time-symbolic", "size": [300, 140], "min": [240, 124],
       "settings": [
         {"key": "hours", "title": "Hours", "type": "choice", "options": [["24", "24 hours"], ["12", "12 hours"]], "default": "24"},
         {"key": "seconds", "title": "Seconds", "type": "switch", "default": false},
@@ -13,7 +13,7 @@
     },
     "analog": {
       "title": "Analog clock", "about": "A clock with hands",
-      "icon": "alarm-symbolic", "size": [240, 240], "min": [144, 144],
+      "icon": "alarm-symbolic", "size": [240, 240], "min": [232, 232],
       "settings": [
         {"key": "seconds", "title": "Second hand", "type": "switch", "default": true},
         {"key": "numbers", "title": "Hour marks", "type": "switch", "default": true},
@@ -22,14 +22,14 @@
     },
     "calendar": {
       "title": "Calendar", "about": "The month, to leaf through",
-      "icon": "x-office-calendar-symbolic", "size": [300, 280], "min": [180, 168],
+      "icon": "x-office-calendar-symbolic", "size": [300, 280], "min": [270, 256],
       "settings": [
         {"key": "monday", "title": "The week starts on", "type": "choice", "options": [[false, "Sunday"], [true, "Monday"]], "default": false}
       ]
     },
     "weather": {
       "title": "Weather", "about": "Now and the next four days",
-      "icon": "weather-few-clouds-symbolic", "size": [300, 240], "min": [180, 144],
+      "icon": "weather-few-clouds-symbolic", "size": [300, 260], "min": [280, 236],
       "settings": [
         {"key": "place", "title": "Place", "type": "place", "default": null},
         {"key": "unit", "title": "Degrees", "type": "choice", "options": [["auto", "As usual here"], ["c", "°C"], ["f", "°F"]], "default": "auto"},
@@ -38,7 +38,7 @@
     },
     "sky": {
       "title": "Sun and moon", "about": "Sunrise, sunset and the moon tonight",
-      "icon": "weather-clear-night-symbolic", "size": [300, 150], "min": [180, 90],
+      "icon": "weather-clear-night-symbolic", "size": [300, 160], "min": [260, 150],
       "settings": [
         {"key": "place", "title": "Place", "type": "place", "default": null},
         {"key": "hours", "title": "Hours", "type": "choice", "options": [["24", "24 hours"], ["12", "12 hours"]], "default": "24"}
@@ -46,7 +46,7 @@
     },
     "controls": {
       "title": "Quick controls", "about": "Network, Bluetooth, HDR, quiet, wallpaper, volume and the tray",
-      "icon": "preferences-system-symbolic", "size": [300, 300], "min": [180, 180], "many": false,
+      "icon": "preferences-system-symbolic", "size": [300, 304], "min": [290, 292], "many": false,
       "settings": [
         {"key": "network", "title": "Network", "type": "switch", "default": true},
         {"key": "bluetooth", "title": "Bluetooth", "type": "switch", "default": true},
@@ -60,7 +60,7 @@
     },
     "music": {
       "title": "Music player", "about": "What is playing; pause and skip",
-      "icon": "multimedia-player-symbolic", "size": [340, 140], "min": [204, 84],
+      "icon": "multimedia-player-symbolic", "size": [360, 144], "min": [340, 126],
       "settings": [
         {"key": "cover", "title": "Cover", "type": "switch", "default": true},
         {"key": "time", "title": "Position in the song", "type": "switch", "default": true}
@@ -68,11 +68,11 @@
     },
     "wallpaper": {
       "title": "Wallpaper videos", "about": "What is playing, next video, shuffle",
-      "icon": "video-x-generic-symbolic", "size": [300, 110], "min": [180, 66], "many": false
+      "icon": "video-x-generic-symbolic", "size": [310, 110], "min": [280, 84], "many": false
     },
     "system": {
       "title": "System monitor", "about": "Processor, graphics card and memory",
-      "icon": "computer-symbolic", "size": [340, 130], "min": [204, 78],
+      "icon": "computer-symbolic", "size": [380, 134], "min": [360, 122],
       "settings": [
         {"key": "cpu", "title": "Processor", "type": "switch", "default": true},
         {"key": "gpu", "title": "Graphics card", "type": "switch", "default": true},
@@ -82,15 +82,15 @@
     },
     "traffic": {
       "title": "Network speed", "about": "Down and up, the last minute",
-      "icon": "network-transmit-receive-symbolic", "size": [300, 130], "min": [180, 78]
+      "icon": "network-transmit-receive-symbolic", "size": [300, 130], "min": [260, 108]
     },
     "drives": {
       "title": "Drives", "about": "How full they are; a click opens one",
-      "icon": "drive-harddisk-symbolic", "size": [300, 170], "min": [180, 102]
+      "icon": "drive-harddisk-symbolic", "size": [300, 200], "min": [260, 190]
     },
     "shortcuts": {
       "title": "Shortcuts", "about": "Programs you pick, one click away",
-      "icon": "view-app-grid-symbolic", "size": [300, 100], "min": [180, 60],
+      "icon": "view-app-grid-symbolic", "size": [40, 110], "min": [32, 98], "each": ["apps", 72, 4],
       "settings": [
         {"key": "apps", "title": "Programs", "type": "apps", "default": []},
         {"key": "names", "title": "Names", "type": "switch", "default": true}
@@ -98,14 +98,14 @@
     },
     "games": {
       "title": "Recent games", "about": "Start what you played last on Steam",
-      "icon": "applications-games-symbolic", "size": [380, 190], "min": [228, 114],
+      "icon": "applications-games-symbolic", "size": [400, 190], "min": [384, 178],
       "settings": [
         {"key": "names", "title": "Names", "type": "switch", "default": true}
       ]
     },
     "timer": {
       "title": "Timer", "about": "Counts down and tells you",
-      "icon": "alarm-symbolic", "size": [300, 130], "min": [180, 78],
+      "icon": "alarm-symbolic", "size": [300, 130], "min": [280, 108],
       "settings": [
         {"key": "minutes", "title": "Minutes", "type": "choice", "options": [[5, "5"], [10, "10"], [25, "25"], [60, "60"]], "default": 25},
         {"key": "sound", "title": "Sound at the end", "type": "switch", "default": true}
@@ -113,14 +113,14 @@
     },
     "note": {
       "title": "Note", "about": "A few lines to remember",
-      "icon": "accessories-text-editor-symbolic", "size": [260, 180], "min": [156, 108],
+      "icon": "accessories-text-editor-symbolic", "size": [260, 180], "min": [160, 80],
       "settings": [
         {"key": "text", "title": "Text", "type": "text", "default": ""}
       ]
     },
     "photo": {
       "title": "Pictures", "about": "From a folder, one after the other",
-      "icon": "image-x-generic-symbolic", "size": [360, 240], "min": [144, 96],
+      "icon": "image-x-generic-symbolic", "size": [360, 240], "min": [180, 110],
       "settings": [
         {"key": "folder", "title": "Folder", "type": "folder", "default": ""},
         {"key": "minutes", "title": "A new one every", "type": "choice", "options": [[1, "minute"], [10, "10 min"], [60, "hour"], [1440, "day"]], "default": 10}
@@ -131,6 +131,6 @@
     {"kind": "clock", "anchor": "top right", "x": 40, "y": 40},
     {"kind": "calendar", "anchor": "top right", "x": 40, "y": 196},
     {"kind": "weather", "anchor": "top right", "x": 40, "y": 492},
-    {"kind": "controls", "anchor": "top right", "x": 40, "y": 748}
+    {"kind": "controls", "anchor": "top right", "x": 40, "y": 768}
   ]
 }

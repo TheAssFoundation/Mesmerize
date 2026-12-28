@@ -80,16 +80,6 @@ window.sheet, window.holder { background: none; }
 """
 
 
-def glass():
-    """Whether the compositor draws glass behind the panes. MESMERIZE_WIDGETS_GLASS=1 or 0 says so outright; left to
-    itself this goes by whether Mesmerize's glass settings are there."""
-    said = os.environ.get('MESMERIZE_WIDGETS_GLASS')
-    if said in ('0', '1'):
-        return said == '1'
-    home = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
-    return os.path.isdir(os.path.join(home, 'cosmic', 'net.mesmerize.Glass', 'v1'))
-
-
 def rounded(context, left, top, width, height, radius):
     radius = min(radius, width / 2, height / 2)
     context.new_sub_path()
@@ -724,7 +714,7 @@ class Editor:
     def __init__(self, session):
         self.session = session
         self.layout = session.layout()          # a file with a mistake in it stops here, before anything is shown
-        self.glass, self.held, self.past, self.kept, self.queued = glass(), None, [], None, None
+        self.glass, self.held, self.past, self.kept, self.queued = model.glass(), None, [], None, None
         style = Gtk.CssProvider()
         style.load_from_data(STYLE)
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
@@ -754,7 +744,7 @@ class Editor:
         return self.layout.seat(self.names)
 
     def kind(self, name):
-        return self.layout.catalog.kinds[self.layout.get(name).kind]
+        return self.layout.kind(self.layout.get(name))
 
     # undo
     def before(self):

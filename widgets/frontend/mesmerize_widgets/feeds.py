@@ -29,7 +29,7 @@ import gi
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
-from .model import Layout, Problem, scale  # noqa: E402
+from .model import Layout, Problem, glass, scale  # noqa: E402
 
 HOME = Path.home()
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or HOME / '.config')
@@ -174,14 +174,19 @@ class Feed:
         pass
 
 
+def breakable(text):
+    """Very long words get places where a line may end (a space of no width), so that none runs over the edge."""
+    return re.sub(r'\S{13,}', lambda word: '\u200b'.join(re.findall('.{1,12}', word[0])), text)
+
+
 class Settings(Feed):
     """The settings of every widget, and how large it is drawn."""
     name = 'set'
 
     def value(self):
         layout = self.server.layout
-        return {widget.id: {**layout.settings_of(widget),
-                            'scale': round(scale(widget, layout.catalog.kinds[widget.kind]), 3)}
+        return {widget.id: {**{key: breakable(value) if key == 'text' else value for key, value in layout.settings_of(widget).items()},
+                            'scale': round(scale(widget, layout.kind(widget)), 3), 'solid': not glass()}
                 for widget in layout.known()}
 
 
@@ -647,7 +652,8 @@ class Music(Feed):
 
         def minutes(length):
             seconds = int(length) // 1_000_000
-            return f'{seconds // 60}:{seconds % 60:02}'
+            hours, minutes = divmod(seconds // 60, 60)
+            return f'{hours}h{minutes:02}' if hours else f'{minutes}:{seconds % 60:02}'
         return {'there': bool(name), 'plays': plays, 'title': str(track.get('xesam:title') or ('Nothing is playing' if not name else 'Unknown')),
                 'artist': ', '.join(track.get('xesam:artist') or []) or str(track.get('xesam:album') or ''),
                 'cover': self.cover(track.get('mpris:artUrl')), 'part': round(100 * at / long, 1) if long > 0 else 0,

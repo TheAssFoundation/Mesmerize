@@ -7,12 +7,13 @@ Without that module everything still works, with the blink.
 import fcntl
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
 import time
 
-from .model import FONT, Problem, scale
+from .model import FONT, SMALLEST, Problem, scale
 
 PATIENCE = 20       # seconds one eww command may take
 
@@ -22,9 +23,31 @@ class Eww:
 
     def __init__(self, config, program=None):
         self.config, self.program = config, program or os.environ.get('EWW', 'eww')
+        self.ours = False       # started by this program, which starts it again itself when it ends
 
     def run(self, *arguments):
-        """Run one eww command. Gives (exit status, what it printed).
+        """Run one eww command and see it through. Gives (exit status, what it printed).
+
+        eww gives its daemon a tenth of a second to answer. When that is not enough (many widgets opening on a busy
+        computer) `eww open` takes the daemon for dead, throws its socket away and starts a second one, whose widgets
+        nobody can move. --no-daemonize keeps it from that; here it is asked again until it has answered.
+        """
+        if arguments[0] in ('daemon', 'ping', 'kill'):
+            return self._run(*arguments)
+        status, text = 1, ''
+        for turn in range(6):
+            status, text = self._run('--no-daemonize', *arguments)
+            if not status or not re.search('to (server|daemon)', text):
+                break
+            time.sleep(0.1 * turn)
+            if arguments[0] == 'open' and arguments[arguments.index('--id') + 1] in self.active():
+                return 0, ''        # it was only late with its answer
+            if turn == 2 and arguments[0] == 'open' and not self.ours and self._run('ping')[0]:
+                self._run('daemon')
+        return status, text
+
+    def _run(self, *arguments):
+        """Run one eww command as it is.
 
         The output goes to a file, not a pipe: `eww open` starts the daemon when none is running, the daemon keeps
         what it was given as output, and a pipe would then never close.
@@ -80,19 +103,43 @@ class Place:
 
     def sizes(self):
         """How large the widgets really are: {name: (width, height)}. Empty when the module is not there."""
+        return self._ask('list')
+
+    def needs(self):
+        """The least each widget's content can be drawn in at the text size it has now, and how many of its texts are cut
+        with dots: {name: (width, height, cut)}."""
+        return self._ask('need')
+
+    def _ask(self, what):
         own = f'{self.path}.{os.getpid()}'
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as line:
                 line.bind(own)
                 line.settimeout(1)
-                line.sendto(b'list', self.path)
+                line.sendto(what.encode(), self.path)
                 rows = [row.split() for row in line.recv(65536).decode().splitlines()]
-            return {row[0]: (int(row[1]), int(row[2])) for row in rows}
+            return {row[0]: tuple(map(int, row[1:])) for row in rows}
         except OSError:
             return {}
         finally:
             if os.path.exists(own):
                 os.remove(own)
+
+
+def text():
+    """How large the system's own text is, 1 being SMALLEST pixels: the widgets' text is never smaller than that."""
+    said = os.environ.get('MESMERIZE_WIDGETS_TEXT')
+    if said:
+        return max(0.5, min(4, float(said) / SMALLEST))
+    from gi.repository import Gio
+    name = 'org.gnome.desktop.interface'
+    source = Gio.SettingsSchemaSource.get_default()
+    if not source or not source.lookup(name, True):
+        return 1
+    settings = Gio.Settings.new(name)
+    points = re.search(r'([\d.]+)\s*$', settings.get_string('font-name'))
+    pixels = float(points[1]) * 96 / 72 * settings.get_double('text-scaling-factor') if points else SMALLEST
+    return max(0.5, min(4, pixels / SMALLEST))
 
 
 def sizes():
@@ -179,7 +226,7 @@ def apply(eww, place, layout, state, names, force=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         applied = _remembered(state)
         large = dict(enumerate(sizes()))
-        wanted = [spec(widget, layout.catalog.kinds[widget.kind], seats[widget.id], large.get(seats[widget.id]))
+        wanted = [spec(widget, layout.kind(widget), seats[widget.id], large.get(seats[widget.id]))
                   for widget in known if widget.id in seats]
         for step, what in plan(wanted, eww.active(), applied, force):
             if step == 'close':

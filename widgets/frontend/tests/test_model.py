@@ -50,7 +50,7 @@ class Files(unittest.TestCase):
         kinds = catalog().kinds
         self.assertEqual(list(kinds), ['clock', 'controls'])
         self.assertEqual(kinds['clock'],
-                         Kind('clock', 'Clock', 'The time and the date', (300, 140), (200, 100), 'both', True))
+                         Kind('clock', 'Clock', 'The time and the date', (300, 140), (200, 100), 'both', True, need=(200, 100)))
         self.assertEqual(kinds['controls'].resize, 'width')
         self.assertFalse(kinds['controls'].many)
 
@@ -240,8 +240,34 @@ class Places(unittest.TestCase):
         other = (900, 100, 300, 100)
         self.assertEqual(model.Drag(start, 'e', 0, 0).to(80, 0, AREA, kinds['clock'], [other]), ((500, 400, 384, 200), [(0, 884)]))
 
+    def test_no_text_is_smaller_than_the_systems(self):
+        """However it is dragged: at the least size the text is as large as the system's, and that size follows the system."""
+        data = {'version': 1, 'widgets': {'clock': {'size': [300, 140], 'min': [200, 100]}}}
+        for text in (0.8, 1, 1.3, 2):
+            kind = Catalog.from_data(data, 'x', text).kinds['clock']
+            box, _ = model.stretch((0, 0, 900, 900), 'se', -5000, -5000, [], (1920, 1080), kind)
+            self.assertGreaterEqual(model.scale(Widget('a', 'clock', 0, 'top left', *box), kind), text)
+            self.assertGreaterEqual(kind.size, kind.min)
+
+    def test_a_widget_from_before_is_made_readable(self):
+        data = {'version': 1, 'widgets': {'clock': {'size': [300, 140], 'min': [200, 100]}}}
+        layout = Layout('x', Catalog.from_data(data, 'x', 2), [Widget('a', 'clock', 0, 'top left', 0, 0, 90, 500)])
+        layout.hold(layout.widgets[0])
+        self.assertEqual((layout.widgets[0].w, layout.widgets[0].h), (400, 500))
+
+    def test_more_shortcuts_take_more_room(self):
+        data = {'version': 1, 'widgets': {'keys': {'size': [40, 100], 'min': [30, 90], 'each': ['apps', 70, 4], 'settings': [
+            {'key': 'apps', 'title': 'Programs', 'type': 'apps', 'default': []}]}}}
+        layout = Layout('x', Catalog.from_data(data, 'x'), [])
+        widget = layout.add('keys', 0, (0, 0))
+        self.assertEqual((widget.w, widget.h), (320, 100))
+        layout.set(widget, 'apps', list('abcdef'))
+        self.assertEqual(widget.w, 450)
+        layout.set(widget, 'apps', ['a'])
+        self.assertEqual((widget.w, layout.kind(widget).min), (450, (100, 90)))
+
     def test_everything_in_a_widget_grows_with_its_smaller_side(self):
-        clock = catalog().kinds['clock']
+        clock = catalog({'version': 1, 'widgets': {'clock': {'size': [300, 140]}}}).kinds['clock']
         self.assertEqual(model.scale(Widget('a', 'clock', 0, 'top left', 0, 0, 600, 280), clock), 2)
         self.assertEqual(model.scale(Widget('a', 'clock', 0, 'top left', 0, 0, 900, 140), clock), 1)
 
@@ -298,6 +324,41 @@ class Shipped(unittest.TestCase):
                 self.assertIn(one['type'], ('switch', 'choice', 'text', 'place', 'zone', 'folder', 'apps'), kind.name)
                 if one['type'] == 'choice':
                     self.assertIn(one['default'], [value for value, _words in one['options']], (kind.name, one['key']))
+
+
+class Room(unittest.TestCase):
+    """Text made larger makes widgets grow; they then make room for each other."""
+
+    def layout(self, text, *boxes):
+        catalog = Catalog.from_data({'version': 1, 'widgets': {'card': {'size': [200, 100], 'min': [200, 100]}}}, 'catalog.json', text)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'widgets.json')
+            with open(path, 'w') as file:
+                json.dump({'version': 1, 'widgets': [dict(id=f'card-{n}', kind='card', screen=0, anchor=anchor, x=x, y=y, w=w, h=h)
+                                                     for n, (anchor, x, y, w, h) in enumerate(boxes)]}, file)
+            layout = Layout.load(path, catalog)
+        layout.make_room({widget.id: 0 for widget in layout.widgets}, [(1920, 1080)])
+        return layout, [model.box_of(widget, (1920, 1080)) for widget in layout.widgets]
+
+    def apart(self, boxes):
+        return not any(model._overlap(one, other) for n, one in enumerate(boxes) for other in boxes[:n])
+
+    def test_a_column_that_grows_stays_free_of_itself(self):
+        column = [('top right', 28, 36 + n * 116, 200, 100) for n in range(4)]
+        self.assertEqual(self.layout(1, *column)[1], [(1692, 36 + n * 116, 200, 100) for n in range(4)], 'nothing grew, nothing moved')
+        _layout, boxes = self.layout(1.5, *column)
+        self.assertEqual({box[2:] for box in boxes}, {(300, 150)})
+        self.assertTrue(self.apart(boxes), boxes)
+        self.assertEqual([box[1] for box in boxes], [36, 202, 368, 534])
+
+    def test_a_full_screen_of_widgets_finds_places(self):
+        _layout, boxes = self.layout(2, *(('top left', 16 + n % 4 * 216, 16 + n // 4 * 116, 200, 100) for n in range(12)))
+        self.assertTrue(self.apart(boxes), boxes)
+        self.assertTrue(all(box == model.fit(box, (1920, 1080)) for box in boxes))
+
+    def test_what_was_put_on_another_on_purpose_stays_there(self):
+        _layout, boxes = self.layout(1.5, ('top left', 100, 100, 200, 100), ('top left', 150, 150, 200, 100))
+        self.assertEqual([box[:2] for box in boxes], [(100, 100), (150, 150)])
 
 
 if __name__ == '__main__':

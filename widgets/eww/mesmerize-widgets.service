@@ -2,12 +2,18 @@
 Description=Mesmerize desktop widgets
 PartOf=graphical-session.target
 After=graphical-session.target
+ConditionEnvironment=!MESMERIZE_SAFE_MODE
+StartLimitIntervalSec=120
+StartLimitBurst=10
 
 [Service]
+# On Mesmerize the session starts and protects the widgets itself (Settings, Process protection): then this does nothing.
+ExecCondition=/bin/sh -c '! /usr/bin/mesmerize-widgets protected'
 # starts eww and feeds it; ends when either does, and starts both again
 ExecStart=/usr/bin/mesmerize-widgets watch
-Restart=on-failure
-RestartSec=3
+Restart=always
+RestartSec=2
+ManagedOOMPreference=omit
 Slice=app.slice
 
 [Install]
