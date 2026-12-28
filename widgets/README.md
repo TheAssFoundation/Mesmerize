@@ -23,7 +23,7 @@ with your session.
 
 ## What works where
 
-Any Wayland compositor with layer-shell. Used daily on COSMIC; tested on Sway, also with two screens. On the
+Any Wayland compositor with layer-shell. In use on COSMIC; tested on Sway, also with two screens. On the
 [Mesmerize](https://github.com/TheAssFoundation/Mesmerize) desktop the compositor draws glass behind the cards; elsewhere they are dark and
 see-through (`MESMERIZE_WIDGETS_GLASS=1` leaves that away). The buttons for HDR, quiet, moving wallpaper and settings are for COSMIC and
 Mesmerize, and hide where those programs are missing. Not for X11.
