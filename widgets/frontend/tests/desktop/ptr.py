@@ -20,7 +20,7 @@ for l in sys.stdin:
     elif w[0]=='let': key(w[1],0)
     elif w[0]=='type':
         for ch in l.strip()[5:]:
-            n={' ':'space',',':'comma','.':'period'}.get(ch,ch)
+            n={' ':'space',',':'comma','.':'period','-':'minus'}.get(ch,ch)
             if ch.isupper(): key('Shift_L',1)
             key(n,1);key(n,0)
             if ch.isupper(): key('Shift_L',0)

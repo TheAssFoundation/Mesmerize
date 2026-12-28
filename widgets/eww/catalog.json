@@ -55,7 +55,8 @@
         {"key": "wallpaper", "title": "Wallpaper", "type": "switch", "default": true},
         {"key": "settings", "title": "Settings", "type": "switch", "default": true},
         {"key": "volume", "title": "Volume", "type": "switch", "default": true},
-        {"key": "tray", "title": "Tray", "type": "switch", "default": true}
+        {"key": "tray", "title": "Tray", "type": "switch", "default": true},
+        {"key": "outputs", "title": "Names for the sound outputs", "type": "outputs", "default": {}}
       ]
     },
     "music": {

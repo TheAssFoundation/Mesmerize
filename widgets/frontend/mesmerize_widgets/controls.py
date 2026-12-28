@@ -1,5 +1,6 @@
 """Quick controls: network, Bluetooth, HDR, quiet, wallpaper, volume. Nothing is polled: PipeWire, BlueZ, NetworkManager,
 Flux and the settings files report changes."""
+import json
 import os
 import re
 import shutil
@@ -14,14 +15,37 @@ HDR = CONFIG / "cosmic/com.system76.CosmicComp/v1/hdr_outputs"
 SINK = os.environ.get("CONTROLS_SINK", "@DEFAULT_AUDIO_SINK@")
 
 
+def current():
+    """(PipeWire's fixed name for the output in use, the name people read)"""
+    text = output("wpctl", "inspect", SINK)
+    fixed, name = (re.search(rf'node\.{key} = "(.*)"', text) for key in ("name", "description"))
+    return fixed[1] if fixed else "", line(name[1]) if name else "No output"
+
+
+def outputs():
+    """Every sound output there is now: {PipeWire's fixed name: the name people read}."""
+    try:
+        found = {one["name"]: line(one.get("description") or one["name"]) for one in json.loads(output("pactl", "--format=json", "list", "sinks"))}
+    except (ValueError, KeyError, TypeError):
+        found = {}
+    fixed, name = current()
+    return {**({fixed: name} if fixed else {}), **found}
+
+
+def called(fixed, name, labels):
+    """What the widget shows for an output: the person's own label for it, else the name the system reports."""
+    label = labels.get(fixed) if isinstance(labels, dict) else None
+    return line(label) if isinstance(label, str) and label.strip() else name
+
+
 def audio():
     text = output("wpctl", "get-volume", SINK)
     found = re.search(r"([\d.]+)", text)
-    name = re.search(r'node\.description = "(.*)"', output("wpctl", "inspect", SINK))
+    fixed, name = current()
     volume = round(float(found[1]) * 100) if found else 0
     muted = "MUTED" in text or not found
     level = "muted" if muted or not volume else "low" if volume < 34 else "medium" if volume < 67 else "high"
-    return {"volume": volume, "muted": muted, "output": line(name[1]) if name else "No output",
+    return {"volume": volume, "muted": muted, "output": name, "output_id": fixed,
             "volume_icon": f"audio-volume-{level}-symbolic"}
 
 
@@ -144,7 +168,8 @@ class Controls(Feed):
     def value(self):
         while self.stale:
             self.state.update(self.PARTS[self.stale.pop()]())
-        return self.state
+        labels = next((chosen.get("outputs") for _name, chosen in self.mine()), None)       # there is only one of these widgets
+        return {**self.state, "output": called(self.state.get("output_id"), self.state.get("output", ""), labels)}
 
     def do(self, name, what, *rest):
         if what == "vol" and rest:

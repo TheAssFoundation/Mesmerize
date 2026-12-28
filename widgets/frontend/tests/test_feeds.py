@@ -34,6 +34,22 @@ class Feeds(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
 
+    def test_a_label_for_a_sound_output(self):
+        from mesmerize_widgets import controls
+        said = '  * node.description = "Navi 48 HDMI/DP Audio Controller"\n    node.name = "hdmi"\n    device.profile.name = "x"\n'
+        with mock.patch.object(controls, 'output', lambda *command, **_: said if 'inspect' in command else 'Volume: 0.40'):
+            def shown(labels):
+                one = controls.Controls(Server(self.folder, 'controls', outputs=labels))
+                one.state, one.stale = {}, {'audio'}
+                return one.value()['output']
+            self.assertEqual(shown({'hdmi': 'TV - HDMI'}), 'TV - HDMI')
+            for labels in ({}, {'usb': 'Headphones'}, {'hdmi': '  '}, {'hdmi': 5}, 'nonsense', None):
+                self.assertEqual(shown(labels), 'Navi 48 HDMI/DP Audio Controller')
+            self.assertEqual(controls.outputs(), {'hdmi': 'Navi 48 HDMI/DP Audio Controller'})      # pactl said nothing useful
+        both = '[{"name": "hdmi", "description": "Navi"}, {"name": "usb", "description": "Headset"}]'
+        with mock.patch.object(controls, 'output', lambda *command, **_: both if 'pactl' in command else ''):
+            self.assertEqual(controls.outputs(), {'hdmi': 'Navi', 'usb': 'Headset'})
+
     def feed(self, sort, *kinds, **settings):
         one = sort(Server(self.folder, *kinds, **settings))
         one.begin()

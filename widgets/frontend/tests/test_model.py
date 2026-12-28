@@ -321,7 +321,7 @@ class Shipped(unittest.TestCase):
         for kind in shipped.kinds.values():
             self.assertIn(f'(defwindow {kind.name} [id]', windows)
             for one in kind.settings:
-                self.assertIn(one['type'], ('switch', 'choice', 'text', 'place', 'zone', 'folder', 'apps'), kind.name)
+                self.assertIn(one['type'], ('switch', 'choice', 'text', 'place', 'zone', 'folder', 'apps', 'outputs'), kind.name)
                 if one['type'] == 'choice':
                     self.assertIn(one['default'], [value for value, _words in one['options']], (kind.name, one['key']))
 

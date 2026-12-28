@@ -40,7 +40,9 @@ its content scrolls, both ways. No card leaves the screen or lies on another, un
 
 **Long names.** A name from outside (song, artist, speakers, game, drive) ends in dots where its room ends. That is GTK's own cut, by drawn
 width: `:limit-width 24` is the width of about 24 average letters, so fewer W's or Japanese signs. The text under the pointer shows up to
-200 letters of it (`feeds.line`). A note wraps, breaks long words (`feeds.breakable`) and scrolls.
+200 letters of it (`feeds.line`). A person can also give each sound output a
+label of their own in the settings of Quick controls (`outputs` in the layout file, by PipeWire's `node.name`); nothing is renamed in the
+system, and an output without one shows the name it reports. A note wraps, breaks long words (`feeds.breakable`) and scrolls.
 
 **What keeps it going.** On Mesmerize the session starts and protects `watch` (Settings, Process protection); elsewhere the systemd unit
 does. `watch` ends when eww ends, when eww stops answering for a minute, or when it hangs itself (it then says where), and takes eww with
@@ -57,6 +59,7 @@ something that changes, a `Feed` in `feeds.py`. All sizes in `em`; the content h
 python3 -m unittest discover -s tests                              # no screen needed
 tests/desktop/bench.sh OUT tests/desktop/run.sh                    # edit mode on an invisible Mesmerize desktop, with a real pointer (SCALE=1.5)
 tests/desktop/bench.sh OUT tests/desktop/run.sh load               # what they cost at rest; "film" makes the video
+tests/desktop/bench.sh OUT tests/desktop/run.sh outputs            # a label for a sound output
 tests/desktop/bench.sh OUT tests/desktop/run.sh switches           # every switch in the settings changes the picture
 LONG=1 tests/desktop/bench.sh OUT tests/desktop/needs.sh           # least sizes with the longest words (MESMERIZE_WIDGETS_TEXT=28 W=3840 H=2160: large text; LONG=W|cjk|emoji|arabic|zalgo: walls of those)
 tests/desktop/bench.sh OUT tests/desktop/text.sh                   # the system's text made larger and back while they run

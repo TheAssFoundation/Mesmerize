@@ -418,6 +418,8 @@ class Screen:
                 buffer.connect('changed', lambda buffer, key=key: choose(key, buffer.get_text(*buffer.get_bounds(), False)[:4000]))
                 rows.pack_start(holder, False, False, 0)
                 paper.grab_focus()
+            elif kind_of == 'outputs':
+                self.outputs(rows, one['title'], now[key], lambda value, key=key: choose(key, value))
             elif kind_of == 'apps':
                 self.applications(rows, one['title'], now[key], lambda value, key=key: choose(key, value))
             else:
@@ -489,6 +491,31 @@ class Screen:
         words.pack_start(text(hint + ' to change it.', 'about'), False, False, 0)
         rows.pack_start(words, False, False, 0)
         rows.pack_start(finder.widget, False, False, 0)
+
+    def outputs(self, rows, title, now, chosen):
+        """A label of one's own for each sound output. Only the widget shows it; the system's name stays."""
+        from .controls import outputs
+        labels = dict(now) if isinstance(now, dict) else {}
+        there = outputs()
+        rows.pack_start(text(title), False, False, 0)
+        rows.pack_start(text('Only shown in this widget.', 'about'), False, False, 0)
+
+        def typed(entry, fixed):
+            words = entry.get_text().strip()
+            if words:
+                labels[fixed] = words
+            else:
+                labels.pop(fixed, None)
+            chosen(dict(labels))
+        for fixed, name in {**{fixed: f'{fixed} (not connected)' for fixed in labels if fixed not in there}, **there}.items():
+            line, own = box(spacing=4), labels.get(fixed)
+            about = text(name, 'about', max_width_chars=30)
+            about.set_tooltip_text(name)
+            entry = Gtk.Entry(text=own if isinstance(own, str) else '', placeholder_text='Its own name', max_length=60)
+            entry.connect('changed', typed, fixed)
+            line.pack_start(about, False, False, 0)
+            line.pack_start(entry, False, False, 0)
+            rows.pack_start(line, False, False, 0)
 
     def applications(self, rows, title, now, chosen):
         from .feeds import application, usual_applications

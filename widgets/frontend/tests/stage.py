@@ -51,8 +51,9 @@ for number, (name, colours) in enumerate({(WALL if WALL else 'The Extraordinaril
 tools = folder / 'bin'
 tools.mkdir(exist_ok=True)
 SPEAKERS = WALL if WALL else 'Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 3) [Beyond TV]' if LONG else 'Test speakers'
-for name, text in {'wpctl': 'case $1 in get-volume) echo "Volume: ${VOLUME:-0.42}";; inspect) echo "  node.description = \\"{SPEAKERS}\\"";; *) echo "$@" >> "$STAGE/did";; esac',
-                   'pactl': 'exec sleep 1000', 'systemctl': 'echo "systemctl $@" >> "$STAGE/did"; echo active',
+(folder / 'sinks').write_text(json.dumps([{'name': 'test.speakers', 'description': SPEAKERS}, {'name': 'test.headphones', 'description': 'Test headphones'}]))
+for name, text in {'wpctl': 'case $1 in get-volume) echo "Volume: ${VOLUME:-0.42}";; inspect) if [ -e "$STAGE/headphones" ]; then echo "  * node.description = \\"Test headphones\\""; echo "  * node.name = \\"test.headphones\\""; else echo "  * node.description = \\"{SPEAKERS}\\""; echo "  * node.name = \\"test.speakers\\""; fi;; *) echo "$@" >> "$STAGE/did";; esac',
+                   'pactl': '[ "$1" = subscribe ] && exec sleep 1000; cat "$STAGE/sinks"', 'systemctl': 'echo "systemctl $@" >> "$STAGE/did"; echo active',
                    'notify-send': 'echo "notify-send $@" >> "$STAGE/did"', 'steam': 'echo "steam $@" >> "$STAGE/did"',
                    'cosmic-settings': 'echo "cosmic-settings $@" >> "$STAGE/did"', 'cosmic-hdr': 'echo "cosmic-hdr $@" >> "$STAGE/did"'}.items():
     (tools / name).write_text('#!/bin/bash\n' + text.replace('{SPEAKERS}', SPEAKERS) + '\n')
