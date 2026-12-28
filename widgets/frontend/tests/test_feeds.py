@@ -50,6 +50,37 @@ class Feeds(unittest.TestCase):
         with mock.patch.object(controls, 'output', lambda *command, **_: both if 'pactl' in command else ''):
             self.assertEqual(controls.outputs(), {'hdmi': 'Navi', 'usb': 'Headset'})
 
+    def test_shortcuts_left_empty_stay_empty(self):
+        with mock.patch.object(feeds, 'usual_applications', lambda: ['a', 'b']), \
+                mock.patch.object(feeds, 'application', lambda name: {'id': name, 'name': name, 'icon': 'x'}):
+            def shown(**settings):
+                return [one['id'] for one in feeds.Shortcuts(Server(self.folder, 'shortcuts', **settings)).value()['shortcuts-1']]
+            self.assertEqual(shown(), ['a', 'b'])
+            self.assertEqual(shown(apps=[]), [])
+            self.assertEqual(shown(apps=['c']), ['c'])
+        layout = Server(self.folder, 'shortcuts').layout
+        layout.set(layout.widgets[0], 'apps', [])
+        self.assertEqual(layout.widgets[0].settings, {'apps': []})
+
+    def test_a_started_program_outlives_what_started_it(self):
+        """With the real systemd, where there is one: `gio launch` is gone at once, the program must not go with it."""
+        started = []
+        with mock.patch.dict(os.environ), mock.patch.object(feeds.shutil, 'which', lambda _name: '/usr/bin/systemd-run'), \
+                mock.patch.object(feeds.subprocess, 'Popen', lambda command, **_: started.append(command)):
+            os.environ.pop('MESMERIZE_WIDGETS_TEST', None)
+            feeds.launch('gio', 'launch', 'x.desktop')
+        self.assertIn('--scope', started[0][:started[0].index('--')])
+        if os.system('systemctl --user is-active --quiet default.target 2>/dev/null'):
+            self.skipTest('no systemd session here')
+        mark, script = Path(self.folder) / 'mark', Path(self.folder) / 'child'
+        script.write_text(f'#!/bin/sh\n(sleep 1; echo yes > {mark}) &\n')
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ):
+            os.environ.pop('MESMERIZE_WIDGETS_TEST', None)
+            feeds.launch(str(script))
+            time.sleep(2.5)
+        self.assertTrue(mark.exists())
+
     def feed(self, sort, *kinds, **settings):
         one = sort(Server(self.folder, *kinds, **settings))
         one.begin()

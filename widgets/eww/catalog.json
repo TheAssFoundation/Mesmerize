@@ -93,7 +93,7 @@
       "title": "Shortcuts", "about": "Programs you pick, one click away",
       "icon": "view-app-grid-symbolic", "size": [40, 110], "min": [32, 98], "each": ["apps", 72, 4],
       "settings": [
-        {"key": "apps", "title": "Programs", "type": "apps", "default": []},
+        {"key": "apps", "title": "Programs", "type": "apps", "default": null},
         {"key": "names", "title": "Names", "type": "switch", "default": true}
       ]
     },

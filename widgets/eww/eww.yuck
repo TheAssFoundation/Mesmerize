@@ -238,7 +238,8 @@
 (defwindow shortcuts [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "300px" :height "100px" :anchor "top right")
   (card :id id :kind "shortcuts"
-    (box :space-evenly true
+    (label :class "quiet" :wrap true :visible {arraylength(shortcuts[id] ?: "[]") == 0} :text "Empty. Its programs are in its settings.")
+    (box :space-evenly true :visible {arraylength(shortcuts[id] ?: "[]") > 0}
       (for app in {shortcuts[id] ?: "[]"}
         (button :class "app" :timeout "2s" :tooltip {app.name} :onclick "\"$MESMERIZE_WIDGETS_FEED\" do shortcuts ${id} start '${app.id}'"
           (box :orientation "v" :space-evenly false

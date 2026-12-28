@@ -1,7 +1,7 @@
 # Mesmerize's desktop widgets and their edit mode: right-click the desktop, "Edit widgets" (that entry is in mesmerize-cosmic-files).
 # The widgets are drawn by a stock eww; the source is widgets/ of the Mesmerize repository.
 pkgname=mesmerize-widgets
-pkgver=0.6.1
+pkgver=0.6.2
 pkgrel=1
 pkgdesc='Mesmerize: desktop widgets you drag, resize and set up with the mouse (drawn by eww)'
 arch=(x86_64)
