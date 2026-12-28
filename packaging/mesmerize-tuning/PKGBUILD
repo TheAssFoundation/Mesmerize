@@ -1,7 +1,7 @@
 # System settings for Mesmerize on plain Arch; values after CachyOS-Settings, see README.md.
 pkgname=mesmerize-tuning
 pkgver=0.2.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Mesmerize: compressed swap, memory, disk, game and audio settings'
 arch=('any')
 url='https://github.com/TheAssFoundation/Mesmerize'
@@ -34,6 +34,13 @@ package() {
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/NetworkManager/conf.d/mesmerize-dns.conf" <<< $'[main]\ndns=systemd-resolved'
   install -Dm644 /dev/stdin "$pkgdir/etc/security/limits.d/20-mesmerize-audio.conf" <<< $'@audio - rtprio 99\n@audio - nice -11'
   # Steam at login: into the tray, no window (the unit systemd makes from Steam's own autostart entry)
-  install -Dm644 /dev/stdin "$s/user/app-steam@autostart.service.d/10-mesmerize-silent.conf" <<< $'[Service]\nExecStart=\nExecStart=/usr/bin/steam -silent'
+  # Steam leaves ~/.steam/steam.pipe behind; its starter then calls a Steam that is not there and logs an error. A pipe that
+  # nobody reads goes first (Steam makes a new one); one that a running Steam reads stays.
+  install -Dm644 /dev/stdin "$s/user/app-steam@autostart.service.d/10-mesmerize-silent.conf" <<'EOF'
+[Service]
+ExecStartPre=-/usr/bin/sh -c 'p=$$HOME/.steam/steam.pipe; [ ! -p "$$p" ] || dd if=/dev/null of="$$p" oflag=nonblock status=none 2>/dev/null || rm -f "$$p"'
+ExecStart=
+ExecStart=/usr/bin/steam -silent
+EOF
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }
