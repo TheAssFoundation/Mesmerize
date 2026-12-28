@@ -1,0 +1,184 @@
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 2a191a5..7ca26fd 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -373,6 +373,9 @@ live-wallpaper-autostart = Start at login
+ live-wallpaper-restart = Restart shuffle
+ live-wallpaper-folder = Open video folder...
+ 
++## Mesmerize: desktop widgets
++edit-widgets = Edit widgets
++
+ # Menu
+ 
+ ## File
+diff --git a/src/app.rs b/src/app.rs
+index 17d80ee..37c85c5 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -151,6 +151,7 @@ pub enum Action {
+     Delete,
+     EditHistory,
+     EditLocation,
++    EditWidgets,
+     Eject,
+     EmptyTrash,
+     #[cfg(feature = "desktop")]
+@@ -232,6 +233,7 @@ impl Action {
+             Self::DesktopViewOptions => Message::DesktopViewOptions,
+             Self::EditHistory => Message::ToggleContextPage(ContextPage::EditHistory),
+             Self::EditLocation => Message::TabMessage(entity_opt, tab::Message::EditLocationEnable),
++            Self::EditWidgets => Message::EditWidgets,
+             Self::Eject => Message::Eject,
+             Self::EmptyTrash => Message::TabMessage(None, tab::Message::EmptyTrash),
+             Self::ExtractHere => Message::ExtractHere(entity_opt),
+@@ -369,6 +371,7 @@ pub enum Message {
+     DesktopDialogs(bool),
+     DialogCancel,
+     DialogComplete,
++    EditWidgets,
+     Eject,
+     FileDialogMessage(DialogMessage),
+     DialogPush(DialogPage, Option<widget::Id>),
+@@ -3049,6 +3052,16 @@ impl Application for App {
+                     return self.update(Message::KronRefresh);
+                 }
+             },
++            Message::EditWidgets => {
++                // Mesmerize: the desktop widgets' edit mode. The entry is only in the menu while the program is there.
++                if let Some(program) = crate::widgets::program() {
++                    let mut command = process::Command::new(&program);
++                    command.arg("edit");
++                    if let Err(err) = spawn_detached(&mut command) {
++                        log::warn!("failed to run {} edit: {err}", program.display());
++                    }
++                }
++            }
+             Message::Delete(entity_opt) => {
+                 let entity = entity_opt.unwrap_or_else(|| self.tab_model.active());
+                 if let Some(tab) = self.tab_model.data::<Tab>(entity) {
+diff --git a/src/lib.rs b/src/lib.rs
+index 9e44058..135ca74 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -40,6 +40,7 @@ pub mod tab;
+ mod thumbnail_cacher;
+ mod thumbnailer;
+ pub(crate) mod trash;
++mod widgets;
+ mod zoom;
+ 
+ pub(crate) type FxOrderMap<K, V> = ordermap::OrderMap<K, V, rustc_hash::FxBuildHasher>;
+diff --git a/src/menu.rs b/src/menu.rs
+index 82b143f..2669d1b 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -360,6 +360,10 @@ pub fn context_menu(
+                     if let Some(item) = live_wallpaper_menu(&crate::kron::snapshot()) {
+                         children.push(item);
+                     }
++                    // Mesmerize: the desktop widgets' edit mode, where it is installed.
++                    if crate::widgets::program().is_some() {
++                        children.push(menu_item(fl!("edit-widgets"), Action::EditWidgets));
++                    }
+                     children.push(menu_item(
+                         fl!("desktop-appearance"),
+                         Action::CosmicSettingsDesktop,
+diff --git a/src/widgets.rs b/src/widgets.rs
+new file mode 100644
+index 0000000..f1c97f0
+--- /dev/null
++++ b/src/widgets.rs
+@@ -0,0 +1,92 @@
++// Mesmerize: "Edit widgets" in the desktop's right-click menu.
++//
++// The desktop widgets are eww windows, and `mesmerize-widgets edit` is their edit mode (drag, resize, add, remove).
++// The menu entry is there when that program is, and starts it.
++
++use std::env;
++use std::path::PathBuf;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++const PROGRAM: &str = "mesmerize-widgets";
++
++/// How long one look for the program is trusted. The menu is built again on every redraw; the disk is not asked each time.
++const TRUST: Duration = Duration::from_secs(5);
++
++/// The program in the first of these folders that has it: a file of that name that may be run.
++fn find_in(folders: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
++    use std::os::unix::fs::PermissionsExt;
++    folders
++        .into_iter()
++        .map(|folder| folder.join(PROGRAM))
++        .find(|file| {
++            file.metadata()
++                .is_ok_and(|about| about.is_file() && about.permissions().mode() & 0o111 != 0)
++        })
++}
++
++/// Where the widgets' program is: on PATH, or in ~/.local/bin, which the desktop's own PATH often lacks.
++/// None when it is not installed; the menu entry is left out then.
++pub fn program() -> Option<PathBuf> {
++    static SEEN: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
++    let mut seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    if let Some((when, found)) = seen.as_ref()
++        && when.elapsed() < TRUST
++    {
++        return found.clone();
++    }
++    let on_path = env::var_os("PATH")
++        .map(|path| env::split_paths(&path).collect::<Vec<_>>())
++        .unwrap_or_default();
++    let local = env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin"));
++    let found = find_in(on_path.into_iter().chain(local));
++    *seen = Some((Instant::now(), found.clone()));
++    found
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs;
++    use std::os::unix::fs::PermissionsExt;
++
++    fn folder_with(name: &str, mode: u32) -> tempfile::TempDir {
++        let folder = tempfile::tempdir().unwrap();
++        let file = folder.path().join(name);
++        fs::write(&file, "#!/bin/sh\n").unwrap();
++        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
++        folder
++    }
++
++    #[test]
++    fn the_first_folder_that_has_the_program_wins() {
++        let empty = tempfile::tempdir().unwrap();
++        let first = folder_with(PROGRAM, 0o755);
++        let second = folder_with(PROGRAM, 0o755);
++        let folders = [empty.path(), first.path(), second.path()].map(PathBuf::from);
++        assert_eq!(find_in(folders), Some(first.path().join(PROGRAM)));
++    }
++
++    #[test]
++    fn a_file_that_may_not_be_run_does_not_count() {
++        let plain = folder_with(PROGRAM, 0o644);
++        let good = folder_with(PROGRAM, 0o755);
++        let folders = [plain.path(), good.path()].map(PathBuf::from);
++        assert_eq!(find_in(folders), Some(good.path().join(PROGRAM)));
++    }
++
++    #[test]
++    fn a_folder_of_that_name_does_not_count() {
++        let folder = tempfile::tempdir().unwrap();
++        fs::create_dir(folder.path().join(PROGRAM)).unwrap();
++        assert_eq!(find_in([folder.path().to_path_buf()]), None);
++    }
++
++    #[test]
++    fn another_program_or_no_folder_at_all_is_nothing() {
++        let other = folder_with("mesmerize-widgets-old", 0o755);
++        let gone = other.path().join("not-there");
++        assert_eq!(find_in([other.path().to_path_buf(), gone]), None);
++        assert_eq!(find_in([]), None);
++    }
++}
