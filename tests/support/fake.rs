@@ -25,6 +25,7 @@ fn bus_name(name: &str) -> Option<&'static str> {
 		"cosmic-workspaces" => "com.system76.CosmicWorkspaces",
 		"cosmic-osd" => "com.system76.CosmicOsd",
 		"cosmic-osk" => "com.system76.CosmicOSK",
+		"mesmerize-widgets" => "net.mesmerize.Widgets",
 		_ => return None,
 	})
 }

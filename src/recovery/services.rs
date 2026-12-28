@@ -127,6 +127,25 @@ fn osk() -> ServiceDef {
 	def
 }
 
+/// Mesmerize's desktop widgets: feeds the widgets and keeps their eww going,
+/// which it starts again itself when it comes back. It keeps nothing that is
+/// not on disk, so one that hangs is started again. Only where they are
+/// installed, and not in safe mode, which is the desktop without additions.
+/// The package's own systemd unit steps aside for this.
+fn widgets() -> ServiceDef {
+	let mut def = named("mesmerize-widgets", "net.mesmerize.Widgets");
+	def.args = vec!["watch".to_string()];
+	def.spec.restart_on_hang = true;
+	def.spec.memory_limit_mib = Some(1024);
+	def
+}
+
+fn installed(def: &ServiceDef) -> bool {
+	std::env::var_os("PATH").is_some_and(|path| {
+		std::env::split_paths(&path).any(|dir| dir.join(&def.executable).is_file())
+	})
+}
+
 /// Every other component asks this daemon for its settings watchers as soon as
 /// it starts. Started in the same millisecond, they asked before the daemon had
 /// its bus name: at every login each logged "Failed to create watcher" for each
@@ -147,7 +166,7 @@ pub fn session_services() -> Vec<ServiceDef> {
 	// Runs only while the accessibility setting asks for it.
 	screen_reader.spec.autostart = false;
 
-	vec![
+	let mut services = vec![
 		settings_daemon(),
 		notifications(),
 		with_peer(
@@ -165,5 +184,9 @@ pub fn session_services() -> Vec<ServiceDef> {
 		unnamed("cosmic-files-applet"),
 		unnamed("cosmic-idle"),
 		screen_reader,
-	]
+	];
+	if std::env::var_os("MESMERIZE_SAFE_MODE").is_none() {
+		services.extend(Some(widgets()).filter(installed));
+	}
+	services
 }

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const COMPONENTS: [&str; 12] = [
+const COMPONENTS: [&str; 13] = [
 	"cosmic-settings-daemon",
 	"cosmic-notifications",
 	"cosmic-panel",
@@ -30,6 +30,7 @@ const COMPONENTS: [&str; 12] = [
 	"cosmic-greeter",
 	"cosmic-files-applet",
 	"cosmic-idle",
+	"mesmerize-widgets",
 ];
 
 /// Short times so that a test takes seconds; the same code paths as the
@@ -165,6 +166,7 @@ impl Session {
 			.env("FAULT_DIR", &self.dir)
 			.env("MESMERIZE_RECOVERY_POLICY", self.dir.join("policy.json"))
 			.env("NO_COLOR", "1")
+			.envs(self.dir.join("safe").exists().then_some(("MESMERIZE_SAFE_MODE", "1")))
 			.stdin(Stdio::null())
 			.stdout(log.try_clone().unwrap())
 			.stderr(log)
@@ -373,6 +375,38 @@ fn last_failure(s: &Session, id: &str) -> Value {
 		.rev()
 		.find(|r| r["service"] == id)
 		.unwrap_or(Value::Null)
+}
+
+/// The widgets are optional: supervised where installed, and like the others
+/// brought back after a crash, a kill, an exit nobody asked for and a hang.
+#[test]
+fn desktop_widgets_are_protected() {
+	let s = Session::start("widgets");
+	for how in ["KILL", "ABRT", "TERM"] {
+		let pid = s.pid("mesmerize-widgets");
+		signal(pid, how);
+		s.wait("the widgets back", 5_000, |s| {
+			s.pid("mesmerize-widgets") != pid && s.is_ready("mesmerize-widgets")
+		});
+	}
+	drop(s);
+	let s = Session::start("widgets-hang");
+	let pid = s.pid("mesmerize-widgets");
+	signal(pid, "STOP");
+	s.wait("a new one after the hang", 10_000, |s| {
+		let new = s.service("mesmerize-widgets");
+		new["pid"] != pid && new["health"] == "healthy"
+	});
+	drop(s);
+	let s = Session::start_with("no-widgets", |dir| {
+		std::fs::remove_file(dir.join("bin/mesmerize-widgets")).unwrap();
+	});
+	assert!(!s.ledger().to_string().contains("mesmerize-widgets"));
+	drop(s);
+	let s = Session::start_with("safe-mode", |dir| {
+		std::fs::write(dir.join("safe"), "").unwrap();
+	});
+	assert!(!s.ledger().to_string().contains("mesmerize-widgets"));
 }
 
 #[test]
