@@ -518,7 +518,7 @@ class Screen:
     def applications(self, rows, title, now, chosen):
         """The programs in the widget, and under them every program there is: a click adds it, typing makes the list shorter."""
         from .feeds import application, usual_applications
-        picked, line, found = list(now) or usual_applications(), box(spacing=4), box(spacing=4)
+        picked, line, found = usual_applications() if now is None else list(now), box(spacing=4), box(spacing=4)
         search = Gtk.Entry(placeholder_text='Type to search', primary_icon_name='system-search-symbolic')
         everything = [(one.get_display_name(), one.get_id(), one.get_icon())
                       for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and one.get_id()]
@@ -546,6 +546,8 @@ class Screen:
                     inside = row(about['name'], name)
                     inside.pack_end(button('Remove', lambda name=name: change(name, False), 'choice', height=30), False, False, 0)
                     line.pack_start(inside, False, False, 0)
+            if not picked:
+                line.pack_start(text('None yet.', 'about'), False, False, 0)
             line.show_all()
             look()
 
@@ -566,8 +568,6 @@ class Screen:
                 picked.append(name)
             elif not more and name in picked:
                 picked.remove(name)
-                if not picked:              # an empty widget shows the usual ones
-                    picked.extend(usual_applications())
             chosen(list(picked))
 
             def after():                    # not while the button that was pressed is still at it

@@ -58,9 +58,10 @@ def read(path, otherwise=''):
 
 
 def launch(*command):
-    """Start a program that is not ours: in a scope of its own, so that it stays when the widgets are restarted."""
+    """Start a program that is not ours: in a scope of its own, so that it stays when the widgets are restarted. It has to be
+    a scope: a service ends with its first process, and `gio launch` ends at once, which took the started program with it."""
     if shutil.which('systemd-run') and not os.environ.get('MESMERIZE_WIDGETS_TEST'):
-        command = ('systemd-run', '--user', '--collect', '--quiet', '--slice=app.slice', '--', *command)
+        command = ('systemd-run', '--user', '--collect', '--quiet', '--scope', '--slice=app.slice', '--', *command)
     try:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
@@ -862,8 +863,12 @@ class Shortcuts(Feed):
     name, kinds, every = 'shortcuts', ('shortcuts',), 60
 
     def value(self):
-        return {name: [{**one, 'css': picture_css(one['icon'])} for one in map(application, chosen.get('apps') or usual_applications()) if one][:8]
-                for name, chosen in self.mine()}
+        shown = {}
+        for name, chosen in self.mine():
+            apps = chosen.get('apps')
+            apps = usual_applications() if apps is None else apps       # an empty list is somebody's choice, too
+            shown[name] = [{**one, 'css': picture_css(one['icon'])} for one in map(application, apps) if one][:8]
+        return shown
 
     def do(self, name, what, *rest):
         if what == 'start' and rest and application(rest[0]):

@@ -114,7 +114,8 @@ def press(editor, words, which=0, wait=0.6):
         if top + 8 < one['y'] < end - 8:
             do(f'at {one["x"]} {one["y"]}', 'click', wait=wait)
             return
-        do(f'at {one["x"]} {(top + end) / 2}', 'click 4' if one['y'] <= top + 8 else 'click 5', wait=0.4)      # the wheel, as a person would
+        up = one['y'] <= top + 8        # the wheel, as a person would; near the edge, where no list inside the pane takes it
+        do(f'at {one["x"]} {top + 10 if up else (top + end) / 2}', 'click 4' if up else 'click 5', wait=0.4)
     check(f'the wheel reaches "{words}"', one['y'], one['seen'])
 
 
