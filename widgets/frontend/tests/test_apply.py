@@ -23,6 +23,11 @@ class Plans(unittest.TestCase):
         self.assertEqual(desk.arguments(CLOCK), ['open', 'clock', '--id', 'clock-1', '--arg', 'id=clock-1', '--screen', '0',
                                                  '--anchor', 'top right', '--pos', '40x40', '--size', '300x140'])
 
+    def test_a_card_too_small_for_its_text_says_how_large_its_content_is(self):
+        clock = Kind('clock', 'Clock', '', (300, 140), (400, 200), 'both', True, need=(200, 100), text=2)
+        self.assertEqual(desk.spec(Widget('a', 'clock', 0, 'top left', 0, 0, 300, 220), clock, 0)[-3:], (3200, 400, 200))
+        self.assertEqual(len(desk.spec(Widget('a', 'clock', 0, 'top left', 0, 0, 400, 200), clock, 0)), 9, 'it fits')
+
     def test_on_an_empty_desktop_everything_is_opened_in_order(self):
         self.assertEqual(desk.plan([CLOCK, NOTES], {}, {}), [('open', CLOCK), ('open', NOTES)])
 

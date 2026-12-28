@@ -12,7 +12,7 @@ kinds = json.loads((M / 'widgets/eww/catalog.json').read_text())['widgets']
 more = {'clock': [{'hours': '12', 'seconds': True, 'zone': 'America/Argentina/ComodRivadavia'}, {}], 'analog': [{'zone': 'Asia/Tokyo'}],
         'photo': [{'folder': '/nowhere/with/a/very/long/name/for/a/folder'}],
         'shortcuts': [{'apps': ['com.system76.CosmicFiles.desktop', 'com.system76.CosmicTerm.desktop', 'com.system76.CosmicSettings.desktop', 'steam.desktop']}],
-        'note': [{'text': 'Donaudampfschifffahrtsgesellschaft and other words that have to break somewhere'}]}
+        'note': [{'text': 'W' * 300 if os.environ.get('LONG') == 'W' else 'Donaudampfschifffahrtsgesellschaft and other words that have to break somewhere'}]}
 x, y, col, out = 10, 10, 0, []
 for kind, one in kinds.items():
     for number, settings in enumerate(more.get(kind, [{}])):

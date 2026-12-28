@@ -15,6 +15,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import signal
 import socket
 import sys
@@ -64,7 +65,7 @@ window.sheet, window.holder { background: none; }
 .pane.menu button:hover { background-color: rgba(255, 255, 255, 0.2); }
 .pane .heading { font-weight: 700; font-size: 16px; }
 .pane .title { font-weight: 700; }
-.pane .about { font-size: 12px; font-weight: 400; color: rgba(255, 255, 255, 0.8); }
+.pane .about { font-size: 14px; font-weight: 400; color: rgba(255, 255, 255, 0.8); }
 .pane button:disabled .about { color: rgba(255, 255, 255, 0.45); }
 .pane button.choice { padding: 6px 12px; border-radius: 10px; font-weight: 400; }
 .pane button.choice.on { background-color: rgba(255, 255, 255, 0.38); font-weight: 600; }
@@ -315,8 +316,10 @@ class Screen:
             self.gallery()
 
     def gallery(self):
-        layout, rows = self.editor.layout, Gtk.FlowBox(homogeneous=True, column_spacing=GAP, row_spacing=GAP, min_children_per_line=2,
-                                                       max_children_per_line=2, selection_mode=Gtk.SelectionMode.NONE)
+        wide, room = round(300 * self.editor.text), self.area()[0] - 100
+        beside = 2 if 2 * wide <= room else 1
+        layout, rows = self.editor.layout, Gtk.FlowBox(homogeneous=True, column_spacing=GAP, row_spacing=GAP, min_children_per_line=beside,
+                                                       max_children_per_line=beside, selection_mode=Gtk.SelectionMode.NONE)
         for kind in layout.catalog.kinds.values():
             free, row = layout.addable(kind.name), box(False, 14)
             row.pack_start(Gtk.Image(gicon=Gio.ThemedIcon.new(kind.icon), pixel_size=26), False, False, 2)
@@ -327,7 +330,7 @@ class Screen:
             row.pack_start(words, True, True, 0)
             one = button(row, lambda name=kind.name: self.add(name), 'row', height=60)
             one.set_tooltip_text(kind.about)
-            one.set_size_request(300, 60)
+            one.set_size_request(min(wide, room), 60)
             one.set_sensitive(free)
             rows.add(one)
             one.get_parent().set_can_focus(False)
@@ -389,7 +392,7 @@ class Screen:
         editor = self.editor
         widget, kind = editor.layout.get(name), editor.kind(name)
         page, now = box(spacing=12), editor.layout.settings_of(widget)
-        page.set_size_request(380, -1)
+        page.set_size_request(min(round(380 * self.editor.text), self.area()[0] - 60), -1)
         page.pack_start(text(kind.title, 'heading'), False, False, 4)
         rows = box(spacing=12)
 
@@ -715,10 +718,11 @@ class Editor:
         self.session = session
         self.layout = session.layout()          # a file with a mistake in it stops here, before anything is shown
         self.glass, self.held, self.past, self.kept, self.queued = model.glass(), None, [], None, None
-        style = Gtk.CssProvider()
-        style.load_from_data(STYLE)
+        style, display = Gtk.CssProvider(), Gdk.Display.get_default()
+        narrow = min(display.get_monitor(number).get_geometry().width for number in range(display.get_n_monitors()))
+        self.text = min(max(1, desk.text()), max(1, narrow / 420))      # the panes' text is the system's size too; the widest still fits
+        style.load_from_data(re.sub(rb'font-size: (\d+)px', lambda size: b'font-size: %dpx' % round(int(size[1]) * self.text), STYLE))
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
-        display = Gdk.Display.get_default()
         self.names = desk.screens()
         for widget in self.layout.known():      # from now on a widget knows its screen by name
             number = self.seats().get(widget.id)

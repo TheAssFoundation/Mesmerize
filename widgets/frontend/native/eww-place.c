@@ -5,7 +5,8 @@
  * the same two things eww does: the layer-shell margins and the window's size. eww itself is the stock one.
  *
  * A window is known by the style class "id-NAME" of its first widget. One command per datagram:
- *   box NAME SCREEN CORNER X Y W H FONT   corner: tl tr bl br; FONT in hundredths of a pixel: all sizes follow it (em)
+ *   box NAME SCREEN CORNER X Y W H FONT [WHOLE_W WHOLE_H]   corner: tl tr bl br; FONT in hundredths of a pixel: all sizes
+ *                                         follow it (em); WHOLE: how large the card would have to be for its content, when it is not
  *   layer top|bottom                      above the windows while editing, on the desktop otherwise
  *   forget NAME
  *   list                                  answered with one "NAME WIDTH HEIGHT" line per window, as large as it really is
@@ -22,7 +23,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-typedef struct { int screen, x, y, w, h, font; char corner[3]; } Box;
+typedef struct { int screen, x, y, w, h, font, whole_w, whole_h; char corner[3]; } Box;
 static GHashTable *boxes;               /* name -> Box */
 static GtkLayerShellLayer layer = GTK_LAYER_SHELL_LAYER_BOTTOM;
 static int sock = -1;
@@ -41,6 +42,11 @@ static char *name_of(GtkWidget *window, GtkWidget **root) {
   return name;
 }
 
+/* the card's own scrolled part, which could be drawn in next to nothing */
+static void find_fits(GtkWidget *widget, gpointer found) {
+  if (GTK_IS_SCROLLED_WINDOW(widget) && gtk_style_context_has_class(gtk_widget_get_style_context(widget), "fits")) *(GtkWidget **)found = widget;
+  else if (GTK_IS_CONTAINER(widget)) gtk_container_foreach(GTK_CONTAINER(widget), find_fits, found);
+}
 static void put(GtkWidget *window, GtkWidget *root, const Box *b) {
   GtkWindow *w = GTK_WINDOW(window);
   gboolean left = b->corner[1] == 'l', top = b->corner[0] == 't';
@@ -67,6 +73,17 @@ static void put(GtkWidget *window, GtkWidget *root, const Box *b) {
     gtk_css_provider_load_from_data(css, text, -1, NULL);
     g_free(text);
     g_object_set_data(G_OBJECT(root), "place-font", GINT_TO_POINTER(b->font));
+  }
+  /* less room than the content needs: it keeps its size and scrolls, instead of being squeezed into dots */
+  GtkWidget *fits = NULL;
+  find_fits(root, &fits);
+  if (fits && gtk_bin_get_child(GTK_BIN(fits))) {
+    GtkWidget *inside = gtk_bin_get_child(GTK_BIN(gtk_bin_get_child(GTK_BIN(fits))));
+    GtkRequisition card, part;
+    gtk_widget_get_preferred_size(root, &card, NULL);
+    gtk_widget_get_preferred_size(fits, &part, NULL);
+    if (b->whole_w) gtk_widget_set_size_request(inside, MAX(1, b->whole_w - (card.width - part.width)), MAX(1, b->whole_h - (card.height - part.height)));
+    else gtk_widget_set_size_request(inside, -1, -1);
   }
   int was_w, was_h;
   gtk_widget_get_size_request(window, &was_w, &was_h);
@@ -110,6 +127,15 @@ static void say_need(GtkWidget *window, GtkWidget *root, const char *name, gpoin
   int cut = 0;
   (void)window;
   gtk_widget_get_preferred_size(root, &least, NULL);
+  GtkWidget *fits = NULL;
+  find_fits(root, &fits);
+  if (fits && gtk_bin_get_child(GTK_BIN(fits))) {
+    GtkRequisition shown, whole;
+    gtk_widget_get_preferred_size(fits, &shown, NULL);
+    gtk_widget_get_preferred_size(gtk_bin_get_child(GTK_BIN(gtk_bin_get_child(GTK_BIN(fits)))), &whole, NULL);
+    least.width += MAX(0, whole.width - shown.width);
+    least.height += MAX(0, whole.height - shown.height);
+  }
   count_cut(root, &cut);
   g_string_append_printf(data, "%s %d %d %d\n", name, least.width, least.height, cut);
 }
@@ -122,9 +148,10 @@ static gboolean on_command(GIOChannel *channel, GIOCondition condition, gpointer
   while ((n = recvfrom(sock, text, sizeof text - 1, MSG_DONTWAIT, (struct sockaddr *)&from, &size)) >= 0) {
     text[n] = 0;
     Box b = {0};
-    if (sscanf(text, "box %127s %d %2s %d %d %d %d %d", name, &b.screen, corner, &b.x, &b.y, &b.w, &b.h, &b.font) == 8
+    if (sscanf(text, "box %127s %d %2s %d %d %d %d %d %d %d", name, &b.screen, corner, &b.x, &b.y, &b.w, &b.h, &b.font, &b.whole_w, &b.whole_h) >= 8
         && strchr("tb", corner[0]) && corner[1] && strchr("lr", corner[1])
-        && b.w > 0 && b.h > 0 && b.w <= 16384 && b.h <= 16384 && b.font >= 100 && b.font <= 40000) {
+        && b.w > 0 && b.h > 0 && b.w <= 16384 && b.h <= 16384 && b.font >= 100 && b.font <= 40000
+        && b.whole_w >= 0 && b.whole_h >= 0 && b.whole_w <= 16384 && b.whole_h <= 16384) {
       memcpy(b.corner, corner, 3);
       g_hash_table_replace(boxes, g_strdup(name), g_memdup2(&b, sizeof b));
       each(put_named, name);

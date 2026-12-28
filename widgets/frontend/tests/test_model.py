@@ -89,7 +89,7 @@ class Files(unittest.TestCase):
         self.assertEqual(Layout.load(self.path, catalog()).widgets, layout.widgets)
         self.assertEqual(json.loads(read(self.path))['widgets'][0],
                          {'id': 'clock-1', 'kind': 'clock', 'screen': 0, 'anchor': 'top right', 'x': 96, 'y': 40,
-                          'w': 300, 'h': 140, 'display': '', 'settings': {}})
+                          'w': 300, 'h': 140, 'display': '', 'settings': {}, 'text': 1})
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ['widgets.json'], 'no half-written file left')
 
     def test_an_emptied_desktop_stays_empty(self):
@@ -183,7 +183,7 @@ class Places(unittest.TestCase):
                          'flush with the far edges')
         self.assertEqual(model.fit((0, 0, 50, 20), AREA, clock), (0, 0, 200, 100), 'never smaller than the least size')
         self.assertEqual(model.fit((0, 0, 5000, 5000), AREA, clock), (0, 0, 1920, 1080), 'never larger than the screen')
-        self.assertEqual(model.fit((10, 10, 300, 140), (160, 90), clock), (0, 0, 200, 100), 'a screen too small for it')
+        self.assertEqual(model.fit((10, 10, 300, 140), (160, 90), clock), (0, 0, 160, 90), 'a screen too small for it: the card scrolls')
 
     def test_a_new_widget_lands_in_the_middle_then_steps_aside(self):
         clock = catalog().kinds['clock']
@@ -355,6 +355,28 @@ class Room(unittest.TestCase):
         _layout, boxes = self.layout(2, *(('top left', 16 + n % 4 * 216, 16 + n // 4 * 116, 200, 100) for n in range(12)))
         self.assertTrue(self.apart(boxes), boxes)
         self.assertTrue(all(box == model.fit(box, (1920, 1080)) for box in boxes))
+
+    def test_when_there_is_no_room_for_all_they_get_smaller_and_none_leaves_the_screen(self):
+        for text in (2.5, 3, 4, 8):
+            for many in (1, 5, 12, 40):
+                layout, boxes = self.layout(text, *(('top left', 16 + n % 8 * 216, 16 + n // 8 * 116, 200, 100) for n in range(many)))
+                self.assertTrue(self.apart(boxes), (text, many, boxes))
+                self.assertTrue(all(box == model.fit(box, (1920, 1080)) for box in boxes), (text, many, boxes))
+                for widget in layout.widgets:
+                    self.assertGreaterEqual(model.scale(widget, layout.kind(widget)), text, 'the text is never smaller')
+
+    def test_one_larger_than_the_screen_is_as_large_as_the_screen(self):
+        _layout, boxes = self.layout(12, ('bottom right', 28, 36, 200, 100))
+        self.assertEqual(boxes, [(0, 0, 1920, 1080)])
+
+    def test_an_arrangement_made_at_this_text_size_is_kept_as_it_is(self):
+        layout, boxes = self.layout(4, *(('top left', 16 + n % 8 * 216, 16 + n // 8 * 116, 200, 100) for n in range(12)))
+        with tempfile.TemporaryDirectory() as folder:
+            layout.path = os.path.join(folder, 'widgets.json')
+            layout.save()
+            again = Layout.load(layout.path, layout.catalog)
+            again.make_room({widget.id: 0 for widget in again.widgets}, [(1920, 1080)])
+        self.assertEqual([model.box_of(widget, (1920, 1080)) for widget in again.widgets], boxes)
 
     def test_what_was_put_on_another_on_purpose_stays_there(self):
         _layout, boxes = self.layout(1.5, ('top left', 100, 100, 200, 100), ('top left', 150, 150, 200, 100))

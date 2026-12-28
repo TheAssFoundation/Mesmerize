@@ -18,6 +18,7 @@ from gi.repository import Gio, GLib  # noqa: E402
 folder = Path(sys.argv[1])
 folder.mkdir(parents=True, exist_ok=True)
 LONG = bool(os.environ.get('LONG'))      # the longest words that may come
+WALL = {'W': 'W' * 300, 'cjk': '東京都特許許可局長今日急遽休暇許可拒否' * 15, 'emoji': '👨‍👩‍👧‍👦🏳️‍🌈🔥🎮' * 40, 'arabic': 'الموسيقى العربية الطويلة جدا ' * 12, 'zalgo': 'Z̸̢̛͖͎͔̗̓̈́͌a̷̡̛̦̻͇͒̓̕l̴̨̛̗̖̀̈́͝g̶̢̧̛̟͗̏͠o̵̢̡̳̓̓̚' * 30}.get(os.environ.get('LONG'))     # one endless name
 
 
 def picture(path, colours, text, width=600, height=900):
@@ -41,7 +42,7 @@ for number, colours in enumerate([[(.1, .5, .6), (.9, .8, .5)], [(.5, .2, .6), (
     picture(folder / f'pictures/picture-{number}.png', colours, f'Picture {number + 1}', 1200, 800)
 steam = Path(os.environ['HOME']) / '.local/share/Steam'
 (steam / 'steamapps').mkdir(parents=True, exist_ok=True)
-for number, (name, colours) in enumerate({('The Extraordinarily Long Survivors: Definitive Edition' if LONG else 'Test Survivors'): [(.6, .1, .2), (.1, .1, .3)], 'Hollow Test': [(.1, .3, .5), (.7, .8, .9)],
+for number, (name, colours) in enumerate({(WALL if WALL else 'The Extraordinarily Long Survivors: Definitive Edition' if LONG else 'Test Survivors'): [(.6, .1, .2), (.1, .1, .3)], 'Hollow Test': [(.1, .3, .5), (.7, .8, .9)],
                                           'Test Valley': [(.2, .6, .2), (.9, .9, .4)], 'Half Test 2': [(.9, .5, .1), (.3, .2, .1)],
                                           'Proton 10': [(0, 0, 0), (1, 1, 1)]}.items()):
     (steam / f'steamapps/appmanifest_{100 + number}.acf').write_text(
@@ -49,7 +50,7 @@ for number, (name, colours) in enumerate({('The Extraordinarily Long Survivors: 
     picture(steam / f'appcache/librarycache/{100 + number}/library_600x900.jpg', colours, name)
 tools = folder / 'bin'
 tools.mkdir(exist_ok=True)
-SPEAKERS = 'Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 3) [Beyond TV]' if LONG else 'Test speakers'
+SPEAKERS = WALL if WALL else 'Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 3) [Beyond TV]' if LONG else 'Test speakers'
 for name, text in {'wpctl': 'case $1 in get-volume) echo "Volume: ${VOLUME:-0.42}";; inspect) echo "  node.description = \\"{SPEAKERS}\\"";; *) echo "$@" >> "$STAGE/did";; esac',
                    'pactl': 'exec sleep 1000', 'systemctl': 'echo "systemctl $@" >> "$STAGE/did"; echo active',
                    'notify-send': 'echo "notify-send $@" >> "$STAGE/did"', 'steam': 'echo "steam $@" >> "$STAGE/did"',
@@ -82,10 +83,10 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 
 did = open(folder / 'did', 'a', buffering=1)
 state = {'player': {'PlaybackStatus': GLib.Variant('s', 'Playing'), 'Position': GLib.Variant('x', 36_083_000_000 if LONG else 83_000_000), 'Metadata': GLib.Variant('a{sv}', {
-    'xesam:title': GLib.Variant('s', 'A song whose name goes on and on (Extended Donaudampfschifffahrtsgesellschaft Remix)' if LONG else 'A song for the test bench'), 'xesam:artist': GLib.Variant('as', ['Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch feat. Everyone'] if LONG else ['The Headless Displays']),
+    'xesam:title': GLib.Variant('s', WALL if WALL else 'A song whose name goes on and on (Extended Donaudampfschifffahrtsgesellschaft Remix)' if LONG else 'A song for the test bench'), 'xesam:artist': GLib.Variant('as', [WALL] if WALL else ['Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch feat. Everyone'] if LONG else ['The Headless Displays']),
     'mpris:length': GLib.Variant('x', 36_214_000_000 if LONG else 214_000_000), 'mpris:trackid': GLib.Variant('o', '/one'),
     'mpris:artUrl': GLib.Variant('s', f'file://{folder}/cover.png')})},
-    'flux': {'Playing': GLib.Variant('b', True), 'Source': GLib.Variant('s', '/videos/' + ('Donaudampfschifffahrtsgesellschaft in the rain, 4K, ten hours' if LONG else 'Mesmerize Aurora') + '.mp4')}}
+    'flux': {'Playing': GLib.Variant('b', True), 'Source': GLib.Variant('s', '/videos/' + (WALL[:60] if WALL else 'Donaudampfschifffahrtsgesellschaft in the rain, 4K, ten hours' if LONG else 'Mesmerize Aurora') + '.mp4')}}
 FACES = {'player': ('org.mpris.MediaPlayer2.stage', '/org/mpris/MediaPlayer2', 'org.mpris.MediaPlayer2.Player',
                     '<method name="PlayPause"/><method name="Next"/><method name="Previous"/><property name="PlaybackStatus" type="s" access="read"/>'
                     '<property name="Position" type="x" access="read"/><property name="Metadata" type="a{sv}" access="read"/>'),

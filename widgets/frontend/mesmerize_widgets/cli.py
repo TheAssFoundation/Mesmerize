@@ -31,8 +31,7 @@ class Session:
     def __init__(self, config, layout):
         self.config = os.path.abspath(os.path.expanduser(config))
         self.layout_path = os.path.abspath(os.path.expanduser(layout))
-        runtime = os.environ.get('XDG_RUNTIME_DIR') or f'/tmp/mesmerize-widgets-{os.getuid()}'
-        self.runtime = os.path.join(runtime, 'mesmerize-widgets')
+        self.runtime = desk.runtime()
         self.state = os.path.join(self.runtime, 'applied.json')
         if not os.path.isdir(self.config):
             raise Problem(f'There is no folder {self.config}. Say where the eww widgets are with --config, or set '
@@ -54,9 +53,9 @@ class Session:
     def layout(self):
         layout = Layout.load(self.layout_path, self.catalog())
         names = desk.screens()
-        layout.make_room(layout.seat(names), desk.sizes())
         if not os.path.exists(self.layout_path):
             layout.wrap(next((height for _width, height in desk.sizes()), 1080))
+        layout.make_room(layout.seat(names), desk.sizes())
         return layout
 
     def apply(self, layout, force=False, names=None):

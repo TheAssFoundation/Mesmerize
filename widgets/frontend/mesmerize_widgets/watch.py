@@ -12,10 +12,13 @@ import subprocess
 import sys
 import time
 
+import cairo
 import gi
 
+gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gdk, Gio, GLib  # noqa: E402
+gi.require_version('GtkLayerShell', '0.1')
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer  # noqa: E402
 
 from .feeds import Server  # noqa: E402
 from .model import Problem  # noqa: E402
@@ -25,6 +28,60 @@ SETTLE = 1000       # milliseconds after the last screen appeared; it has its si
 
 BEAT = float(os.environ.get('MESMERIZE_WIDGETS_BEAT') or 15)         # seconds between two looks at whether all still moves
 NAME = 'net.mesmerize.Widgets'      # held while this runs: Mesmerize's process protection asks it whether all is well
+
+
+class Room:
+    """How much of each screen the panels leave free. Two clear strips per screen, one pixel wide, lie along its edges behind
+    everything: the compositor makes them as long as the room there is, and tells when that changes."""
+
+    def __init__(self, path, changed):
+        self.path, self.changed, self.strips, self.said, self.due = path, changed, [], None, None
+        self.look()
+
+    def look(self):
+        for _number, _axis, strip in self.strips:
+            strip.destroy()
+        display = Gdk.Display.get_default()
+        self.strips = [(number, axis, self.strip(display.get_monitor(number), axis)) for number in range(display.get_n_monitors()) for axis in (0, 1)]
+
+    def strip(self, monitor, axis):
+        window = Gtk.Window(app_paintable=True, can_focus=False, accept_focus=False)
+        window.set_visual(window.get_screen().get_rgba_visual() or window.get_screen().get_system_visual())
+        Layer.init_for_window(window)
+        Layer.set_namespace(window, 'mesmerize-widgets-room')
+        Layer.set_monitor(window, monitor)
+        Layer.set_layer(window, Layer.Layer.BACKGROUND)
+        for edge in (Layer.Edge.LEFT, Layer.Edge.TOP, (Layer.Edge.RIGHT, Layer.Edge.BOTTOM)[axis]):
+            Layer.set_anchor(window, edge, True)
+        window.set_size_request(1, 1)
+        window.connect('draw', lambda *_: True)
+        window.connect('realize', lambda one: one.get_window().input_shape_combine_region(cairo.Region(), 0, 0))
+        window.connect('size-allocate', self.soon)
+        window.show()
+        return window
+
+    def soon(self, *_):
+        if not self.due:
+            self.due = GLib.timeout_add(100, self.tell)
+
+    def tell(self):
+        self.due, display = None, Gdk.Display.get_default()
+        found = {}
+        for number, axis, strip in self.strips:
+            found.setdefault(number, [0, 0])[axis] = strip.get_allocated_height() if axis else strip.get_allocated_width()
+        rows = []
+        for number, free in found.items():
+            monitor = display.get_monitor(number)
+            if monitor and min(free) > 1:
+                whole = monitor.get_geometry()
+                rows.append([number, whole.width, whole.height, min(free[0], whole.width), min(free[1], whole.height)])
+        if rows and len(rows) == display.get_n_monitors() and rows != self.said:
+            self.said = rows
+            with open(f'{self.path}.part', 'w') as file:
+                json.dump(rows, file)
+            os.replace(f'{self.path}.part', self.path)
+            self.changed()
+        return GLib.SOURCE_REMOVE
 
 
 def _with_us():
@@ -86,13 +143,28 @@ def run(session):
         return 0
     server = Server(session)
     eww = start_eww(session)
-    loop, due, status, silent = GLib.MainLoop(), None, 0, 0
+    loop, due, status, silent, first = GLib.MainLoop(), None, 0, 0, None
 
     def show(force):
         try:
             session.apply(session.layout(), force)
         except Problem as problem:      # a file with a mistake in it: say so and wait, it may be put right
             print(problem, file=sys.stderr, flush=True)
+
+    def settle():
+        """The room is known, or has changed (a panel came or went)."""
+        nonlocal first
+        if first:
+            GLib.source_remove(first)
+            first = None
+        server.refresh()
+        show(False)
+
+    def late():
+        nonlocal first
+        first = None
+        show(False)
+        return GLib.SOURCE_REMOVE
 
     def again():
         nonlocal due
@@ -137,13 +209,16 @@ def run(session):
         look.connect(f'changed::{key}', lambda *_: (server.refresh(), show(False)))
         look.get_value(key)         # only keys that were read are reported
     display.connect('monitor-added', came)
+    for change in ('monitor-added', 'monitor-removed'):
+        display.connect(change, lambda *_: GLib.idle_add(lambda: (room.look(), GLib.SOURCE_REMOVE)[1]))
     display.connect('closed', lambda *_: loop.quit())
     GLib.child_watch_add(GLib.PRIORITY_DEFAULT, eww.pid, ended)
     for number in (signal.SIGTERM, signal.SIGINT):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, number, stop)
     beat()
     GLib.timeout_add(int(1000 * BEAT), beat)
-    GLib.idle_add(lambda: (show(False), GLib.SOURCE_REMOVE)[1])
+    first = GLib.timeout_add(700, late)       # a compositor that never says how much room there is
+    room = Room(os.path.join(session.runtime, 'room.json'), settle)
     loop.run()
     faulthandler.cancel_dump_traceback_later()
     server.close()

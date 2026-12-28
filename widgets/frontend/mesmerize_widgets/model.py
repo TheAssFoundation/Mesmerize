@@ -39,6 +39,7 @@ class Kind:
     many: bool          # whether a second one may be added
     icon: str = 'preferences-desktop-symbolic'
     need: tuple = None  # what the content needs at a text size of FONT; everything is drawn in proportion to this
+    text: float = 1     # how large the system's own text is, 1 being SMALLEST: no text is drawn smaller
     each: tuple = ()            # (a setting that is a list, width per entry, entries when it is empty): that much more
     settings: tuple = ()        # what can be set: tables with "key", "title", "type", "default" (see catalog.json)
 
@@ -59,6 +60,7 @@ class Widget:
     h: int
     display: str = ''   # the screen's own name (a TV's model): the widget goes where that screen is
     settings: dict = field(default_factory=dict)        # only what differs from the kind's defaults
+    text: float = 0     # how large the system's text was when somebody last arranged the desktop: this size is meant for that
 
 
 def glass():
@@ -72,9 +74,10 @@ def glass():
 
 
 def scale(widget, kind):
-    """How much larger than normal everything in the widget is: it fills its card, whichever way that is shaped."""
+    """How much larger than normal everything in the widget is: it fills its card, whichever way that is shaped, but its text is
+    never smaller than the system's. A card too small for that scrolls."""
     need = kind.need or kind.size
-    return min(widget.w / need[0], widget.h / need[1])
+    return max(kind.text, min(widget.w / need[0], widget.h / need[1]))
 
 
 def _pair(value):
@@ -89,8 +92,8 @@ def _whole(value, least=0):
 class Catalog:
     """The widgets that can be added, and the desktop a new user starts with."""
 
-    def __init__(self, kinds, start=()):
-        self.kinds = kinds
+    def __init__(self, kinds, start=(), text=1):
+        self.kinds, self.text = kinds, text
         self.start = list(start)
 
     @classmethod
@@ -133,7 +136,7 @@ class Catalog:
             readable = tuple(math.ceil(part * text) for part in least)
             kinds[name] = Kind(name, str(entry.get('title', name)), str(entry.get('about', '')),
                                tuple(map(max, entry['size'], readable)), readable, resize, entry.get('many', True) is not False,
-                               str(entry.get('icon', Kind.icon)), tuple(least), tuple(each),
+                               str(entry.get('icon', Kind.icon)), tuple(least), text, tuple(each),
                                cls._settings(entry.get('settings', []), name, wrong))
         start = data.get('start', [])
         if not isinstance(start, list):
@@ -147,7 +150,7 @@ class Catalog:
                     or not _whole(entry.get('h', 1), 1)):
                 raise wrong(f'"start", {entry["kind"]}: needs "anchor" (one of {", ".join(ANCHORS)}) and whole '
                             'numbers for "x" and "y"')
-        return cls(kinds, start)
+        return cls(kinds, start, text)
 
 
     @staticmethod
@@ -175,6 +178,8 @@ class Layout:
                 layout.widgets.append(Widget(layout._name(kind.name), kind.name, entry.get('screen', 0),
                                              entry['anchor'], entry['x'], entry['y'], entry.get('w', kind.size[0]),
                                              entry.get('h', kind.size[1]), '', dict(entry.get('settings', {}))))
+                layout.hold(layout.widgets[-1])
+                layout.grown[layout.widgets[-1].id] = (1, 1)        # nobody put these on each other on purpose
             return layout
         try:
             with open(path) as file:
@@ -200,39 +205,64 @@ class Layout:
             if not isinstance(settings, dict) or not isinstance(entry.get('display', ''), str):
                 raise Problem(f'{path}: {name}: "settings" must be a table and "display" a text')
             layout.widgets.append(Widget(name, entry['kind'], entry['screen'], entry['anchor'], entry['x'], entry['y'],
-                                         entry['w'], entry['h'], entry.get('display', ''), settings))
+                                         entry['w'], entry['h'], entry.get('display', ''), settings, entry.get('text', 0)))
+            if entry.get('text') == catalog.text:
+                continue        # arranged with the text as it is now, by somebody who saw it
             layout.hold(layout.widgets[-1])
             if (layout.widgets[-1].w, layout.widgets[-1].h) != (entry['w'], entry['h']):
                 layout.grown[name] = (entry['w'], entry['h'])
         return layout
 
     def make_room(self, seats, sizes):
-        """Widgets that had to grow for their text may now lie on others, and covered text cannot be read either: those
-        go to the nearest free place. What lay on each other before is left so: somebody wanted that. `seats` says which
-        screen each is on, `sizes` how large the screens are."""
-        if not self.grown:
-            return
+        """Widgets that had to grow for their text may now lie on others or be larger than the screen, and what is covered or
+        off the edge cannot be read either. They go to the nearest free place; when there is not enough, all that grew get
+        smaller, whichever way shows the most of them; a grid always fits. The text keeps its size: a card smaller
+        than its content scrolls. What lay on each other before is left so while there is room: somebody wanted that.
+        `seats` says which screen each is on, `sizes` how much room the screens have."""
         for screen, area in enumerate(sizes):
-            settled = []        # (widget, its box in the file, its box now)
             here = [widget for widget in self.known() if seats.get(widget.id) == screen]
-            for widget in sorted(here, key=lambda one: box_of(one, area)[1::-1]):
-                size = self.grown.get(widget.id, (widget.w, widget.h))
-                old = fit(box_of(replace(widget, w=size[0], h=size[1]), area), area)
-                box = fit(box_of(widget, area), area)
-                if any(_overlap(box, now) and not _overlap(old, before) for before, now in settled):
-                    taken = [now for _before, now in settled]
-                    across = [box[0], GAP, area[0] - GAP - box[2]] + [at for one in taken for at in (one[0], one[0] + one[2] + GAP, one[0] - GAP - box[2])]
-                    down = [box[1], GAP, area[1] - GAP - box[3]] + [at for one in taken for at in (one[1], one[1] + one[3] + GAP, one[1] - GAP - box[3])]
-                    free = [spot for x in across for y in down if (spot := (x, y, *box[2:])) == fit(spot, area)
-                            and not any(_overlap(spot, one) for one in taken)]
-                    if free:
-                        box = min(free, key=lambda one: math.hypot(one[0] - box[0], one[1] - box[1]))
-                        self.set_box(widget, box, area)
-                settled.append((old, box))
+            if not any(widget.id in self.grown or widget.w > area[0] or widget.h > area[1] for widget in here):
+                continue
+            here.sort(key=lambda one: box_of(one, area)[1::-1])
+            boxes = self._places(here, area, 1)
+            if not boxes:
+                whole = [(widget.w, widget.h) for widget in here]
+                ways = [self._places(here, area, share) for share in (0.9, 0.8, 0.7, 0.6, 0.5)] + [grid(whole, area)]
+                ways = [spread(way, whole, area) for way in ways if way]
+                boxes = max(ways, key=lambda way: sum(min(1, box[2] / w) * min(1, box[3] / h) for box, (w, h) in zip(way, whole)))
+            for widget, box in zip(here, boxes):
+                if box != box_of(widget, area):
+                    self.set_box(widget, box, area)
         self.grown = {}
+
+    def _places(self, here, area, share):
+        """A box for each of `here`, those that grew at this share of their size; None when there is no room for one."""
+        settled = []        # (its box in the file, its box now)
+        for widget in here:
+            size = was = self.grown.get(widget.id, (widget.w, widget.h))
+            if widget.id in self.grown:
+                size = tuple(max(old, math.ceil(new * share)) for old, new in zip(was, (widget.w, widget.h)))
+            old = fit(box_of(replace(widget, w=was[0], h=was[1]), area), area)
+            box = fit(box_of(replace(widget, w=size[0], h=size[1]), area), area)
+            taken = [now for _before, now in settled]
+            if any(_overlap(box, now) and not _overlap(old, before) for before, now in settled):
+                spots = []
+                for axis in (0, 1):
+                    length, places = box[axis + 2], {box[axis], GAP, area[axis] - GAP - box[axis + 2]}
+                    for one in taken:
+                        places |= {one[axis], one[axis] + one[axis + 2] + GAP, one[axis] - GAP - length}
+                    spots.append([at for at in places if 0 <= at <= area[axis] - length])
+                free = [(x, y, *box[2:]) for x in spots[0] for y in spots[1] if not any(_overlap((x, y, *box[2:]), one) for one in taken)]
+                if not free:
+                    return None
+                box = min(free, key=lambda one: (math.hypot(one[0] - box[0], one[1] - box[1]), one))
+            settled.append((old, box))
+        return [now for _before, now in settled]
 
     def save(self):
         """Write the file whole or not at all: a crash half way leaves the old one."""
+        for widget in self.known():
+            widget.text = self.catalog.text
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         partial = f'{self.path}.{os.getpid()}.part'
         with open(partial, 'w') as file:
@@ -281,11 +311,13 @@ class Layout:
         return {**(kind.defaults() if kind else {}), **widget.settings}
 
     def set(self, widget, key, value):
+        before = self.kind(widget).min
         if value == self.catalog.kinds[widget.kind].defaults().get(key):
             widget.settings.pop(key, None)
         else:
             widget.settings[key] = value
-        self.hold(widget)
+        if self.kind(widget).min != before:         # one more shortcut takes more room
+            self.hold(widget)
 
     def seat(self, names):
         """Which screen each widget is on now, as {id: number}, for screens called `names` in the order GTK has them.
@@ -358,15 +390,52 @@ def corner_of(box, area):
 
 
 def _overlap(one, other):
-    return all(one[axis] < other[axis] + other[axis + 2] and other[axis] < one[axis] + one[axis + 2] for axis in (0, 1))
+    return (one[0] < other[0] + other[2] and other[0] < one[0] + one[2]
+            and one[1] < other[1] + other[3] and other[1] < one[1] + one[3])
+
+
+def grid(sizes, area):
+    """A box for each of these sizes, in rows, none larger than its cell: this fits on any screen."""
+    def cells(across):
+        down = math.ceil(len(sizes) / across)
+        return (area[0] - GAP) // across - GAP, (area[1] - GAP) // down - GAP
+
+    def shown(across):
+        wide, high = cells(across)
+        return sum(min(1, max(1, wide) / w) * min(1, max(1, high) / h) for w, h in sizes)
+    across = max(range(1, len(sizes) + 1), key=shown)
+    wide, high = cells(across)
+    return [(GAP + number % across * (wide + GAP), GAP + number // across * (high + GAP), max(1, min(w, wide)), max(1, min(h, high)))
+            for number, (w, h) in enumerate(sizes)]
+
+
+def spread(boxes, whole, area):
+    """Boxes smaller than they should be (`whole`: how large) take the free room beside them; the worst off goes first."""
+    boxes = list(boxes)
+    for number in sorted(range(len(boxes)), key=lambda one: boxes[one][2] * boxes[one][3] / (whole[one][0] * whole[one][1])):
+        others = boxes[:number] + boxes[number + 1:]
+        if any(_overlap(boxes[number], one) for one in others):
+            continue
+        for axis in (0, 1):
+            box, across = boxes[number], 1 - axis
+            beside = [one for one in others if one[across] < box[across] + box[across + 2] + GAP and box[across] < one[across] + one[across + 2] + GAP]
+            low = max([min(box[axis], GAP)] + [one[axis] + one[axis + 2] + GAP for one in beside if one[axis] + one[axis + 2] <= box[axis]])
+            high = min([max(box[axis] + box[axis + 2], area[axis] - GAP)] + [one[axis] - GAP for one in beside if one[axis] >= box[axis] + box[axis + 2]])
+            low, high = min(low, box[axis]), max(high, box[axis] + box[axis + 2])
+            size = max(box[axis + 2], min(whole[number][axis], high - low))
+            at = min(box[axis], high - size)
+            box = list(box)
+            box[axis], box[axis + 2] = at, size
+            boxes[number] = tuple(box)
+    return boxes
 
 
 def fit(box, area, kind=None):
-    """The nearest box that is on the screen, no smaller than the kind's least size and no larger than the screen."""
+    """The nearest box that is on the screen, no smaller than the kind's least size, and in any case no larger than the screen."""
     left, top, width, height = box
     if kind:
-        width = max(kind.min[0], min(width, area[0]))
-        height = max(kind.min[1], min(height, area[1]))
+        width, height = max(kind.min[0], width), max(kind.min[1], height)
+    width, height = min(width, area[0]), min(height, area[1])
     return (max(0, min(left, area[0] - width)), max(0, min(top, area[1] - height)), width, height)
 
 
@@ -392,7 +461,7 @@ def _nearest(edges, lines):
 
 def snap_move(box, others, area, kind):
     """Pull a moved box to the edges, the middle and other widgets. Gives (box, guides); a guide is (axis, place)."""
-    box, guides = list(fit(box, area, kind)), []
+    box, guides = list(fit(box, area)), []
     for axis in (0, 1):
         low, size = box[axis], box[axis + 2]
         by, line = _nearest({'low': low, 'high': low + size, 'middle': low + size / 2}, _lines(others, area, axis))
@@ -406,7 +475,7 @@ def stretch(box, part, across, down, others, area, kind):
     """The box with the edges in `part` (letters of n, s, e, w) moved by this much. Gives (box, guides)."""
     box, guides = list(box), []
     for axis, by, low_edge, high_edge in ((0, across, 'w', 'e'), (1, down, 'n', 's')):
-        low, high, least = box[axis], box[axis] + box[axis + 2], kind.min[axis]
+        low, high, least = box[axis], box[axis] + box[axis + 2], min(kind.min[axis], box[axis + 2])
         if kind.resize not in ('both', ('width', 'height')[axis]):
             continue
         if high_edge in part or low_edge in part:

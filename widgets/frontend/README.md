@@ -30,9 +30,17 @@ blinks, and it cannot follow a pointer. The module sets the same margins and siz
 **Text can always be read.** The smallest text in a widget is never smaller than the system's own (its font size and scaling factor, followed
 while it runs). So a widget can be made as small as its text allows and no smaller; when the system's text is made larger, widgets that are
 too small for it grow, and those that would then lie on each other make room. The layout file keeps the sizes and places you chose, for when
-the text is smaller again. In `catalog.json`, `min` is what the content needs at 14-pixel text; `each` adds width per entry of a setting
-that is a list. In `eww.scss` nothing is smaller than `0.875em`, which is that text. Long names from outside end in dots, with the whole
-name in a tooltip; a note wraps, breaks long words and scrolls.
+the text is smaller again (`text` in it is the text size a widget was last arranged at). In `catalog.json`, `min` is what the content needs at 14-pixel text; `each` adds width per entry of a setting
+that is a list. In `eww.scss` nothing is smaller than `0.875em`, which is that text.
+
+**When not everything fits.** With very large text the least sizes together can be more than the screen. Then `Layout.make_room` tries
+smaller cards, and rows and columns, and takes the arrangement that shows the most. The text stays at its size: a card with less room than
+its content scrolls, both ways. No card leaves the screen or lies on another, unless you put it there and there is room for that.
+`watch.py` measures the screen without the panels (`Room`), so none lies under a panel that keeps its place either.
+
+**Long names.** A name from outside (song, artist, speakers, game, drive) ends in dots where its room ends. That is GTK's own cut, by drawn
+width: `:limit-width 24` is the width of about 24 average letters, so fewer W's or Japanese signs. The text under the pointer shows up to
+200 letters of it (`feeds.line`). A note wraps, breaks long words (`feeds.breakable`) and scrolls.
 
 **What keeps it going.** On Mesmerize the session starts and protects `watch` (Settings, Process protection); elsewhere the systemd unit
 does. `watch` ends when eww ends, when eww stops answering for a minute, or when it hangs itself (it then says where), and takes eww with
@@ -50,8 +58,9 @@ python3 -m unittest discover -s tests                              # no screen n
 tests/desktop/bench.sh OUT tests/desktop/run.sh                    # edit mode on an invisible Mesmerize desktop, with a real pointer (SCALE=1.5)
 tests/desktop/bench.sh OUT tests/desktop/run.sh load               # what they cost at rest; "film" makes the video
 tests/desktop/bench.sh OUT tests/desktop/run.sh switches           # every switch in the settings changes the picture
-LONG=1 tests/desktop/bench.sh OUT tests/desktop/needs.sh           # least sizes with the longest words (MESMERIZE_WIDGETS_TEXT=28: large text)
+LONG=1 tests/desktop/bench.sh OUT tests/desktop/needs.sh           # least sizes with the longest words (MESMERIZE_WIDGETS_TEXT=28 W=3840 H=2160: large text; LONG=W|cjk|emoji|arabic|zalgo: walls of those)
 tests/desktop/bench.sh OUT tests/desktop/text.sh                   # the system's text made larger and back while they run
+tests/desktop/bench.sh OUT tests/desktop/full.sh                   # every widget, text up to 3x, a late panel, the wheel (SCALES="1.5 3" ONLY="clock ...")
 tests/desktop/bench.sh OUT tests/desktop/protect.sh                # killed, frozen, eww frozen, eww killed
 SESSION=... FAKE=... tests/desktop/bench.sh OUT tests/desktop/session.sh   # under Mesmerize's process protection (cosmic-session's test build)
 dbus-run-session -- python3 tests/desktop/screens.py OUT           # two screens, and screens switched off and on (headless Sway)

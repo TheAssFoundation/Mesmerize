@@ -21,7 +21,8 @@
 ; The card every widget is on. "id-NAME" is how the module that moves windows knows them.
 (defwidget card [id kind]
   (box :class "card id-${id} ${kind} ${set[id]?.solid ?: false ? "solid" : ""}" :orientation "v" :space-evenly false
-    (box :vexpand true :valign "center" :orientation "v" :space-evenly false (children))))
+    (scroll :class "fits" :vscroll true :hscroll true :vexpand true :hexpand true       ; scrolls only when there is no room for it all
+      (box :valign "center" :orientation "v" :space-evenly false (children)))))
 
 ; An icon as large as the text around it says
 (defwidget icon [name ?class]
@@ -155,7 +156,7 @@
         (scale :class {controls.muted ?: false ? "volume muted" : "volume"} :hexpand true :valign "center" :min 0 :max 101 :value {controls.volume ?: 0}
                :onchange "\"$MESMERIZE_WIDGETS_FEED\" do controls ${id} vol {}")
         (label :class "volume-number" :xalign 1 :text "${controls.volume ?: 0}"))
-      (button :class "volume-output" :halign "center" :tooltip "Choose the output in the sound settings"
+      (button :class "volume-output" :halign "center" :tooltip "${controls.output ?: ""}: choose another in the sound settings"
               :onclick "\"$MESMERIZE_WIDGETS_FEED\" do controls ${id} open sound"
         (label :text {controls.output ?: ""} :limit-width 34)))
     (box :visible {set[id]?.tray ?: true} :halign "center"
@@ -170,7 +171,7 @@
            :style {(music.cover ?: "") != "" ? "background-image: url('file://${music.cover}');" : "background-image: -gtk-icontheme('folder-music-symbolic'); background-size: 2em 2em;"})
       (box :orientation "v" :space-evenly false :valign "center" :hexpand true
         (label :class "strong-line" :xalign 0 :limit-width {set[id]?.cover ?: true ? 22 : 36} :tooltip {music.title ?: ""} :text {music.title ?: ""})
-        (label :class "quiet" :xalign 0 :limit-width {set[id]?.cover ?: true ? 26 : 42} :text {music.artist ?: ""})
+        (label :class "quiet" :xalign 0 :limit-width {set[id]?.cover ?: true ? 26 : 42} :tooltip {music.artist ?: ""} :text {music.artist ?: ""})
         (box :visible {(set[id]?.time ?: true) && (music.long ?: "") != ""} (meter :class "song" :part {music.part ?: 0}))
         (centerbox
           (label :class "tiny" :halign "start" :visible {set[id]?.time ?: true} :text {music.at ?: ""})
@@ -269,7 +270,7 @@
 (defwindow note [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "260px" :height "180px" :anchor "top right")
   (box :class "card id-${id} note ${set[id]?.solid ?: false ? "solid" : ""}"       ; as card, but all of it is for the text
-    (scroll :vscroll true :hscroll false :vexpand true :hexpand true
+    (scroll :vscroll true :hscroll true :vexpand true :hexpand true
       (label :class "note-text" :wrap true :show-truncated false :xalign 0 :yalign 0 :unindent false
              :text {(set[id]?.text ?: "") != "" ? set[id].text : "Empty. Its words are in its settings."}))))
 

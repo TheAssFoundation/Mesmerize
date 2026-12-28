@@ -30,6 +30,8 @@ export S D M REAL=${REAL:-} HOME=$S/home XDG_CONFIG_HOME=$S/home/.config XDG_DAT
 export XDG_CURRENT_DESKTOP=COSMIC XDG_SESSION_TYPE=wayland DCONF_PROFILE=/usr/share/dconf/profile/cosmic GTK_A11Y=none NO_AT_BRIDGE=1 MODE COMP W H XN OUT WAIT QT_QPA_PLATFORM="wayland;xcb" QT_QPA_PLATFORMTHEME=qt5ct
 export LD_LIBRARY_PATH=$M/upstream/libdisplay-info-0.3-prefix/lib
 [ -n "${PRE:-}" ] && export PATH=$PRE:$PATH
+# a sandbox without /etc/fonts: there emoji would be drawn 136 pixels high (the rule that scales them is in there)
+[ -e /etc/fonts/fonts.conf ] || [ ! -e "$R/../fonts/fonts.conf" ] || export FONTCONFIG_PATH=$(readlink -f "$R/../fonts") FONTCONFIG_FILE=$(readlink -f "$R/../fonts/fonts.conf")
 unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS GTK_THEME
 dbus-run-session -- bash -c 'exec 2>"$OUT/.err.log"
 g(){ gsettings set org.gnome.desktop.interface "$@"; }

@@ -98,17 +98,24 @@ def service():
 def press(editor, words, which=0, wait=0.6):
     """Click the button with these words; tells when there is none."""
     path = OUT / 'buttons.json'
-    path.unlink(missing_ok=True)
-    os.kill(editor.pid, signal.SIGUSR2)
-    end = time.time() + 3
-    while not path.exists() and time.time() < end:
-        time.sleep(0.02)
-    there = json.loads(path.read_text()) if path.exists() else []
-    found = [one for one in there if one['words'].startswith(words)]
-    if not found:
-        check(f'a button "{words}"', [one['words'] for one in there], words)
-        return
-    do(f'at {found[which]["x"]} {found[which]["y"]}', 'click', wait=wait)
+    for _ in range(12):
+        path.unlink(missing_ok=True)
+        os.kill(editor.pid, signal.SIGUSR2)
+        end = time.time() + 3
+        while not path.exists() and time.time() < end:
+            time.sleep(0.02)
+        there = json.loads(path.read_text()) if path.exists() else []
+        found = [one for one in there if one['words'].startswith(words)]
+        if not found:
+            check(f'a button "{words}"', [one['words'] for one in there], words)
+            return
+        one = found[which]
+        top, end = one['seen']
+        if top + 8 < one['y'] < end - 8:
+            do(f'at {one["x"]} {one["y"]}', 'click', wait=wait)
+            return
+        do(f'at {one["x"]} {(top + end) / 2}', 'click 4' if one['y'] <= top + 8 else 'click 5', wait=0.4)      # the wheel, as a person would
+    check(f'the wheel reaches "{words}"', one['y'], one['seen'])
 
 
 def green(x, y):

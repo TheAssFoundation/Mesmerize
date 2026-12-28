@@ -19,6 +19,9 @@
 /* The glass is as clear as the panel's: a soft dark edge keeps the text readable on light pictures. */
 .card label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 
+/* A card with less room than its content (very large text, a small screen) scrolls. */
+.card scrollbar slider { min-width: 0.3em; min-height: 0.3em; margin: 0.1em; border-radius: 1em; background-color: rgba(255, 255, 255, 0.5); }
+
 .icon {
   min-width: 1.3em;
   min-height: 1.3em;

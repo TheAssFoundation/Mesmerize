@@ -6,12 +6,14 @@ Without that module everything still works, with the blink.
 """
 import fcntl
 import json
+import math
 import os
 import re
 import socket
 import subprocess
 import tempfile
 import time
+from dataclasses import replace
 
 from .model import FONT, SMALLEST, Problem, scale
 
@@ -97,9 +99,9 @@ class Place:
             return False
 
     def box(self, one):
-        name, _kind, screen, anchor, x, y, width, height, font = one
+        name, _kind, screen, anchor, x, y, width, height, font, *whole = one
         down, across = anchor.split()
-        return self.say('box', name, screen, down[0] + across[0], x, y, width, height, font)
+        return self.say('box', name, screen, down[0] + across[0], x, y, width, height, font, *(whole or (0, 0)))
 
     def sizes(self):
         """How large the widgets really are: {name: (width, height)}. Empty when the module is not there."""
@@ -142,12 +144,21 @@ def text():
     return max(0.5, min(4, pixels / SMALLEST))
 
 
+def runtime():
+    return os.path.join(os.environ.get('XDG_RUNTIME_DIR') or f'/tmp/mesmerize-widgets-{os.getuid()}', 'mesmerize-widgets')
+
+
 def sizes():
-    """How large the screens are, in the order of screens()."""
+    """How much room for widgets the screens have, in the order of screens(): less the panels, as far as `watch` has seen them."""
     from gi.repository import Gdk
+    try:
+        with open(os.path.join(runtime(), 'room.json')) as file:
+            room = {tuple(one[:3]): tuple(one[3:]) for one in json.load(file)}
+    except (OSError, ValueError, TypeError):
+        room = {}
     display = Gdk.Display.get_default()
     found = [display.get_monitor(number).get_geometry() for number in range(display.get_n_monitors())] if display else []
-    return [(one.width, one.height) for one in found]
+    return [room.get((number, one.width, one.height), (one.width, one.height)) for number, one in enumerate(found)]
 
 
 def spec(widget, kind, screen, size=None):
@@ -155,13 +166,16 @@ def spec(widget, kind, screen, size=None):
     this `size` that is too small for its place it is pulled in; the layout keeps the place for the larger one."""
     x, y = widget.x, widget.y
     if size:
+        widget = replace(widget, w=min(widget.w, size[0]), h=min(widget.h, size[1]))
         x, y = max(0, min(x, size[0] - widget.w)), max(0, min(y, size[1] - widget.h))
-    return (widget.id, widget.kind, screen, widget.anchor, x, y, widget.w, widget.h,
-            round(100 * FONT * scale(widget, kind)))
+    size = scale(widget, kind)
+    whole = tuple(math.ceil(part * size) for part in kind.need or kind.size)
+    squeezed = whole if whole[0] > widget.w + 1 or whole[1] > widget.h + 1 else ()       # its content is this large, and scrolls
+    return (widget.id, widget.kind, screen, widget.anchor, x, y, widget.w, widget.h, round(100 * FONT * size), *squeezed)
 
 
 def arguments(wanted):
-    name, kind, screen, anchor, x, y, width, height, _font = wanted
+    name, kind, screen, anchor, x, y, width, height = wanted[:8]
     return ['open', kind, '--id', name, '--arg', f'id={name}', '--screen', str(screen), '--anchor', anchor,
             '--pos', f'{x}x{y}', '--size', f'{width}x{height}']
 

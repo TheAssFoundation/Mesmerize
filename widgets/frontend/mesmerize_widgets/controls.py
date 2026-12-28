@@ -7,7 +7,7 @@ import subprocess
 
 from gi.repository import Gio, GLib
 
-from .feeds import CONFIG, FLUX, PROPS, SESSION, SYSTEM, Feed, launch, output, read
+from .feeds import CONFIG, FLUX, PROPS, SESSION, SYSTEM, Feed, launch, line, output, read
 
 DND = CONFIG / "cosmic/com.system76.CosmicNotifications/v1/do_not_disturb"
 HDR = CONFIG / "cosmic/com.system76.CosmicComp/v1/hdr_outputs"
@@ -21,7 +21,7 @@ def audio():
     volume = round(float(found[1]) * 100) if found else 0
     muted = "MUTED" in text or not found
     level = "muted" if muted or not volume else "low" if volume < 34 else "medium" if volume < 67 else "high"
-    return {"volume": volume, "muted": muted, "output": name[1] if name else "No output",
+    return {"volume": volume, "muted": muted, "output": line(name[1]) if name else "No output",
             "volume_icon": f"audio-volume-{level}-symbolic"}
 
 
@@ -34,7 +34,7 @@ def bluez():
             adapter, on = path, on or faces["org.bluez.Adapter1"].get("Powered", False)
         device = faces.get("org.bluez.Device1", {})
         if device.get("Connected"):
-            names.append(device.get("Alias", "Connected"))
+            names.append(line(device.get("Alias", "Connected")))
     return adapter, on, names
 
 
@@ -52,7 +52,7 @@ def network():
     kind = prop(main, nm + ".Connection.Active", "Type") if main and main != "/" else None
     wifi = kind == "802-11-wireless"
     icon = "wireless-connected" if wifi else "wired" if kind else "wired-disconnected"
-    return {"network": bool(kind), "network_name": (prop(main, nm + ".Connection.Active", "Id") if wifi
+    return {"network": bool(kind), "network_name": (line(prop(main, nm + ".Connection.Active", "Id") or "Wi-Fi") if wifi
                                                     else "Wired" if kind == "802-3-ethernet"
                                                     else "Online" if kind else "Offline"),
             "network_icon": f"network-{icon}-symbolic"}
@@ -114,7 +114,7 @@ class Controls(Feed):
                 self.listen()
             return GLib.SOURCE_REMOVE
 
-        def line(source, condition):
+        def heard(source, condition):
             text = source.readline() if condition & GLib.IO_IN else ""
             if text:
                 if "sink" in text or "server" in text:
@@ -134,7 +134,7 @@ class Controls(Feed):
         except OSError:
             return
         self.stops.append(quit)
-        GLib.io_add_watch(process.stdout, GLib.IO_IN | GLib.IO_HUP, line)
+        GLib.io_add_watch(process.stdout, GLib.IO_IN | GLib.IO_HUP, heard)
         self.changed("audio")
 
     def changed(self, part):

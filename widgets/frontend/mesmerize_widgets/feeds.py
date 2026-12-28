@@ -19,6 +19,7 @@ import socket
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import zoneinfo
@@ -174,9 +175,28 @@ class Feed:
         pass
 
 
+def line(text, most=200):
+    """A name from outside, as one line that is not endless: the widget cuts it further, the text under the pointer shows this."""
+    text = ' '.join(str(text)[:4000].split())
+    return text if len(text) <= most else text[:most].rstrip() + '…'
+
+
 def breakable(text):
-    """Very long words get places where a line may end (a space of no width), so that none runs over the edge."""
-    return re.sub(r'\S{13,}', lambda word: '\u200b'.join(re.findall('.{1,12}', word[0])), text)
+    """Very long words get places where a line may end (a space of no width) after every sixth letter, so that none runs over
+    the edge, not even of W's. What is one sign to the eye (accents, a family of emoji) is never taken apart."""
+    def parts(word):
+        signs = []
+        for letter in word[0]:
+            if signs and (unicodedata.category(letter) in ('Mn', 'Me', 'Mc', 'Cf') or signs[-1][-1] == '\u200d'
+                          or '\U0001f3fb' <= letter <= '\U0001f3ff' or '\U0001f1e6' <= letter <= '\U0001f1ff' and len(signs[-1]) == 1
+                          and '\U0001f1e6' <= signs[-1] <= '\U0001f1ff'):
+                signs[-1] += letter
+            else:
+                signs.append(letter)
+        return '\u200b'.join(''.join(signs[at:at + 6]) for at in range(0, len(signs), 6))
+    def wide(word):
+        return sum(1 + 0.7 * (letter in 'mwMW@%' or unicodedata.east_asian_width(letter) in 'WF') + 0.2 * letter.isupper() for letter in word[0])
+    return re.sub(r'\S{7,}', lambda word: parts(word) if wide(word) > 12 else word[0], text)
 
 
 class Settings(Feed):
@@ -415,7 +435,7 @@ class Weather(Feed):
                              'low': degrees(daily['temperature_2m_min'][number])})
             shown[name] = {'temperature': degrees(now['temperature_2m']) + ('F' if f else 'C'), 'text': text, 'icon': icon,
                            'more': f'Feels like {degrees(now["apparent_temperature"])}  ·  {now["relative_humidity_2m"]} %  ·  {wind}',
-                           'place': place[2], 'days': days}
+                           'place': line(place[2]), 'days': days}
         return shown
 
 
@@ -564,7 +584,7 @@ class Drives(Feed):
             name = 'System' if where == '/' else os.path.basename(where)
             if re.fullmatch(r'[0-9a-fA-F-]{16,}', name):
                 name = f'{whole / 1e12:.0f} TB drive' if whole >= 1e12 else f'{whole / 1e9:.0f} GB drive'
-            drives.append({'name': name, 'where': where, 'part': round(100 * (1 - free / whole)),
+            drives.append({'name': line(name), 'where': where, 'part': round(100 * (1 - free / whole)),
                            'more': f'{free / 1e12:.1f} TB free' if free >= 1e12 else f'{free / 1e9:.0f} GB free'})
         return {'drives': drives[:4]}
 
@@ -654,8 +674,8 @@ class Music(Feed):
             seconds = int(length) // 1_000_000
             hours, minutes = divmod(seconds // 60, 60)
             return f'{hours}h{minutes:02}' if hours else f'{minutes}:{seconds % 60:02}'
-        return {'there': bool(name), 'plays': plays, 'title': str(track.get('xesam:title') or ('Nothing is playing' if not name else 'Unknown')),
-                'artist': ', '.join(track.get('xesam:artist') or []) or str(track.get('xesam:album') or ''),
+        return {'there': bool(name), 'plays': plays, 'title': line(track.get('xesam:title') or ('Nothing is playing' if not name else 'Unknown')),
+                'artist': line(', '.join(track.get('xesam:artist') or []) or track.get('xesam:album') or ''),
                 'cover': self.cover(track.get('mpris:artUrl')), 'part': round(100 * at / long, 1) if long > 0 else 0,
                 'at': minutes(at) if long > 0 else '', 'long': minutes(long) if long > 0 else '',
                 'icon': f'media-playback-{"pause" if plays else "start"}-symbolic'}
@@ -693,7 +713,7 @@ class Wallpaper(Feed):
         says = (SESSION.call(*FLUX, PROPS, 'GetAll', GLib.Variant('(s)', (FLUX[0],))) or [{}])[0]
         source, plays = says.get('Source') or '', bool(says.get('Playing'))
         return {'there': bool(says), 'plays': plays, 'shuffles': self.shuffles(),
-                'name': Path(source).stem if source else 'No moving wallpaper',
+                'name': line(Path(source).stem) if source else 'No moving wallpaper',
                 'state': 'Playing' if plays else 'Paused' if says else 'Flux is not running',
                 'icon': f'media-playback-{"pause" if plays else "start"}-symbolic'}
 
@@ -783,7 +803,7 @@ def application(name):
     if not found:
         return None
     icon = found.get_icon()
-    return {'id': name, 'name': found.get_display_name(), 'icon': icon.to_string() if icon else 'application-x-executable'}
+    return {'id': name, 'name': line(found.get_display_name()), 'icon': icon.to_string() if icon else 'application-x-executable'}
 
 
 def usual_applications():
@@ -836,7 +856,7 @@ class Games(Feed):
                         seen.add(number)
                         games.append((int(said['LastPlayed']), number, said['name']))
         games.sort(reverse=True)
-        return {'games': [{'id': number, 'name': name, 'css': self.cover(steam, number)} for _when, number, name in games[:4]]}
+        return {'games': [{'id': number, 'name': line(name), 'css': self.cover(steam, number)} for _when, number, name in games[:4]]}
 
     @staticmethod
     def cover(steam, number):

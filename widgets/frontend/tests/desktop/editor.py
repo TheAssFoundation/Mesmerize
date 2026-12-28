@@ -32,7 +32,10 @@ def tell(editor):
             def walk(widget, beside=''):
                 if isinstance(widget, (Gtk.Button, Gtk.Entry, Gtk.Switch, Gtk.TextView)):
                     at = widget.translate_coordinates(window, 0, 0)
-                    found.append({'words': words(widget) or beside, 'kind': type(widget).__name__, 'screen': screen.number,
+                    shut = widget.get_ancestor(Gtk.ScrolledWindow)
+                    first = shut.translate_coordinates(window, 0, 0)[1] if shut else 0
+                    found.append({'words': words(widget) or beside,
+                                  'seen': [top + first, top + first + (shut.get_allocated_height() if shut else high)], 'kind': type(widget).__name__, 'screen': screen.number,
                                   'x': left + at[0] + widget.get_allocated_width() / 2, 'y': top + at[1] + widget.get_allocated_height() / 2})
                 elif isinstance(widget, Gtk.Container):
                     labels = ' / '.join(one.get_text() for one in widget.get_children() if isinstance(one, Gtk.Label))

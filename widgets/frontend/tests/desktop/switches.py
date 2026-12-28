@@ -29,24 +29,22 @@ for kind, about in kinds.items():
     if not switches:
         continue
     name = s.run('add', kind, '--at', '60,60').split()[-1]
+    if kind == 'analog':                                        # the other switches are judged with the hand that moves put away
+        s.run('set', name, 'seconds', 'off')
     time.sleep(3 if kind == 'weather' else 2)
     box = s.box(name)
     plain = [picture('plain', box)]
     time.sleep(1.2)
     noise = differ(plain[0], picture('again', box))
     for one in switches:
-        s.run('set', name, one['key'], 'off' if one['default'] else 'on')
+        first = one['default'] and (kind, one['key']) != ('analog', 'seconds')
+        s.run('set', name, one['key'], 'off' if first else 'on')
         time.sleep(0.8)
         now = picture(one['key'], box)
         d = differ(plain[0], now)
-        if (kind, one['key']) == ('analog', 'seconds'):         # the hand moves anyway: without it, two pictures are the same
-            time.sleep(1.2)
-            still = differ(now, picture('again', box))
-            s.check(f'{kind}: {one["title"]} (still without it: {still} pixels)', still < 30)
-        else:
-            s.check(f'{kind}: {one["title"]} (changes {d} pixels, {noise} by itself)', d > max(30, noise * 2))
+        s.check(f'{kind}: {one["title"]} (changes {d} pixels, {noise} by itself)', d > max(30, noise * 2))
         plain.append(now)
-        s.run('set', name, one['key'], 'on' if one['default'] else 'off')
+        s.run('set', name, one['key'], 'on' if first else 'off')
         time.sleep(0.4)
     subprocess.run(['ffmpeg', '-v', 'error', '-y', *sum((['-i', str(p)] for p in plain), []), '-filter_complex', f'hstack=inputs={len(plain)}', str(s.OUT / f'{kind}.png')])
     s.run('remove', name)

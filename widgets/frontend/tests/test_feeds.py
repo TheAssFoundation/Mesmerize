@@ -141,5 +141,23 @@ class Feeds(unittest.TestCase):
         self.assertEqual(one.server.sent, [])
 
 
+class Endless(unittest.TestCase):
+    def test_a_name_is_one_line_of_at_most_200(self):
+        self.assertEqual(feeds.line(' A song\n\tin two lines '), 'A song in two lines')
+        self.assertEqual(len(feeds.line('W' * 100_000)), 201)
+
+    def test_long_words_can_break_and_ordinary_ones_do_not(self):
+        self.assertEqual(feeds.breakable('Call the dentist yesterday'), 'Call the dentist yesterday')
+        for word in ('W' * 9, 'Donaudampfschifffahrt', '東京都特許許可局長今日急遽'):
+            self.assertIn('\u200b', feeds.breakable(word))
+            self.assertEqual(feeds.breakable(word).replace('\u200b', ''), word)
+
+    def test_one_sign_is_never_taken_apart(self):
+        family = '👨\u200d👩\u200d👧\u200d👦'
+        self.assertEqual(set(''.join(feeds.breakable(family * 13).split('\u200b')).replace(family, '')), set())
+        self.assertTrue(all(len(part) % len(family) == 0 for part in feeds.breakable(family * 13).split('\u200b')))
+        self.assertTrue(all(not part.startswith('\u0301') for part in feeds.breakable('e\u0301' * 40).split('\u200b')))
+
+
 if __name__ == '__main__':
     unittest.main()
