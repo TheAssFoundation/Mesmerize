@@ -60,6 +60,7 @@ python3 -m unittest discover -s tests                              # no screen n
 tests/desktop/bench.sh OUT tests/desktop/run.sh                    # edit mode on an invisible Mesmerize desktop, with a real pointer (SCALE=1.5)
 tests/desktop/bench.sh OUT tests/desktop/run.sh load               # what they cost at rest; "film" makes the video
 tests/desktop/bench.sh OUT tests/desktop/run.sh outputs            # a label for a sound output
+tests/desktop/bench.sh OUT tests/desktop/run.sh apps               # programs of one's own in Shortcuts
 tests/desktop/bench.sh OUT tests/desktop/run.sh hint               # pictures of the text under the pointer
 tests/desktop/bench.sh OUT tests/desktop/run.sh switches           # every switch in the settings changes the picture
 LONG=1 tests/desktop/bench.sh OUT tests/desktop/needs.sh           # least sizes with the longest words (MESMERIZE_WIDGETS_TEXT=28 W=3840 H=2160: large text; LONG=W|cjk|emoji|arabic|zalgo: walls of those)
