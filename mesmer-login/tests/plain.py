@@ -4,6 +4,8 @@ import time
 from drive import Guest, brightness
 
 g = Guest()
+if (g.work / "home/.local/state/mesmer-login/wallpaper").exists():
+    print("this one is for a computer nobody has logged in to: start guest.sh with NEW=1"); g.do("quit"); raise SystemExit(2)
 try:
     g.check("the greeter runs", g.until("pgrep -af sddm-greeter", "sddm-greeter", 60))
     time.sleep(20); g.shot("plain-login")

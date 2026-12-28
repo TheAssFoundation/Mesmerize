@@ -1,7 +1,7 @@
 # System settings for Mesmerize on plain Arch; values after CachyOS-Settings, see README.md.
 pkgname=mesmerize-tuning
-pkgver=0.2.0
-pkgrel=3
+pkgver=0.3.0
+pkgrel=1
 pkgdesc='Mesmerize: compressed swap, memory, disk, game and audio settings'
 arch=('any')
 url='https://github.com/TheAssFoundation/Mesmerize'
@@ -10,7 +10,7 @@ depends=('systemd' 'zram-generator')
 optdepends=('hdparm: keep internal hard disks from parking all the time')
 conflicts=('cachyos-settings')
 source=(sysctl.conf zram-generator.conf udev.rules system.conf user.conf oomd-slice.conf oomd-session.conf delegate.conf README.md)
-sha256sums=('b36d37d6f0d313263107007af42648d84c6fe812fb0903d3bcfe08f0a6e9ce51' '4991c53270f7695caeec3e22b01f950b06b76784f1ff8915f6adecedb6b057fb' 'a7a0a86b25dbc55d8c3c94f8fc8b6c1b5dd6689ba611335d056cc96bf40a384e' '24d9f3af72c533f36f91113e512f56ad830b4b5f352a6f6897a68cf7be6e9ba7' '4b3ba5f28ddeec948e19800d8cc20b3378e0690ec828411f30750c6230427383' '4a428558b1936b01eeed5714ce1886d8febf7557c669d451558316e65abe8f6b' 'd9a10657760c195ae0108f4e78528c406b49018ec319856b8535ee7bf0830bab' 'ba9d935f006ff53a0c13d8097697eb9715486220ecd59ad5c3e32d56e2d6d3f0' '9ba54e75bff3a6757938ba94a0c9efb2c75a1fc580fcf9bd61ca0401ed956898')
+sha256sums=('b36d37d6f0d313263107007af42648d84c6fe812fb0903d3bcfe08f0a6e9ce51' '4991c53270f7695caeec3e22b01f950b06b76784f1ff8915f6adecedb6b057fb' 'a7a0a86b25dbc55d8c3c94f8fc8b6c1b5dd6689ba611335d056cc96bf40a384e' '24d9f3af72c533f36f91113e512f56ad830b4b5f352a6f6897a68cf7be6e9ba7' '4b3ba5f28ddeec948e19800d8cc20b3378e0690ec828411f30750c6230427383' '4a428558b1936b01eeed5714ce1886d8febf7557c669d451558316e65abe8f6b' 'd9a10657760c195ae0108f4e78528c406b49018ec319856b8535ee7bf0830bab' 'ba9d935f006ff53a0c13d8097697eb9715486220ecd59ad5c3e32d56e2d6d3f0' 'b57e69432e542ce9c7d45737f7757d7e883544d7bdaa735df76206a126c8dc0d')
 
 source+=(makepkg.conf)
 sha256sums+=('3412f7197930e12a28d06da0cec5a35683a9c79b2f8091ce9f7aa0595b8ec772')
@@ -33,6 +33,13 @@ package() {
   install -Dm644 /dev/stdin "$s/journald.conf.d/10-mesmerize.conf" <<< $'[Journal]\nSystemMaxUse=50M'
   install -Dm644 /dev/stdin "$pkgdir/usr/lib/NetworkManager/conf.d/mesmerize-dns.conf" <<< $'[main]\ndns=systemd-resolved'
   install -Dm644 /dev/stdin "$pkgdir/etc/security/limits.d/20-mesmerize-audio.conf" <<< $'@audio - rtprio 99\n@audio - nice -11'
+  # The desktop goes first when a compile takes every thread: ten shares of the processor for each of its parts against one.
+  # Nothing is kept free, so a compile loses hardly any speed (measured, README.md). cosmic-comp runs in session-N.scope,
+  # sound in session.slice, the other parts in scopes of their own.
+  local u
+  for u in system/session-.scope user/session.slice user/cosmic-.scope user/cosmic-.service user/mesmerize-.scope; do
+    install -Dm644 /dev/stdin "$s/$u.d/20-mesmerize-desktop-first.conf" <<< $'['"$(t=${u##*.}; echo "${t^}")"$']\nCPUWeight=1000'
+  done
   # Steam at login: into the tray, no window (the unit systemd makes from Steam's own autostart entry)
   # Steam leaves ~/.steam/steam.pipe behind; its starter then calls a Steam that is not there and logs an error. A pipe that
   # nobody reads goes first (Steam makes a new one); one that a running Steam reads stays.

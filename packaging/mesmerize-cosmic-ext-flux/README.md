@@ -1,7 +1,7 @@
 # mesmerize-cosmic-ext-flux
 
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
-Built from upstream commit cc9897d with six patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
+Built from upstream commit cc9897d with eight patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
 
 `0001-…patch` (written with AI assistance; offered upstream: https://github.com/franz-net/cosmic-ext-flux/issues/28):
 
@@ -49,6 +49,10 @@ Built from upstream commit cc9897d with six patches of ours (cross-fade at upstr
 
 `0007-…patch` (pkgrel 11, written with AI assistance, not offered yet): a video starts again without a pause. Its last picture is
 followed by the first one on time (17 ms at 60 pictures a second; it was 25 to 37 ms). GIFs loop as before. Short loops need this.
+
+`0008-…patch` (pkgrel 12, written with AI assistance, not offered yet): the graphics card turns the pictures into the display's colours
+and the compositor reads them there. 4K 60 with 10 bits: 95 % of a processor thread and 17 pictures a second before, 1.5 % and 60 now.
+Without VA-API the processor does it on four threads.
 
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 

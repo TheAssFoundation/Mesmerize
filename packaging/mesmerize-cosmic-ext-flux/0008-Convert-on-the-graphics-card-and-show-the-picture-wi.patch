@@ -1,0 +1,1173 @@
+From 909a8ce554121408907b0419119d130a554fba13 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:43:47 -0500
+Subject: [PATCH] Convert on the graphics card, and show the picture without
+ copying it
+
+videoconvert turned every frame into BGRA on one thread: a 4K 60 video with
+10 bits took 95 % of it and still showed only 17 pictures a second. vapostproc
+does that on the card, and the compositor reads the result there (dma-buf):
+1.5 % of a thread at 60 a second, and the compositor's share falls to a third.
+
+Pictures come into memory only where they are mixed: during a cross-fade, when
+the wallpaper spans displays, and when displays differ in size. Without VA-API,
+or when it fails on a source, the processor converts as before, on 4 threads.
+
+Assisted-by: Claude
+---
+ Cargo.lock            |  65 ++++++++-
+ daemon/Cargo.toml     |   5 +-
+ daemon/src/card.rs    | 315 ++++++++++++++++++++++++++++++++++++++++++
+ daemon/src/decoder.rs | 141 +++++++++++++------
+ daemon/src/main.rs    |   5 +-
+ daemon/src/wayland.rs | 181 +++++++++++++++++++++---
+ 6 files changed, 640 insertions(+), 72 deletions(-)
+ create mode 100644 daemon/src/card.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index c5344ca..03ac359 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1027,7 +1027,9 @@ dependencies = [
+  "cosmic-client-toolkit 0.1.0",
+  "futures-util",
+  "gstreamer",
++ "gstreamer-allocators",
+  "gstreamer-app",
++ "gstreamer-video",
+  "libc",
+  "smithay-client-toolkit",
+  "tokio",
+@@ -1381,7 +1383,7 @@ dependencies = [
+  "libc",
+  "option-ext",
+  "redox_users",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
+ ]
+ 
+ [[package]]
+@@ -2172,6 +2174,32 @@ dependencies = [
+  "thiserror 2.0.18",
+ ]
+ 
++[[package]]
++name = "gstreamer-allocators"
++version = "0.23.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "45f3c36aa5bc98e5dbfd19a27536373167ab1ad734ffafb84d5d65203fe75208"
++dependencies = [
++ "glib",
++ "gstreamer",
++ "gstreamer-allocators-sys",
++ "libc",
++ "once_cell",
++]
++
++[[package]]
++name = "gstreamer-allocators-sys"
++version = "0.23.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c005b6cfae0c7e97b0ea95921f561fc8a8786b734cec25c29363a52305074a10"
++dependencies = [
++ "glib-sys",
++ "gobject-sys",
++ "gstreamer-sys",
++ "libc",
++ "system-deps",
++]
++
+ [[package]]
+ name = "gstreamer-app"
+ version = "0.23.5"
+@@ -2239,6 +2267,37 @@ dependencies = [
+  "system-deps",
+ ]
+ 
++[[package]]
++name = "gstreamer-video"
++version = "0.23.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1318b599d77ca4f7702ecbdeac1672d6304cb16b7e5752fabb3ee8260449a666"
++dependencies = [
++ "cfg-if",
++ "futures-channel",
++ "glib",
++ "gstreamer",
++ "gstreamer-base",
++ "gstreamer-video-sys",
++ "libc",
++ "once_cell",
++ "thiserror 2.0.18",
++]
++
++[[package]]
++name = "gstreamer-video-sys"
++version = "0.23.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0a70f0947f12d253b9de9bc3fd92f981e4d025336c18389c7f08cdf388a99f5c"
++dependencies = [
++ "glib-sys",
++ "gobject-sys",
++ "gstreamer-base-sys",
++ "gstreamer-sys",
++ "libc",
++ "system-deps",
++]
++
+ [[package]]
+ name = "guillotiere"
+ version = "0.6.2"
+@@ -4680,7 +4739,7 @@ dependencies = [
+  "errno",
+  "libc",
+  "linux-raw-sys 0.12.1",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
+ ]
+ 
+ [[package]]
+@@ -5594,7 +5653,7 @@ checksum = "51b70b87d15e91f553711b40df3048faf27a7a04e01e0ddc0cf9309f0af7c2ca"
+ dependencies = [
+  "memoffset",
+  "tempfile",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
+ ]
+ 
+ [[package]]
+diff --git a/daemon/Cargo.toml b/daemon/Cargo.toml
+index 841ba3e..867a7c0 100644
+--- a/daemon/Cargo.toml
++++ b/daemon/Cargo.toml
+@@ -22,7 +22,10 @@ wayland-client = "0.31"
+ cosmic-client-toolkit = { git = "https://github.com/pop-os/cosmic-protocols", rev = "d0e95be" }
+ 
+ gstreamer = "0.23"
+-gstreamer-app = "0.23"
++# 1.24: a receiver that can say it reads pictures from the graphics card
++gstreamer-app = { version = "0.23", features = ["v1_24"] }
++gstreamer-video = "0.23"
++gstreamer-allocators = "0.23"
+ 
+ tokio = { version = "1", features = ["rt", "macros", "sync"] }
+ zbus = { version = "5", default-features = false, features = ["tokio"] }
+diff --git a/daemon/src/card.rs b/daemon/src/card.rs
+new file mode 100644
+index 0000000..fa1d084
+--- /dev/null
++++ b/daemon/src/card.rs
+@@ -0,0 +1,315 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Pictures that stay on the graphics card: the card decodes them, turns them into the display's colours, and the
++//! compositor reads them where they are. A 4K picture is 33 MB; copying 60 of them a second, twice, is what this saves.
++
++use gstreamer as gst;
++use gstreamer::prelude::*;
++use gstreamer_allocators as gst_allocators;
++use gstreamer_app as gst_app;
++use gstreamer_video as gst_video;
++use smithay_client_toolkit::{
++    dmabuf::{DmabufFeedback, DmabufState},
++    reexports::protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
++};
++use std::{
++    collections::HashMap,
++    os::fd::BorrowedFd,
++};
++use wayland_client::{protocol::wl_buffer::WlBuffer, Proxy, QueueHandle};
++
++/// "No modifier known": such a buffer cannot be described to GStreamer.
++const MODIFIER_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
++
++const fn fourcc(name: &[u8; 4]) -> u32 {
++    u32::from_le_bytes(*name)
++}
++
++/// Without alpha first: the compositor then knows that nothing shows through the wallpaper.
++const FORMATS: [u32; 2] = [fourcc(b"XR24"), fourcc(b"AR24")];
++
++/// One decoded picture, BGRA in either case.
++pub enum Frame {
++    Memory(Vec<u8>),
++    Card(CardFrame),
++}
++
++impl Frame {
++    /// The picture in memory, copied from the card if it is there.
++    pub fn into_memory(self) -> Option<Vec<u8>> {
++        match self {
++            Frame::Memory(pixels) => Some(pixels),
++            Frame::Card(frame) => frame.to_memory(),
++        }
++    }
++}
++
++struct Plane {
++    memory: usize,
++    offset: u32,
++    stride: u32,
++}
++
++/// A picture on the card. The decoder does not write into it again before this is dropped.
++#[derive(Clone)]
++pub struct CardFrame {
++    sample: gst::Sample,
++    /// The decoder's connection to the card. The picture is read back through it: a connection of its own for every
++    /// picture is never closed again by GStreamer 1.28, four threads and four files each.
++    connection: Option<gst::Context>,
++    pub width: u32,
++    pub height: u32,
++}
++
++/// `XR24:0x0200000000082305`, or `XR24` alone for rows that simply follow each other.
++fn parse_drm_format(text: &str) -> Option<(u32, u64)> {
++    let (name, modifier) = text.split_once(':').unwrap_or((text, "0x0"));
++    let modifier = u64::from_str_radix(modifier.strip_prefix("0x")?, 16).ok()?;
++    Some((fourcc(name.as_bytes().try_into().ok()?), modifier))
++}
++
++fn drm_format_name(format: u32, modifier: u64) -> String {
++    let name = String::from_utf8_lossy(&format.to_le_bytes()).into_owned();
++    if modifier == 0 { name } else { format!("{name}:{modifier:#018x}") }
++}
++
++impl CardFrame {
++    /// `None`: the sample is an ordinary picture in memory.
++    pub fn new(sample: &gst::Sample, decoder: &gst::Element) -> Option<Self> {
++        let caps = sample.caps()?;
++        if !caps.features(0)?.contains("memory:DMABuf") {
++            return None;
++        }
++        let structure = caps.structure(0)?;
++        let size = |name| structure.get::<i32>(name).ok().and_then(|n| u32::try_from(n).ok());
++        Some(CardFrame { width: size("width")?, height: size("height")?, connection: decoder.parent().and_downcast::<gst::Element>().and_then(|pipeline| pipeline.context("gst.va.display.handle")), sample: sample.clone() })
++    }
++
++    fn format(&self) -> Option<(u32, u64)> {
++        parse_drm_format(self.sample.caps()?.structure(0)?.get::<&str>("drm-format").ok()?)
++    }
++
++    fn planes(&self) -> Option<Vec<Plane>> {
++        let buffer = self.sample.buffer()?;
++        let meta = buffer.meta::<gst_video::VideoMeta>()?;
++        (0..meta.n_planes() as usize)
++            .map(|plane| {
++                let at = *meta.offset().get(plane)?;
++                let (range, skip) = buffer.find_memory(at..at + 1)?;
++                let offset = buffer.peek_memory(range.start).offset() + skip;
++                Some(Plane {
++                    memory: range.start,
++                    offset: u32::try_from(offset).ok()?,
++                    stride: u32::try_from(*meta.stride().get(plane)?).ok()?,
++                })
++            })
++            .collect()
++    }
++
++    fn fd(&self, memory: usize) -> Option<BorrowedFd<'_>> {
++        let memory = self.sample.buffer()?.peek_memory(memory).downcast_memory_ref::<gst_allocators::DmaBufMemory>()?;
++        // Safety: the descriptor belongs to the memory, which lives as long as the sample does.
++        Some(unsafe { BorrowedFd::borrow_raw(memory.fd()) })
++    }
++
++    /// The same number for the same piece of the card's memory: its inode, which stays taken for as long as anyone,
++    /// the compositor included, has the memory open.
++    fn id(&self) -> Option<u64> {
++        use std::os::fd::AsRawFd;
++        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
++        // Safety: fstat fills the struct when it returns 0.
++        unsafe { (libc::fstat(self.fd(0)?.as_raw_fd(), stat.as_mut_ptr()) == 0).then(|| stat.assume_init().st_ino) }
++    }
++
++    /// The pixels, for a cross-fade or the picture kept on the disk. Takes some milliseconds.
++    pub fn to_memory(&self) -> Option<Vec<u8>> {
++        let pipeline = gst::Pipeline::new();
++        let source = gst_app::AppSrc::builder().caps(&self.sample.caps_owned()?).format(gst::Format::Time).build();
++        let convert = gst::ElementFactory::make("vapostproc").build().ok()?;
++        if let Some(connection) = &self.connection {
++            pipeline.set_context(connection);
++        }
++        let sink = gst_app::AppSink::builder()
++            .caps(&gst::Caps::builder("video/x-raw").field("format", "BGRA").field("width", self.width as i32).field("height", self.height as i32).build())
++            .sync(false)
++            .build();
++        pipeline.add_many([source.upcast_ref(), &convert, sink.upcast_ref()]).ok()?;
++        gst::Element::link_many([source.upcast_ref(), &convert, sink.upcast_ref()]).ok()?;
++        let pixels = (|| {
++            pipeline.set_state(gst::State::Playing).ok()?;
++            source.push_buffer(self.sample.buffer_owned()?).ok()?;
++            let sample = sink.try_pull_sample(gst::ClockTime::from_mseconds(500))?;
++            sample.buffer()?.map_readable().ok().map(|map| map.to_vec())
++        })();
++        let _ = pipeline.set_state(gst::State::Null);
++        if pixels.is_none() {
++            tracing::warn!("Cannot read a picture back from the graphics card");
++        }
++        pixels
++    }
++}
++
++/// What the converter may put out so that both it and the compositor know the layout. `None`: nothing fits.
++pub fn shared_caps(converter: &gst::Caps, compositor: &[(u32, u64)]) -> Option<gst::Caps> {
++    FORMATS.iter().find_map(|format| {
++        let names: Vec<String> = compositor
++            .iter()
++            .filter(|(f, modifier)| f == format && *modifier != MODIFIER_INVALID)
++            .map(|&(f, modifier)| drm_format_name(f, modifier))
++            .collect();
++        if names.is_empty() {
++            return None;
++        }
++        let caps = gst::Caps::builder("video/x-raw")
++            .features(["memory:DMABuf"])
++            .field("format", "DMA_DRM")
++            .field("drm-format", gst::List::new(names))
++            .build();
++        converter.can_intersect(&caps).then_some(caps)
++    })
++}
++
++/// The compositor's side: its handles for the decoder's few pieces of memory, each made once.
++pub struct CardBuffers {
++    pub state: DmabufState,
++    formats: Vec<(u32, u64)>,
++    known: HashMap<u64, WlBuffer>,
++    /// Being made: which request, for which memory.
++    creating: Option<(ZwpLinuxBufferParamsV1, u64)>,
++    /// What the compositor may still read, with the picture that must not be overwritten until it says so.
++    shown: Vec<(WlBuffer, CardFrame)>,
++    /// A handle could not be made: pictures go through memory from then on.
++    refused: bool,
++}
++
++impl CardBuffers {
++    pub fn new(state: DmabufState) -> Self {
++        CardBuffers { state, formats: Vec::new(), known: HashMap::new(), creating: None, shown: Vec::new(), refused: false }
++    }
++
++    pub fn feedback(&mut self, feedback: &DmabufFeedback) {
++        self.formats = feedback.format_table().iter().map(|f| (f.format, f.modifier)).collect();
++    }
++
++    /// Formats and layouts the compositor can read; empty when there is no way.
++    pub fn formats(&self) -> Vec<(u32, u64)> {
++        if self.refused {
++            Vec::new()
++        } else if self.formats.is_empty() {
++            self.state.modifiers().iter().map(|f| (f.format, f.modifier)).collect()
++        } else {
++            self.formats.clone()
++        }
++    }
++
++    pub fn is_creating(&self) -> bool {
++        self.creating.is_some()
++    }
++
++    pub fn get(&self, frame: &CardFrame) -> Option<WlBuffer> {
++        self.known.get(&frame.id()?).cloned()
++    }
++
++    /// Ask for a handle; the answer comes as `created` or `failed`. `false`: it cannot even be asked for.
++    pub fn create<D>(&mut self, frame: &CardFrame, qh: &QueueHandle<D>) -> bool
++    where
++        D: wayland_client::Dispatch<ZwpLinuxBufferParamsV1, smithay_client_toolkit::globals::GlobalData> + 'static,
++    {
++        let request = || {
++            let ((format, modifier), planes, id) = (frame.format()?, frame.planes()?, frame.id()?);
++            let params = self.state.create_params(qh).ok()?;
++            for (index, plane) in planes.iter().enumerate() {
++                params.add(frame.fd(plane.memory)?, index as u32, plane.offset, plane.stride, modifier);
++            }
++            Some((params.create(frame.width as i32, frame.height as i32, format, Flags::empty()), id))
++        };
++        self.creating = request();
++        self.refused |= self.creating.is_none();
++        self.creating.is_some()
++    }
++
++    pub fn created(&mut self, params: &ZwpLinuxBufferParamsV1, buffer: WlBuffer) {
++        match self.creating.take() {
++            Some((ours, id)) if ours == *params => {
++                if let Some(old) = self.known.insert(id, buffer) {
++                    self.destroy_unless_shown(old);
++                }
++            }
++            other => {
++                self.creating = other;
++                buffer.destroy();
++            }
++        }
++        params.destroy();
++    }
++
++    pub fn failed(&mut self, params: &ZwpLinuxBufferParamsV1) {
++        tracing::warn!("The compositor cannot read the decoder's pictures, going through memory");
++        self.creating = None;
++        self.refused = true;
++        params.destroy();
++    }
++
++    /// The compositor reads `buffer` from now on.
++    pub fn show(&mut self, buffer: &WlBuffer, frame: CardFrame) {
++        self.shown.retain(|(b, _)| b != buffer);
++        self.shown.push((buffer.clone(), frame));
++    }
++
++    pub fn released(&mut self, buffer: &WlBuffer) {
++        self.shown.retain(|(b, _)| b != buffer);
++        if !self.known.values().any(|b| b == buffer) {
++            buffer.destroy();
++        }
++    }
++
++    fn destroy_unless_shown(&self, buffer: WlBuffer) {
++        if buffer.is_alive() && !self.shown.iter().any(|(b, _)| *b == buffer) {
++            buffer.destroy();
++        }
++    }
++
++    /// The decoder is another one, or no longer keeps its pictures on the card: its memory will not come again.
++    pub fn forget(&mut self) {
++        for (_, buffer) in std::mem::take(&mut self.known) {
++            self.destroy_unless_shown(buffer);
++        }
++    }
++}
++
++/// Caps that any picture has, wherever it is.
++pub fn any_video() -> gst::caps::Builder<gst::caps::HasFeatures> {
++    gst::Caps::builder("video/x-raw").any_features()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::str::FromStr;
++
++    #[test]
++    fn formats_have_the_names_gstreamer_gives_them() {
++        for (text, format) in [("XR24", (fourcc(b"XR24"), 0)), ("AR24:0x0200000000082305", (fourcc(b"AR24"), 0x0200_0000_0008_2305))] {
++            assert_eq!(parse_drm_format(text), Some(format));
++            assert_eq!(drm_format_name(format.0, format.1), text);
++        }
++        assert_eq!(parse_drm_format("AR24:nonsense"), None);
++        assert_eq!(parse_drm_format("AR2"), None);
++    }
++
++    #[test]
++    fn only_a_layout_both_sides_know_is_used() {
++        gst::init().unwrap();
++        let converter = gst::Caps::from_str(
++            "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format={(string)AR24:0x0200000000000001,(string)XR24:0x0200000000000001}",
++        )
++        .unwrap();
++        let (xr, ar) = (fourcc(b"XR24"), fourcc(b"AR24"));
++        let tiled = 0x0200_0000_0000_0001;
++        let chosen = |list: &[(u32, u64)]| shared_caps(&converter, list).map(|caps| caps.to_string());
++        assert!(chosen(&[(ar, tiled), (xr, tiled)]).unwrap().contains("XR24:0x0200000000000001"));
++        assert!(chosen(&[(ar, tiled), (xr, 7)]).unwrap().contains("AR24:0x0200000000000001"));
++        assert_eq!(chosen(&[(xr, 7), (ar, MODIFIER_INVALID)]), None);
++        assert_eq!(chosen(&[]), None);
++    }
++}
+diff --git a/daemon/src/decoder.rs b/daemon/src/decoder.rs
+index ce85f0e..d02e68d 100644
+--- a/daemon/src/decoder.rs
++++ b/daemon/src/decoder.rs
+@@ -2,17 +2,32 @@
+ 
+ //! GStreamer pipeline for decoding GIF/video files into BGRA frame data.
+ 
++use crate::card::{CardFrame, Frame};
+ use anyhow::{anyhow, Result};
+ use gstreamer as gst;
+ use gstreamer::prelude::*;
+ use gstreamer_app as gst_app;
++use gstreamer_video as gst_video;
+ use std::sync::{
+     atomic::{AtomicBool, AtomicU64, Ordering},
+     Arc, Mutex,
+ };
+ 
++/// Threads for turning pictures into the display's colours when the graphics card does not do it.
++const CONVERT_THREADS: u32 = 4;
++
++fn sized<F>(caps: gst::caps::Builder<F>, width: u32, height: u32) -> gst::caps::Builder<F> {
++    caps.field("width", width as i32).field("height", height as i32)
++}
++
+ pub struct DecoderPipeline {
+     pipeline: gst::Pipeline,
++    /// The graphics card's converter, if it is used, the filter that says what comes out of it, and what that is.
++    on_card: Option<gst::Element>,
++    picture_caps: gst::Element,
++    in_memory: gst::Caps,
++    size: (u32, u32),
++    keeps_on_card: bool,
+     has_error: Arc<AtomicBool>,
+     error_message: Arc<Mutex<Option<String>>>,
+     source_fps: Arc<Mutex<f32>>,
+@@ -25,14 +40,16 @@ impl DecoderPipeline {
+     /// Build a GStreamer pipeline that decodes `path` into BGRA frames
+     /// scaled to `width x height`, writing each frame into `frame_buffer`.
+     /// Audio tracks are ignored — a live wallpaper should not produce sound.
++    /// `software`: the graphics card is not asked to turn the frames into BGRA.
+     pub fn new(
+         path: &str,
+-        frame_buffer: Arc<Mutex<Option<Vec<u8>>>>,
++        frame_buffer: Arc<Mutex<Option<Frame>>>,
+         frame_dirty: crate::wayland::DirtyFlag,
+         width: u32,
+         height: u32,
+         fps_cap: u32,
+         start: Option<std::time::Duration>,
++        software: bool,
+     ) -> Result<Self> {
+         // Validate that path points to a regular file (not a FIFO, device, symlink to /proc, etc.)
+         let metadata = std::fs::metadata(path)
+@@ -53,8 +70,9 @@ impl DecoderPipeline {
+             .build()
+             .map_err(|e| anyhow!("Failed to create decodebin: {e}"))?;
+ 
+-        // Video branch: videorate → rate_caps → videoscale → scale_caps → videoconvert → format_caps → appsink
+-        // Order matters for CPU: drop frames first, scale in native format, then color-convert the smaller frame.
++        // Video branch: videorate → rate_caps → converter → picture_caps → appsink.
++        // The converter scales and turns the picture into BGRA. It is the graphics card when that can do it: the processor
++        // needs a whole thread for 18 pictures a second of a 4K video with 10 bits, the card does 375.
+         let videorate = gst::ElementFactory::make("videorate")
+             .property("drop-only", true)
+             .build()
+@@ -63,7 +81,7 @@ impl DecoderPipeline {
+         // Cap fps in native format before color conversion.
+         // fps_cap == 0 means follow the source framerate: leave the caps
+         // unconstrained so videorate (drop-only) passes frames through as-is.
+-        let mut rate_caps_builder = gst::Caps::builder("video/x-raw");
++        let mut rate_caps_builder = crate::card::any_video();
+         if fps_cap > 0 {
+             rate_caps_builder =
+                 rate_caps_builder.field("framerate", gst::Fraction::new(fps_cap as i32, 1));
+@@ -73,34 +91,33 @@ impl DecoderPipeline {
+             .build()
+             .map_err(|e| anyhow!("Failed to create rate capsfilter: {e}"))?;
+ 
+-        // Scale in native pixel format (e.g. NV12) BEFORE color conversion —
+-        // converting a smaller frame is much cheaper than converting then scaling.
+-        let videoscale = gst::ElementFactory::make("videoscale")
+-            .build()
+-            .map_err(|e| anyhow!("Failed to create videoscale: {e}"))?;
+-
+-        let scale_caps = gst::ElementFactory::make("capsfilter")
+-            .property(
+-                "caps",
+-                &gst::Caps::builder("video/x-raw")
+-                    .field("width", width as i32)
+-                    .field("height", height as i32)
+-                    .build(),
+-            )
+-            .build()
+-            .map_err(|e| anyhow!("Failed to create scale capsfilter: {e}"))?;
+-
++        // It gives a source the card cannot take (a GIF, a rare codec) a form it can, and lets everything else pass.
+         let videoconvert = gst::ElementFactory::make("videoconvert")
++            .property("n-threads", CONVERT_THREADS)
+             .build()
+             .map_err(|e| anyhow!("Failed to create videoconvert: {e}"))?;
+ 
+-        let format_caps = gst::ElementFactory::make("capsfilter")
+-            .property(
+-                "caps",
+-                &gst::Caps::builder("video/x-raw")
+-                    .field("format", "BGRA")
+-                    .build(),
+-            )
++        let on_card = if software { None } else { gst::ElementFactory::make("vapostproc").build().ok() };
++        let mut converter = vec![videoconvert];
++        if let Some(vapostproc) = &on_card {
++            converter.push(vapostproc.clone());
++        } else {
++            // Scale in the native pixel format BEFORE color conversion:
++            // converting a smaller frame is much cheaper than converting then scaling.
++            let videoscale = gst::ElementFactory::make("videoscale")
++                .property("n-threads", CONVERT_THREADS)
++                .build()
++                .map_err(|e| anyhow!("Failed to create videoscale: {e}"))?;
++            let scale_caps = gst::ElementFactory::make("capsfilter")
++                .property("caps", &sized(gst::Caps::builder("video/x-raw"), width, height).build())
++                .build()
++                .map_err(|e| anyhow!("Failed to create scale capsfilter: {e}"))?;
++            converter.splice(0..0, [videoscale, scale_caps]);
++        }
++
++        let in_memory = sized(gst::Caps::builder("video/x-raw").field("format", "BGRA"), width, height).build();
++        let picture_caps = gst::ElementFactory::make("capsfilter")
++            .property("caps", &in_memory)
+             .build()
+             .map_err(|e| anyhow!("Failed to create format capsfilter: {e}"))?;
+ 
+@@ -118,18 +135,17 @@ impl DecoderPipeline {
+                 &decodebin,
+                 &videorate,
+                 &rate_caps,
+-                &videoscale,
+-                &scale_caps,
+-                &videoconvert,
+-                &format_caps,
++                &picture_caps,
+                 appsink.upcast_ref(),
+             ])
++            .and_then(|()| pipeline.add_many(&converter))
+             .map_err(|e| anyhow!("Failed to add elements: {e}"))?;
+ 
+         // Link static chains
+         gst::Element::link_many([&filesrc, &decodebin])
+             .map_err(|e| anyhow!("Failed to link filesrc→decodebin: {e}"))?;
+-        gst::Element::link_many([&videorate, &rate_caps, &videoscale, &scale_caps, &videoconvert, &format_caps, appsink.upcast_ref()])
++        let chain = [&videorate, &rate_caps].into_iter().chain(&converter).chain([&picture_caps, appsink.upcast_ref()]);
++        gst::Element::link_many(chain)
+             .map_err(|e| anyhow!("Failed to link video chain: {e}"))?;
+ 
+         // Handle decodebin's dynamic pads — link video pads only, ignore audio
+@@ -175,23 +191,26 @@ impl DecoderPipeline {
+         // AppSink callback: copies decoded frames into shared buffer
+         let store = {
+             let (position, there) = (Arc::clone(&position), Arc::clone(&there));
++            let sample_source = on_card.clone();
+             Arc::new(move |sample: gst::Sample| {
+                 if !there.load(Ordering::Acquire) {
+                     return Ok(gst::FlowSuccess::Ok);
+                 }
+                 let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+-                let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+-
+-                let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
+-                match fb.as_mut() {
+-                    Some(existing) if existing.len() == map.len() => {
+-                        existing.copy_from_slice(&map);
+-                    }
+-                    _ => {
+-                        *fb = Some(map.to_vec());
++                if let Some(frame) = sample_source.as_ref().and_then(|card| CardFrame::new(&sample, card)) {
++                    *frame_buffer.lock().map_err(|_| gst::FlowError::Error)? = Some(Frame::Card(frame));
++                } else {
++                    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
++                    let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
++                    match fb.as_mut() {
++                        Some(Frame::Memory(existing)) if existing.len() == map.len() => {
++                            existing.copy_from_slice(&map);
++                        }
++                        _ => {
++                            *fb = Some(Frame::Memory(map.to_vec()));
++                        }
+                     }
+                 }
+-                drop(fb);
+                 let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
+                 if let (Some(segment), Some(pts)) = (segment, buffer.pts())
+                     && let Some(time) = segment.to_stream_time(pts)
+@@ -208,6 +227,11 @@ impl DecoderPipeline {
+                 // the first frame of a pipeline that is still paused
+                 .new_preroll(move |sink| store_preroll(sink.pull_preroll().map_err(|_| gst::FlowError::Eos)?))
+                 .new_sample(move |sink| store(sink.pull_sample().map_err(|_| gst::FlowError::Eos)?))
++                // Where the rows of a picture begin is said beside the picture. The card gives nothing away without that.
++                .propose_allocation(|_, query| {
++                    query.add_allocation_meta::<gst_video::VideoMeta>(None);
++                    true
++                })
+                 .build(),
+         );
+ 
+@@ -298,6 +322,11 @@ impl DecoderPipeline {
+ 
+         Ok(Self {
+             pipeline,
++            on_card,
++            picture_caps,
++            in_memory,
++            size: (width, height),
++            keeps_on_card: false,
+             has_error,
+             error_message,
+             source_fps,
+@@ -306,6 +335,30 @@ impl DecoderPipeline {
+         })
+     }
+ 
++    /// Whether the graphics card turns the frames into BGRA; if it fails at that, the processor can still do it.
++    pub fn uses_card(&self) -> bool {
++        self.on_card.is_some()
++    }
++
++    /// Leave the frames on the graphics card, in a layout that is in `formats`, or bring them into memory (`None`).
++    /// Returns whether that changed; a frame or two of the other kind may still come.
++    pub fn keep_on_card(&mut self, formats: Option<&[(u32, u64)]>) -> bool {
++        let caps = formats.zip(self.on_card.as_ref()).and_then(|(formats, converter)| {
++            let caps = crate::card::shared_caps(&converter.pad_template("src")?.caps().clone(), formats)?;
++            let (width, height) = self.size;
++            let mut caps = caps;
++            caps.make_mut().set("width", width as i32);
++            caps.make_mut().set("height", height as i32);
++            Some(caps)
++        });
++        if caps.is_some() == self.keeps_on_card {
++            return false;
++        }
++        self.keeps_on_card = caps.is_some();
++        self.picture_caps.set_property("caps", caps.as_ref().unwrap_or(&self.in_memory));
++        true
++    }
++
+     /// Where in the source the newest frame is.
+     pub fn position(&self) -> std::time::Duration {
+         std::time::Duration::from_nanos(self.position.load(Ordering::Relaxed))
+@@ -364,7 +417,7 @@ mod tests {
+         gst::init().unwrap();
+         let path = std::env::var("FLUX_TEST_VIDEO").expect("FLUX_TEST_VIDEO");
+         let dirty = Arc::new(AtomicBool::new(false));
+-        let p = DecoderPipeline::new(&path, Arc::default(), dirty.clone(), 640, 360, 0, None).unwrap();
++        let p = DecoderPipeline::new(&path, Arc::default(), dirty.clone(), 640, 360, 0, None, false).unwrap();
+         p.play();
+         let start = Instant::now();
+         let (mut last, mut at, mut turns, mut worst, mut worst_at_turn) =
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 1e4e578..cb48884 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
+ mod battery;
++mod card;
+ mod cover;
+ mod dbus;
+ mod decoder;
+@@ -37,7 +38,7 @@ fn main() -> Result<()> {
+     // Initialize GStreamer once for the entire process
+     gstreamer::init()?;
+ 
+-    let frame_buffer: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
++    let frame_buffer: Arc<Mutex<Option<card::Frame>>> = Arc::new(Mutex::new(None));
+     let frame_dirty = Arc::new(AtomicBool::new(false));
+ 
+     let state = Arc::new(Mutex::new(DaemonState {
+@@ -86,7 +87,7 @@ fn main() -> Result<()> {
+         && let Some((cached_frame, _w, _h)) = wayland::load_frame_cache()
+     {
+         if let Ok(mut fb) = frame_buffer.lock() {
+-            *fb = Some(cached_frame);
++            *fb = Some(card::Frame::Memory(cached_frame));
+         }
+         frame_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+         tracing::info!("Loaded cached frame for immediate display");
+diff --git a/daemon/src/wayland.rs b/daemon/src/wayland.rs
+index 94c30c2..3a44f9c 100644
+--- a/daemon/src/wayland.rs
++++ b/daemon/src/wayland.rs
+@@ -6,9 +6,14 @@
+ use anyhow::Result;
+ use smithay_client_toolkit::{
+     compositor::{CompositorHandler, CompositorState},
+-    delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_seat,
+-    delegate_shm,
++    delegate_compositor, delegate_dmabuf, delegate_layer, delegate_output, delegate_registry,
++    delegate_seat, delegate_shm,
++    dmabuf::{DmabufFeedback, DmabufHandler, DmabufState},
+     output::{OutputHandler, OutputState},
++    reexports::protocols::wp::linux_dmabuf::zv1::client::{
++        zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
++        zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
++    },
+     registry::{ProvidesRegistryState, RegistryState},
+     registry_handlers,
+     seat::{Capability, SeatHandler, SeatState},
+@@ -32,6 +37,7 @@ use cosmic_client_toolkit::{
+     },
+     workspace::{WorkspaceHandler, WorkspaceState},
+ };
++use crate::card::{CardBuffers, CardFrame, Frame};
+ use crate::cover::{cover, Cover, Place, Switches, Window};
+ use std::sync::{
+     atomic::{AtomicBool, Ordering},
+@@ -39,7 +45,7 @@ use std::sync::{
+ };
+ use wayland_client::{
+     globals::registry_queue_init,
+-    protocol::{wl_output, wl_seat, wl_shm, wl_surface},
++    protocol::{wl_buffer, wl_output, wl_seat, wl_shm, wl_surface},
+     Connection, QueueHandle, WEnum,
+ };
+ 
+@@ -188,12 +194,16 @@ struct WallpaperRenderer {
+     decode_width: u32,
+     decode_height: u32,
+ 
+-    frame_buffer: Arc<Mutex<Option<Vec<u8>>>>,
++    frame_buffer: Arc<Mutex<Option<Frame>>>,
+     frame_dirty: DirtyFlag,
+     daemon_state: Arc<Mutex<DaemonState>>,
+     command_rx: std::sync::mpsc::Receiver<Command>,
+ 
+     pipeline: Option<crate::decoder::DecoderPipeline>,
++    /// Pictures that go from the decoder to the compositor without leaving the graphics card.
++    cards: CardBuffers,
++    /// The card failed to turn a source into pictures: the processor does it from then on.
++    software: bool,
+     /// Effective playback state: pipeline is PLAYING and the frame-callback
+     /// chain is alive. Derived from `user_intent` + `auto_pause`.
+     is_playing: bool,
+@@ -256,7 +266,7 @@ struct WallpaperRenderer {
+ }
+ 
+ pub fn run(
+-    frame_buffer: Arc<Mutex<Option<Vec<u8>>>>,
++    frame_buffer: Arc<Mutex<Option<Frame>>>,
+     frame_dirty: DirtyFlag,
+     daemon_state: Arc<Mutex<DaemonState>>,
+     command_rx: std::sync::mpsc::Receiver<Command>,
+@@ -276,6 +286,7 @@ pub fn run(
+             p.height,
+             0,
+             Some(p.time),
++            false,
+         )
+         .inspect_err(|e| tracing::warn!("Cannot start decoding early: {e}"))
+         .ok()
+@@ -291,6 +302,8 @@ pub fn run(
+     let compositor = CompositorState::bind(&globals, &qh)?;
+     let layer_shell = LayerShell::bind(&globals, &qh)?;
+     let shm = Shm::bind(&globals, &qh)?;
++    let cards = CardBuffers::new(DmabufState::new(&globals, &qh));
++    let _ = cards.state.get_default_feedback(&qh); // the answer comes as `dmabuf_feedback`
+ 
+     let mut renderer = WallpaperRenderer {
+         registry_state: RegistryState::new(&globals),
+@@ -308,6 +321,8 @@ pub fn run(
+         daemon_state,
+         command_rx,
+         pipeline,
++        cards,
++        software: false,
+         is_playing: false,
+         exit: false,
+         user_intent: UserIntent::Playing,
+@@ -399,6 +414,7 @@ pub fn run(
+         // If commands arrived after output configure (race between Wayland events
+         // and D-Bus commands), try starting the deferred pipeline now.
+         renderer.try_deferred_start(&qh);
++        renderer.do_without_the_card(&qh);
+         renderer.try_resume(&qh);
+ 
+         if renderer.exit {
+@@ -738,7 +754,7 @@ impl WallpaperRenderer {
+     }
+ 
+     /// Save the current frame to disk cache periodically.
+-    fn maybe_save_cache(&mut self, frame: &[u8], src_w: u32, src_h: u32) {
++    fn maybe_save_cache(&mut self, frame: &Frame, src_w: u32, src_h: u32) {
+         // A whole picture, 15 MB on a 4K display: every 10 seconds, as it was, these came to 5 GB an hour written to
+         // the disk. One of the last half hour does as well for the moment before the first frame.
+         let should_save = self
+@@ -747,11 +763,16 @@ impl WallpaperRenderer {
+             .unwrap_or(true);
+         if should_save && src_w > 0 && src_h > 0 {
+             self.last_cache_save = Some(std::time::Instant::now());
+-            let frame_clone = frame.to_vec();
++            let frame = match frame {
++                Frame::Memory(pixels) => Frame::Memory(pixels.clone()),
++                Frame::Card(frame) => Frame::Card(frame.clone()),
++            };
+             let w = src_w;
+             let h = src_h;
+             std::thread::spawn(move || {
+-                save_frame_cache(&frame_clone, w, h);
++                if let Some(pixels) = frame.into_memory() {
++                    save_frame_cache(&pixels, w, h);
++                }
+             });
+         }
+     }
+@@ -786,6 +807,7 @@ impl WallpaperRenderer {
+             });
+         }
+         self.update_stats();
++        self.choose_memory();
+         let src_w = self.decode_width;
+         let src_h = self.decode_height;
+         let span = self.span_mode;
+@@ -799,7 +821,7 @@ impl WallpaperRenderer {
+             for os in &mut self.outputs {
+                 draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+             }
+-            self.return_frame(frame_data);
++            self.return_frame(frame_data.map(Frame::Memory));
+             return;
+         }
+ 
+@@ -817,25 +839,103 @@ impl WallpaperRenderer {
+             }
+         }
+ 
++        let frame_data = match frame_data {
++            Some(Frame::Card(frame)) => return self.show_card_frame(frame, None, qh),
++            Some(Frame::Memory(frame)) => Some(frame),
++            None => None,
++        };
+         for os in &mut self.outputs {
+             draw_single_output(os, frame_data.as_deref(), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+         }
+ 
+         // Put the buffer back so GStreamer can reuse the allocation
+-        self.return_frame(frame_data);
++        self.return_frame(frame_data.map(Frame::Memory));
+     }
+ 
+     /// The frame waiting in the shared buffer, if it has the current decode size. `Err`: a frame of
+     /// another size was there and was dropped.
+-    fn take_frame(&mut self, w: u32, h: u32) -> Result<Option<Vec<u8>>, ()> {
+-        match self.frame_buffer.lock().ok().and_then(|mut f| f.take()) {
+-            Some(frame) if !frame_fits(&frame, w, h) => Err(()),
++    fn take_frame(&mut self, w: u32, h: u32) -> Result<Option<Frame>, ()> {
++        let direct = self.can_show_directly();
++        let frame = match self.frame_buffer.lock().ok().and_then(|mut f| f.take()) {
++            Some(Frame::Card(frame)) if (frame.width, frame.height) != (w, h) => return Err(()),
++            // left over from before the wallpaper had to be put together in memory
++            Some(Frame::Card(frame)) if !direct => return frame.to_memory().map(|m| Some(Frame::Memory(m))).ok_or(()),
++            frame => frame,
++        };
++        match frame {
++            Some(Frame::Memory(frame)) if !frame_fits(&frame, w, h) => Err(()),
+             frame => Ok(frame),
+         }
+     }
+ 
++    /// The compositor can read the decoder's pictures from the card as they are: every display has their size, and nothing
++    /// is mixed into them.
++    fn can_show_directly(&self) -> bool {
++        !self.span_mode
++            && self.fade_requested.is_none()
++            && self
++                .outputs
++                .iter()
++                .filter(|os| os.configured)
++                .all(|os| (os.width, os.height) == (self.decode_width, self.decode_height))
++    }
++
++    /// Tell the decoder where the next pictures are wanted.
++    fn choose_memory(&mut self) {
++        let formats = if self.can_show_directly() { self.cards.formats() } else { Vec::new() };
++        if let Some(pipeline) = &mut self.pipeline
++            && pipeline.keep_on_card((!formats.is_empty()).then_some(&formats[..]))
++        {
++            self.cards.forget();
++            tracing::debug!("Pictures stay on the graphics card: {}", !formats.is_empty() && pipeline.uses_card());
++        }
++    }
++
++    /// Show a picture that is on the card, on one display or on all.
++    fn show_card_frame(&mut self, frame: CardFrame, only: Option<&wl_surface::WlSurface>, qh: &QueueHandle<Self>) {
++        let Some(buffer) = self.cards.get(&frame) else {
++            // The compositor has not seen this piece of memory yet. Its answer (`created`) draws the picture; until then
++            // nothing is asked for, so that there is one chain of frame callbacks.
++            let asked = self.cards.is_creating() || self.cards.create(&frame, qh);
++            self.return_frame(Some(Frame::Card(frame)));
++            if !asked {
++                self.request_frame(qh);
++            }
++            return;
++        };
++        for os in self.outputs.iter().filter(|os| os.configured) {
++            let surface = os.layer.wl_surface();
++            if only.is_some_and(|only| only != surface) {
++                continue;
++            }
++            surface.damage_buffer(0, 0, frame.width as i32, frame.height as i32);
++            if self.is_playing {
++                surface.frame(qh, surface.clone());
++            }
++            surface.attach(Some(&buffer), 0, 0);
++            os.layer.commit();
++        }
++        self.cards.show(&buffer, frame.clone());
++        self.return_frame(Some(Frame::Card(frame)));
++    }
++
++    /// A source the graphics card cannot turn into pictures is started again without it.
++    fn do_without_the_card(&mut self, qh: &QueueHandle<Self>) {
++        if self.software || !self.pipeline.as_ref().is_some_and(|p| p.has_error() && p.uses_card()) {
++            return;
++        }
++        tracing::warn!("The graphics card cannot convert this video, the processor does it");
++        self.software = true;
++        self.recreate_pipeline_if_active();
++        if let Ok(mut state) = self.daemon_state.lock() {
++            state.error = None;
++        }
++        self.is_playing = false;
++        self.reconcile_playback(qh);
++    }
++
+     /// Give a frame back to the shared buffer, unless the decoder has delivered a newer one meanwhile.
+-    fn return_frame(&mut self, frame: Option<Vec<u8>>) {
++    fn return_frame(&mut self, frame: Option<Frame>) {
+         if let Some(frame) = frame
+             && let Ok(mut fb) = self.frame_buffer.lock()
+             && fb.is_none()
+@@ -881,6 +981,7 @@ impl WallpaperRenderer {
+             .lock()
+             .ok()
+             .and_then(|mut f| f.take())
++            .and_then(Frame::into_memory)
+             .filter(|frame| frame_fits(frame, src_w, src_h));
+         if self.fade_start.is_none() {
+             if frame_data.is_some() {
+@@ -889,7 +990,7 @@ impl WallpaperRenderer {
+                 // The new source shows nothing: keep the previous picture as the still image.
+                 if (prev_w, prev_h) == (src_w, src_h) {
+                     let prev = self.prev_frame.take();
+-                    self.return_frame(prev);
++                    self.return_frame(prev.map(Frame::Memory));
+                 }
+                 self.end_fade();
+                 return None;
+@@ -898,7 +999,7 @@ impl WallpaperRenderer {
+         let elapsed = self.fade_start.map_or(0, |start| start.elapsed().as_millis());
+         if elapsed >= FADE_DURATION_MS {
+             self.end_fade();
+-            self.return_frame(frame_data);
++            self.return_frame(frame_data.map(Frame::Memory));
+             return None;
+         }
+         let prev = self.prev_frame.as_deref()?;
+@@ -939,7 +1040,7 @@ impl WallpaperRenderer {
+             if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
+                 draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+             }
+-            self.return_frame(frame_data);
++            self.return_frame(frame_data.map(Frame::Memory));
+             return;
+         }
+ 
+@@ -949,11 +1050,16 @@ impl WallpaperRenderer {
+             return;
+         };
+ 
++        let frame_data = match frame_data {
++            Some(Frame::Card(frame)) => return self.show_card_frame(frame, Some(surface), qh),
++            Some(Frame::Memory(frame)) => Some(frame),
++            None => None,
++        };
+         if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
+             draw_single_output(os, frame_data.as_deref(), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+         }
+ 
+-        self.return_frame(frame_data);
++        self.return_frame(frame_data.map(Frame::Memory));
+     }
+ 
+     /// Start the frame callback loop on all outputs.
+@@ -978,8 +1084,9 @@ impl WallpaperRenderer {
+                 if let Some(p) = self.pipeline.take() {
+                     p.stop();
+                 }
++                self.cards.forget();
+                 // Keep the current picture for the cross-fade, if it is what its size says it is.
+-                let taken = self.frame_buffer.lock().ok().and_then(|mut fb| fb.take());
++                let taken = self.frame_buffer.lock().ok().and_then(|mut fb| fb.take()).and_then(Frame::into_memory);
+                 match taken {
+                     Some(frame) if frame_fits(&frame, self.decode_width, self.decode_height) => {
+                         self.prev_frame = Some(frame);
+@@ -1010,6 +1117,7 @@ impl WallpaperRenderer {
+                     self.decode_height,
+                     self.fps_cap,
+                     None,
++                    self.software,
+                 ) {
+                     Ok(pipeline) => {
+                         let desired = self.desired_playing();
+@@ -1267,14 +1375,14 @@ impl WallpaperRenderer {
+             // The frame still waiting has the old size: bring it to the new one, so that the
+             // picture stays up until the new pipeline delivers, and nothing reads it with the wrong size.
+             if let Ok(mut fb) = self.frame_buffer.lock()
+-                && let Some(frame) = fb.take()
++                && let Some(frame) = fb.take().and_then(Frame::into_memory)
+             {
+                 if frame_fits(&frame, new_w, new_h) {
+-                    *fb = Some(frame);
++                    *fb = Some(Frame::Memory(frame));
+                 } else if frame_fits(&frame, old_w, old_h) {
+                     let mut scaled = vec![0; new_w as usize * new_h as usize * 4];
+                     blit_stretch(&frame, old_w, old_h, &mut scaled, new_w, new_h);
+-                    *fb = Some(scaled);
++                    *fb = Some(Frame::Memory(scaled));
+                 }
+             }
+         }
+@@ -1336,6 +1444,7 @@ impl WallpaperRenderer {
+             None => return,
+         };
+         old.stop();
++        self.cards.forget();
+ 
+         let source = self
+             .daemon_state
+@@ -1358,6 +1467,7 @@ impl WallpaperRenderer {
+             self.decode_height,
+             self.fps_cap,
+             self.resume_pending.map(|_| self.resume_at),
++            self.software,
+         ) {
+             Ok(pipeline) => {
+                 if self.resume_pending.is_some() {
+@@ -1401,6 +1511,7 @@ impl WallpaperRenderer {
+             self.decode_height,
+             self.fps_cap,
+             self.resume_pending.map(|_| self.resume_at),
++            self.software,
+         ) {
+             Ok(pipeline) => {
+                 if self.resume_pending.is_some() {
+@@ -1816,6 +1927,31 @@ impl LayerShellHandler for WallpaperRenderer {
+     }
+ }
+ 
++impl DmabufHandler for WallpaperRenderer {
++    fn dmabuf_state(&mut self) -> &mut DmabufState {
++        &mut self.cards.state
++    }
++
++    fn dmabuf_feedback(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpLinuxDmabufFeedbackV1, feedback: DmabufFeedback) {
++        self.cards.feedback(&feedback);
++    }
++
++    fn created(&mut self, _: &Connection, qh: &QueueHandle<Self>, params: &ZwpLinuxBufferParamsV1, buffer: wl_buffer::WlBuffer) {
++        self.cards.created(params, buffer);
++        self.draw_all_outputs(qh);
++    }
++
++    fn failed(&mut self, _: &Connection, qh: &QueueHandle<Self>, params: &ZwpLinuxBufferParamsV1) {
++        self.cards.failed(params);
++        self.choose_memory();
++        self.request_frame(qh);
++    }
++
++    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, buffer: &wl_buffer::WlBuffer) {
++        self.cards.released(buffer);
++    }
++}
++
+ impl SeatHandler for WallpaperRenderer {
+     fn seat_state(&mut self) -> &mut SeatState {
+         &mut self.seat_state
+@@ -1899,6 +2035,7 @@ impl WorkspaceHandler for WallpaperRenderer {
+ delegate_compositor!(WallpaperRenderer);
+ delegate_output!(WallpaperRenderer);
+ delegate_shm!(WallpaperRenderer);
++delegate_dmabuf!(WallpaperRenderer);
+ delegate_seat!(WallpaperRenderer);
+ delegate_layer!(WallpaperRenderer);
+ delegate_registry!(WallpaperRenderer);
+-- 
+2.98.0
+

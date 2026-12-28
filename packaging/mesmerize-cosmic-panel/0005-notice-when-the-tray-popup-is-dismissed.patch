@@ -1,0 +1,25 @@
+diff --git a/cosmic-panel-bin/src/space_container/wrapper_space.rs b/cosmic-panel-bin/src/space_container/wrapper_space.rs
+index f046882..44531d1 100644
+--- a/cosmic-panel-bin/src/space_container/wrapper_space.rs
++++ b/cosmic-panel-bin/src/space_container/wrapper_space.rs
+@@ -740,11 +740,15 @@ impl WrapperSpace for SpaceContainer {
+     fn raise_window(&mut self, _: &smithay::desktop::Window, _: bool) {}
+ 
+     fn close_popup(&mut self, popup: &sctk::shell::xdg::popup::Popup) {
+-        if let Some(space) = self
+-            .space_list
+-            .iter_mut()
+-            .find(|s| s.popups.iter().any(|p| p.popup.c_popup.wl_surface() == popup.wl_surface()))
+-        {
++        // The popup that holds the overflow applets counts too: the compositor dismisses it together
++        // with an applet's popup, and one still believed open would swallow the next click on its button.
++        if let Some(space) = self.space_list.iter_mut().find(|s| {
++            s.popups
++                .iter()
++                .map(|p| &p.popup)
++                .chain(s.overflow_popup.iter().map(|(p, _)| p))
++                .any(|p| p.c_popup.wl_surface() == popup.wl_surface())
++        }) {
+             space.close_popup(popup);
+         }
+     }

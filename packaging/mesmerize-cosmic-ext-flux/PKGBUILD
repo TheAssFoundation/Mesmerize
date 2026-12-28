@@ -1,6 +1,6 @@
 pkgname=cosmic-ext-flux-git
 pkgver=3.1.1.r34.cc9897d
-pkgrel=11
+pkgrel=12
 pkgdesc="Native COSMIC video wallpapers with GStreamer"
 arch=('x86_64')
 url="https://github.com/franz-net/cosmic-ext-flux"
@@ -45,6 +45,7 @@ source=("git+${url}.git#commit=cc9897d28e07bca59195a7e4e903c0618c7a3fcd"
         "0005-applet-leave-quietly-when-the-panel-is-gone-instead-.patch"
         "0006-Start-at-another-player-s-position-and-write-the-las.patch"
         "0007-Loop-a-video-without-the-pause-at-its-end.patch"
+        "0008-Convert-on-the-graphics-card-and-show-the-picture-wi.patch"
         text-outline.py session.conf)
 sha256sums=('SKIP'
             'ef2bbfdc9aaa200f81d7b0513854b02d4f2b1c30c840118d1b1518818b4b89da'
@@ -54,6 +55,7 @@ sha256sums=('SKIP'
             '5e5646a6469cfbf604a9b439d120f1a90d3bebb0d42d80e6ad412dcce3accaac'
             '97e7827b809b61cba3deff8c7cce176f362d8b6330fb4765a529087352eb5c5d'
             'aedfc330b30f09b7b9f9cad0b418021482beed33c96ee1e6001dd4fff59c346c'
+            'd61ae02d9852cf5d117eab60ccb8be28f6fbca62e626a9136dce645c4f03bda9'
             'SKIP' 'SKIP')
 
 pkgver() {
@@ -81,6 +83,8 @@ prepare() {
     git apply "$srcdir/0006-Start-at-another-player-s-position-and-write-the-las.patch"
     git apply --check "$srcdir/0007-Loop-a-video-without-the-pause-at-its-end.patch"
     git apply "$srcdir/0007-Loop-a-video-without-the-pause-at-its-end.patch"
+    git apply --check "$srcdir/0008-Convert-on-the-graphics-card-and-show-the-picture-wi.patch"
+    git apply "$srcdir/0008-Convert-on-the-graphics-card-and-show-the-picture-wi.patch"
     cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"

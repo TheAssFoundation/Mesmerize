@@ -167,7 +167,7 @@ index f1a1046..41d91b4 100644
  							pman.stop();
  							if err_code == Some(0) {
 diff --git a/src/main.rs b/src/main.rs
-index 412c4a4..7033e06 100644
+index 412c4a4..99ad244 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -4,7 +4,7 @@ extern crate tracing;
@@ -318,7 +318,7 @@ index 412c4a4..7033e06 100644
  	)
  	.wrap_err("failed to start compositor")?;
  
-@@ -221,38 +256,9 @@ async fn start(
+@@ -221,38 +256,18 @@ async fn start(
  		}
  	};
  
@@ -357,10 +357,19 @@ index 412c4a4..7033e06 100644
 +	// Everything else in the session is started, watched and recovered by
 +	// the recovery supervisor (see src/recovery).
 +	recovery.start_session(env_vars.clone());
++	#[cfg(all(feature = "logind", feature = "systemd"))]
++	if *is_systemd_used() {
++		let (recovery, env_vars) = (recovery.clone(), env_vars.clone());
++		tokio::spawn(async move {
++			if let Err(err) = systemd::stop_before_shutdown(recovery, env_vars).await {
++				warn!("a shutdown will not stop the desktop in order: {err}");
++			}
++		});
++	}
  
  	// notifying the user service manager that we've reached the
  	// graphical-session.target, which should only happen after:
-@@ -268,92 +274,7 @@ async fn start(
+@@ -268,92 +283,7 @@ async fn start(
  	}
  
  	// start a11y if configured
@@ -454,7 +463,7 @@ index 412c4a4..7033e06 100644
  
  	#[cfg(feature = "autostart")]
  	if !*is_systemd_used() {
-@@ -491,80 +412,22 @@ async fn start(
+@@ -491,80 +421,22 @@ async fn start(
  		}
  	}
  
@@ -4781,10 +4790,10 @@ index 43fc741..88e1bc1 100644
 +	}
 +}
 diff --git a/src/systemd.rs b/src/systemd.rs
-index 07a9b4d..83d67c2 100644
+index 07a9b4d..e732720 100644
 --- a/src/systemd.rs
 +++ b/src/systemd.rs
-@@ -26,6 +26,28 @@ pub fn stop_systemd_target() {
+@@ -26,6 +26,73 @@ pub fn stop_systemd_target() {
  	)
  }
  
@@ -4798,6 +4807,7 @@ index 07a9b4d..83d67c2 100644
 +			"stop",
 +			"xdg-desktop-portal.service",
 +			"org.freedesktop.impl.portal.desktop.cosmic.service",
++			"xdg-desktop-portal-gtk.service",
 +		])
 +		.stdin(Stdio::null())
 +		.stderr(Stdio::null())
@@ -4807,6 +4817,50 @@ index 07a9b4d..83d67c2 100644
 +		.is_err()
 +	{
 +		warn!("the desktop portals did not stop in time");
++	}
++}
++
++/// A restart or shutdown of the computer ends the compositor, this session and
++/// everything it started all at once, so what is done at a logout comes too
++/// late and each part complains about the lost display. logind tells before it
++/// begins, and waits (5 s at most) for those who asked it to: the parts stop
++/// first, in the order of a logout.
++#[cfg(feature = "logind")]
++pub async fn stop_before_shutdown(
++	recovery: crate::recovery::runtime::Handle,
++	env_vars: Vec<(String, String)>,
++) -> zbus::Result<()> {
++	use cosmic_login1_zbus::manager::{InhibitType, ManagerProxy};
++	use futures_util::StreamExt;
++
++	let connection = Connection::system().await?;
++	let logind = ManagerProxy::new(&connection).await?;
++	let mut announcements = logind.receive_prepare_for_shutdown().await?;
++	let mut wait = None;
++	loop {
++		if wait.is_none() {
++			let inhibitor = logind.inhibit(
++				InhibitType::Shutdown,
++				"Cosmic Session",
++				"Stop the parts of the desktop in order.",
++				"delay",
++			);
++			wait = Some(inhibitor.await?);
++		}
++		let Some(announcement) = announcements.next().await else {
++			return Ok(());
++		};
++		if *announcement.args()?.start() {
++			info!("the computer goes down: stopping the desktop first");
++			stop_portals().await;
++			recovery.end_session().await;
++			drop(wait.take());
++			// Normally nothing comes any more. If it was called off, the desktop comes back.
++			match announcements.next().await {
++				Some(_) => recovery.start_session(env_vars.clone()),
++				None => return Ok(()),
++			}
++		}
 +	}
 +}
 +
