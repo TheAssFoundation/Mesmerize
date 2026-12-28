@@ -43,6 +43,7 @@ RADIUS = 24                         # the corner radius of that glass, and so of
 DIM = 0.25                          # how much darker the desktop gets
 BAR_BOTTOM = 24                     # the bar's distance from the bottom
 GAP = 8
+MOST_PROGRAMS = 8                   # in one Shortcuts widget
 CURSORS = {'move': 'grab', 'remove': 'pointer', 'settings': 'pointer', None: 'default',
            **{edges: f'{edges}-resize' for edges in ('n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw')}}
 
@@ -74,6 +75,7 @@ window.sheet, window.holder { background: none; }
 .pane switch slider { min-width: 20px; min-height: 20px; margin: 3px; border-radius: 10px; background-color: white; }
 .pane switch image { -gtk-icon-transform: scale(0); }
 .pane entry, .pane .paper { background-color: rgba(0, 0, 0, 0.28); border-radius: 10px; padding: 8px 12px; caret-color: white; }
+.pane entry image.left { margin-right: 10px; }
 .pane entry:focus, .pane .paper:focus { background-color: rgba(0, 0, 0, 0.42); }
 .pane textview text { color: white; caret-color: white; }
 .pane selection { background-color: rgba(255, 255, 255, 0.35); }
@@ -196,11 +198,6 @@ def find_zone(words):
     found = [zone for zone in zones if words in zone.lower()]
     found.sort(key=lambda zone: not zone.lower().rsplit('/', 1)[-1].startswith(words))
     return [(zone.rsplit('/', 1)[-1].replace('_', ' ') + '  ·  ' + zone.split('/')[0], zone) for zone in found] or 'No city of that name; try a larger one near it.'
-
-
-def find_application(words):
-    found = [one for one in Gio.AppInfo.get_all() if one.should_show() and words.lower() in one.get_display_name().lower()] if words else []
-    return [(one.get_display_name(), one.get_id()) for one in sorted(found, key=lambda one: (not one.get_display_name().lower().startswith(words.lower()), one.get_display_name()))]
 
 
 def find_folder(words):
@@ -519,29 +516,81 @@ class Screen:
             rows.pack_start(line, False, False, 0)
 
     def applications(self, rows, title, now, chosen):
+        """The programs in the widget, and under them every program there is: a click adds it, typing makes the list shorter."""
         from .feeds import application, usual_applications
-        picked, line = list(now) or usual_applications(), box(spacing=4)
+        picked, line, found = list(now) or usual_applications(), box(spacing=4), box(spacing=4)
+        search = Gtk.Entry(placeholder_text='Type to search', primary_icon_name='system-search-symbolic')
+        everything = [(one.get_display_name(), one.get_id(), one.get_icon())
+                      for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and one.get_id()]
+        icons = {name: icon for _title, name, icon in everything}
+        size = round(24 * self.editor.text)
+
+        def row(words, name):
+            inside, icon = box(False, 10), icons.get(name) or Gio.ThemedIcon.new('application-x-executable')
+            image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.BUTTON)
+            image.set_pixel_size(size)
+            inside.pack_start(image, False, False, 0)
+            inside.pack_start(text(words), True, True, 0)
+            return inside
+
+        def matching():
+            words = search.get_text().strip().lower()
+            free = [one for one in everything if one[1] not in picked and words in one[0].lower()]
+            return sorted(free, key=lambda one: not one[0].lower().startswith(words)) if words else free
 
         def show():
             clear(line)
             for name in picked:
                 about = application(name)
                 if about:
-                    row = box(False)
-                    row.pack_start(text(about['name']), True, True, 0)
-                    row.pack_end(button('Remove', lambda name=name: change(name), 'choice', height=30), False, False, 0)
-                    line.pack_start(row, False, False, 0)
+                    inside = row(about['name'], name)
+                    inside.pack_end(button('Remove', lambda name=name: change(name, False), 'choice', height=30), False, False, 0)
+                    line.pack_start(inside, False, False, 0)
             line.show_all()
+            look()
 
-        def change(name):
-            picked.remove(name) if name in picked else picked.append(name)
-            del picked[8:]
+        def look(*_):
+            clear(found)
+            some = matching()
+            if len(picked) >= MOST_PROGRAMS:
+                found.pack_start(text(f'{MOST_PROGRAMS} is the most. Remove one first.', 'about'), False, False, 0)
+            elif not some:
+                found.pack_start(text('No program of that name.', 'about'), False, False, 0)
+            else:
+                for words, name, _icon in some:
+                    found.pack_start(button(row(words, name), lambda name=name: change(name, True), 'choice', height=34), False, False, 0)
+            found.show_all()
+
+        def change(name, more):
+            if more and name not in picked and len(picked) < MOST_PROGRAMS:
+                picked.append(name)
+            elif not more and name in picked:
+                picked.remove(name)
+                if not picked:              # an empty widget shows the usual ones
+                    picked.extend(usual_applications())
             chosen(list(picked))
-            GLib.idle_add(lambda: (show(), GLib.SOURCE_REMOVE)[1])
+
+            def after():                    # not while the button that was pressed is still at it
+                search.set_text('')
+                show()
+                return GLib.SOURCE_REMOVE
+            GLib.idle_add(after)
+
+        def first(*_):
+            some = matching()
+            if search.get_text().strip() and some:
+                change(some[0][1], True)
+        search.connect('changed', look)
+        search.connect('activate', first)
         show()
         rows.pack_start(text(title), False, False, 0)
         rows.pack_start(line, False, False, 0)
-        rows.pack_start(Finder('Add a program: type its name', find_application, change).widget, False, False, 0)
+        rows.pack_start(text('Click a program to add it'), False, False, 0)
+        rows.pack_start(search, False, False, 0)
+        view = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, overlay_scrolling=False)
+        view.add(found)
+        view.set_size_request(-1, min(round(230 * self.editor.text), self.area()[1] // 3))
+        rows.pack_start(view, False, False, 0)
 
     def remove(self, name):
         self.close()
@@ -805,7 +854,10 @@ class Editor:
         self.kept = None
 
     def setting(self, widget, key, value):
+        was = widget.w, widget.h
         self.layout.set(widget, key, value)
+        if (widget.w, widget.h) != was:         # one more program takes more room: make it at once
+            self.show_all()
         if self.queued:
             GLib.source_remove(self.queued)
 
@@ -877,10 +929,13 @@ class Editor:
         if self.kept is not None:
             self.past = [*self.past[-49:], self.kept]
             self.kept = None
+        self.show_all()
+        self.mark_undo()
+
+    def show_all(self):
         self.layout.save()
         for problem in desk.apply(self.session.eww, self.session.place, self.layout, self.session.state, self.names):
             print(problem, file=sys.stderr, flush=True)
-        self.mark_undo()
         for screen in self.screens:
             screen.canvas.queue_draw()
 
