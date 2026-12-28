@@ -192,7 +192,41 @@ def _edit(session, options):
     return edit.run(session)
 
 
+def remind(arguments):
+    """mesmerize-widgets remind add | list | remove: reminders for the desktop calendar. No widgets need to run for it."""
+    from . import reminders
+    parser = argparse.ArgumentParser(prog='mesmerize-widgets remind', description='Reminders on the desktop calendar.')
+    actions = parser.add_subparsers(dest='action', required=True, metavar='ACTION')
+    add = actions.add_parser('add', help='a reminder for a day, e.g. add 2027-01-15 "text" --time 09:30')
+    add.add_argument('date', help='the day, YYYY-MM-DD')
+    add.add_argument('text', help='what to remember')
+    add.add_argument('--time', default=None, metavar='HH:MM', help='optional: a notification at this time (24 hours)')
+    actions.add_parser('list', help='all reminders')
+    remove = actions.add_parser('remove', help='remove one by its id (see list)')
+    remove.add_argument('id')
+    options = parser.parse_args(arguments)
+    try:
+        if options.action == 'add':
+            print('added ' + reminders.describe(reminders.add(options.date, options.text, options.time)))
+        elif options.action == 'list':
+            entries = sorted((entry for entry in reminders.load() if isinstance(entry, dict)),
+                             key=lambda entry: (str(entry.get('date', '')), str(entry.get('time', ''))))
+            for entry in entries:
+                print(reminders.describe(entry))
+            if not entries:
+                print('no reminders')
+        else:
+            print('removed ' + reminders.describe(reminders.remove(options.id)))
+    except reminders.Problem as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(arguments=None):
+    arguments = sys.argv[1:] if arguments is None else list(arguments)
+    if arguments[:1] == ['remind']:
+        return remind(arguments[1:])
     home = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
     parser = argparse.ArgumentParser(prog='mesmerize-widgets', description=ABOUT,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)

@@ -12,6 +12,7 @@
  *   list                                  answered with one "NAME WIDTH HEIGHT" line per window, as large as it really is
  *   need                                  the same, but the least its content can be drawn in, and how many texts are cut with dots
  * A box is remembered and given to a window of that name when it opens.
+ * The text under the pointer (tooltip) is made larger than the smallest text of the widget it belongs to.
  *
  * SPDX-License-Identifier: GPL-3.0-only */
 #include <gtk/gtk.h>
@@ -170,6 +171,63 @@ static gboolean on_command(GIOChannel *channel, GIOCondition condition, gpointer
   return G_SOURCE_CONTINUE;
 }
 
+/* The text under the pointer: HINT times the smallest text (0.875em) of the widget it is about, so that it can be read by those
+ * who cannot read that. GTK asks a widget for its text just before it shows it. Long words are broken, and a line is never
+ * longer than most of the screen. */
+#define HINT 1.3
+static int chars = 50, lines = 20;      /* the longest line, in letters of usual width, and how many lines the screen has room for */
+static void fit_line(GtkLabel *label) { /* GTK sets this anew with every text, before it measures the window */
+  int now = gtk_label_get_max_width_chars(label);
+  /* a wide letter (W) takes nearly twice the usual room */
+  gboolean endless = g_utf8_strlen(gtk_label_get_text(label), -1) * 2 / chars > lines;
+  gtk_label_set_ellipsize(label, endless ? PANGO_ELLIPSIZE_END : PANGO_ELLIPSIZE_NONE);
+  gtk_label_set_lines(label, endless ? lines : -1);
+  if (now < 0 || now > chars) gtk_label_set_max_width_chars(label, chars);
+}
+static void fit_hint(GtkWidget *widget, gpointer data) {
+  if (GTK_IS_LABEL(widget)) {
+    gtk_label_set_line_wrap(GTK_LABEL(widget), TRUE);
+    gtk_label_set_line_wrap_mode(GTK_LABEL(widget), PANGO_WRAP_WORD_CHAR);
+    if (!g_object_get_data(G_OBJECT(widget), "place-hint")) {
+      g_object_set_data(G_OBJECT(widget), "place-hint", GINT_TO_POINTER(1));
+      g_signal_connect(widget, "notify::max-width-chars", G_CALLBACK(fit_line), NULL);
+    }
+    fit_line(GTK_LABEL(widget));
+  } else if (GTK_IS_CONTAINER(widget)) gtk_container_forall(GTK_CONTAINER(widget), fit_hint, data);
+}
+static gboolean on_hint(GSignalInvocationHint *hint, guint n, const GValue *values, gpointer data) {
+  static GtkCssProvider *css;
+  static int now;
+  (void)hint; (void)n; (void)data;
+  GtkWidget *widget = g_value_get_object(values), *root = NULL, *window = gtk_widget_get_toplevel(widget);
+  char *name = window ? name_of(window, &root) : NULL;
+  int font = name ? GPOINTER_TO_INT(g_object_get_data(G_OBJECT(root), "place-font")) : 0;
+  g_free(name);
+  if (font) {
+    int size = (int)(font * 0.875 * HINT + 0.5);        /* hundredths of a pixel */
+    GdkMonitor *monitor = gdk_display_get_monitor_at_window(gtk_widget_get_display(window), gtk_widget_get_window(window));
+    GdkRectangle whole = {.width = 1280, .height = 720};
+    if (monitor) gdk_monitor_get_geometry(monitor, &whole);
+    chars = CLAMP((int)(whole.width * 0.8 / (size / 100.0 * 0.6)), 10, 50);
+    lines = MAX(2, (int)(whole.height * 0.4 / (size / 100.0 * 1.4)));      /* GTK puts it above or below the pointer: one of them has this much */
+    if (size != now) {
+      if (!css) {
+        css = gtk_css_provider_new();
+        gtk_style_context_add_provider_for_screen(gtk_widget_get_screen(window), GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_USER + 200);
+      }
+      char *text = g_strdup_printf("tooltip label { font-size: %d.%02dpx; }", size / 100, size % 100);
+      gtk_css_provider_load_from_data(css, text, -1, NULL);
+      g_free(text);
+      now = size;
+    }
+    GList *all = gtk_window_list_toplevels();           /* the tooltip's own window is there already, and not yet measured */
+    for (GList *l = all; l; l = l->next)
+      if (gtk_window_get_type_hint(GTK_WINDOW(l->data)) == GDK_WINDOW_TYPE_HINT_TOOLTIP) fit_hint(l->data, NULL);
+    g_list_free(all);
+  }
+  return TRUE;
+}
+
 /* eww realizes a window before it shows it: the place is right from the first picture on */
 static gboolean on_realize(GSignalInvocationHint *hint, guint n, const GValue *values, gpointer data) {
   (void)hint; (void)n; (void)data;
@@ -198,4 +256,5 @@ G_MODULE_EXPORT void gtk_module_init(gint *argc, gchar ***argv) {
   g_io_add_watch(channel, G_IO_IN, on_command, NULL);
   g_type_class_unref(g_type_class_ref(GTK_TYPE_WIDGET));
   g_signal_add_emission_hook(g_signal_lookup("realize", GTK_TYPE_WIDGET), 0, on_realize, NULL, NULL);
+  g_signal_add_emission_hook(g_signal_lookup("query-tooltip", GTK_TYPE_WIDGET), 0, on_hint, NULL, NULL);
 }

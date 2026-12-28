@@ -70,6 +70,8 @@
 .day { font-size: 0.9em; min-width: 1.9em; min-height: 1.9em; border-radius: 1em; }
 .day.other { opacity: 0.45; }
 .day.today { background-color: rgba(255, 255, 255, 0.38); font-weight: 700; }
+/* a day with a reminder: today's highlight with 30% black mixed in (shade 0.7 darkens it, the alpha stays) */
+.day.event { background-color: shade(rgba(255, 255, 255, 0.38), 0.7); }
 
 .temperature { font-size: 2.6em; font-weight: 300; }
 .forecast { margin-top: 0.7em; padding-top: 0.6em; border-top: 1px solid rgba(255, 255, 255, 0.18); }
@@ -140,7 +142,8 @@
 /* Tooltips and menus: the desktop draws the same glass behind them as behind the cards. */
 tooltip, .tray menu { border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 12px; background-color: transparent; color: white; }
 /* GTK gives the padding to what is inside, not to the tooltip itself */
-tooltip label { padding: 4px 8px; font-size: 14px; }
+/* larger than what it explains; the module inside eww makes it follow the widget's own text (eww-place.c) */
+tooltip label { padding: 4px 8px; font-size: 18px; }
 .tray menu { padding: 6px; font-size: 14px; }
 tooltip label, .tray menu label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 .tray menuitem { padding: 6px 10px; border-radius: 8px; }
