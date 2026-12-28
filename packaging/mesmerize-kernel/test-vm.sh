@@ -2,7 +2,7 @@
 # test-vm.sh VMLINUZ SCHEDULER: starts a kernel in a virtual machine with nothing but busybox, prints its complaints about sched_ext and
 # TDX, and lets a sched_ext scheduler (a program of scx-scheds, unpacked anywhere) run it for some seconds. Installs nothing.
 set -euo pipefail
-k=$(readlink -f "$1") s=$(readlink -f "$2"); w=$(mktemp -d /tmp/mz-kernel-vm.XXXXXX); trap 'rm -rf -- "$w"' EXIT
+here=$(dirname "$(readlink -f "$0")"); k=$(readlink -f "$1") s=$(readlink -f "$2"); w=$(mktemp -d /tmp/mz-kernel-vm.XXXXXX); trap 'rm -rf -- "$w"' EXIT
 mkdir -p "$w"/r/{bin,proc,sys,dev,tmp,run,usr}; ln -s ../lib "$w/r/usr/lib"; ln -s lib "$w/r/lib64"; mkdir "$w/r/lib"; ln -s ../lib "$w/r/usr/lib64"
 cp /usr/bin/busybox "$w/r/bin/"; cp "$s" "$w/r/bin/scheduler"
 for l in $(ldd /usr/bin/busybox "$s" 2>/dev/null | grep -oE '/[^ ]*\.so[^ ]*' | sort -u); do cp -Ln "$l" "$w/r/lib/" 2>/dev/null || true; done
@@ -18,5 +18,6 @@ $b kill -INT $p 2>/dev/null; $b sleep 1; $b tail -n 6 /tmp/log | $b sed 's/^/@  
 echo "@ after it: $($b cat /sys/kernel/sched_ext/state 2>&1)"; $b poweroff -f
 I
 chmod +x "$w/r/init"; (cd "$w/r" && find . | cpio -o -H newc --quiet) > "$w/i"
-timeout 90 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 2G -nographic -no-reboot -net none -kernel "$k" -initrd "$w/i" \
+mapfile -t smp < <("$here/../../scripts/guest-cpus.sh")
+timeout 90 qemu-system-x86_64 -enable-kvm "${smp[@]}" -m 2G -nographic -no-reboot -net none -kernel "$k" -initrd "$w/i" \
   -append "console=ttyS0 quiet panic=-1 rdinit=/init" < /dev/null 2>&1 | tr -d '\r' | grep -aoE '@.*|Kernel panic.*'

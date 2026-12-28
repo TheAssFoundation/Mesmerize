@@ -8,7 +8,8 @@
 #                 packaging/mesmerize-canon-lbp/guest-test.sh), prints "END TEST" when it got to the end and powers off
 #   OUTDIR        must not exist; gets serial.log (everything the guest printed) and fs.log
 #   FILE...       copied into the guest as /extra/NAME
-# Exit status 0 only if the guest printed END TEST. Limit: 150 s, 2 GiB, 2 processors, no network.
+# Exit status 0 only if the guest printed END TEST. Limit: 150 s (GUEST_TIMEOUT), 2 GiB (GUEST_MEM in MiB), no
+# network. The guest gets every processor thread of this computer, as cores with two threads each (GUEST_CPUS=N for fewer).
 #
 # Needs qemu-system-x86, virtiofsd and busybox (installed 25 December 2026) and /dev/kvm. From an agent's sandbox
 # virtiofsd cannot open its socket ("Operation not permitted"): run it on the desktop.
@@ -32,8 +33,9 @@ cp "$g" "$w/ini/init"; chmod +x "$w/ini/init"
 (cd "$w/ini" && find . | cpio -o -H newc 2>/dev/null | gzip -1 > ../initrd)
 /usr/lib/virtiofsd --socket-path="$w/usr.sock" --shared-dir=/usr --sandbox=none --readonly > "$out/fs.log" 2>&1 & p=$!
 sleep 1; kill -0 "$p" || { echo "virtiofsd did not start: $(tail -1 "$out/fs.log")" >&2; exit 1; }
-"$(dirname "$0")/step" --usual 60 "Running $(basename "$g") in a throwaway guest" -- timeout ${GUEST_TIMEOUT:-150} qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 2048M \
-  -object memory-backend-memfd,id=m,size=2048M,share=on -numa node,memdev=m -nodefaults -nographic -nic none -no-reboot \
+mem=${GUEST_MEM:-2048}; mapfile -t smp < <("$(dirname "$0")/guest-cpus.sh")
+"$(dirname "$0")/step" --usual 60 "Running $(basename "$g") in a throwaway guest" -- timeout ${GUEST_TIMEOUT:-150} qemu-system-x86_64 -accel kvm "${smp[@]}" -m "${mem}M" \
+  -object memory-backend-memfd,id=m,size="${mem}M",share=on -numa node,memdev=m -nodefaults -nographic -nic none -no-reboot \
   -monitor none -serial "file:$out/serial.log" -chardev socket,id=a,path="$w/usr.sock" \
   -device vhost-user-fs-pci,chardev=a,tag=usr -kernel "/usr/lib/modules/$(uname -r)/vmlinuz" -initrd "$w/initrd" \
   -append 'console=ttyS0 loglevel=3 panic=-1' || true

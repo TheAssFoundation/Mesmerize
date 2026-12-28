@@ -24,7 +24,7 @@ cd "$w/pkgb"; start=$(date +%s)
 "$M/scripts/step" --stages build --usual 30 --log "$D/makepkg-console.log" "Preparing $n" -- \
   systemd-run --user --scope --unit="mz-pkg-$n-$$" -q -p MemoryHigh=30G -p MemoryMax=36G -p MemorySwapMax=12G \
   env BUILDDIR="$w/build" SRCDEST="$w/src" PKGDEST="$D" LOGDEST="$D" CARGO_HOME="$w/cargo" TMPDIR="$w/tmp" \
-      CARGO_BUILD_JOBS=8 CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80 GIT_TERMINAL_PROMPT=0 ${MESMERIZE_REPO:+MESMERIZE_REPO="$MESMERIZE_REPO"} ${MESMERIZE_PAINTINGS:+MESMERIZE_PAINTINGS="$MESMERIZE_PAINTINGS"} makepkg -f --noconfirm -L \
+      CARGO_BUILD_JOBS="${JOBS:-$(( ($(nproc) * 3 + 3) / 4 ))}" CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80 GIT_TERMINAL_PROMPT=0 ${MESMERIZE_REPO:+MESMERIZE_REPO="$MESMERIZE_REPO"} ${MESMERIZE_PAINTINGS:+MESMERIZE_PAINTINGS="$MESMERIZE_PAINTINGS"} makepkg -f --noconfirm -L \
   || { echo "makepkg failed"; exit 1; }
 echo "makepkg $(( $(date +%s) - start )) s"
 grep -hE 'test result' "$D"/*-check.log 2>/dev/null || true

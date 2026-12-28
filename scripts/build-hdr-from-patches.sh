@@ -15,7 +15,7 @@ unit=mz-hdr-from-patches-$$; echo "unit: $unit"; start=$(date +%s); st=0
 "$M/scripts/step" --stages build --usual 60 --log "$OUT/makepkg-console.log" "Preparing mesmerize-cosmic-hdr" -- \
   systemd-run --user --scope --unit="$unit" -q -p MemoryHigh=44G -p MemoryMax=51G -p MemorySwapMax=16G \
   /usr/bin/env -i PATH=/usr/bin:/bin TERM=dumb LANG=C.UTF-8 HOME="$w/home" XDG_CACHE_HOME="$w/home/.cache" XDG_CONFIG_HOME="$w/home/.config" \
-    XDG_DATA_HOME="$w/home/.local/share" XDG_STATE_HOME="$w/home/.local/state" TMPDIR="$w/tmp" CARGO_HOME="$w/cargo" CARGO_BUILD_JOBS=4 \
+    XDG_DATA_HOME="$w/home/.local/share" XDG_STATE_HOME="$w/home/.local/state" TMPDIR="$w/tmp" CARGO_HOME="$w/cargo" CARGO_BUILD_JOBS="${JOBS:-$(( ($(nproc) * 3 + 3) / 4 ))}" \
     CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80 GIT_TERMINAL_PROMPT=0 BUILDDIR="$w/build" SRCDEST="$w/srcdest" PKGDEST="$w/pkgdest" LOGDEST="$OUT" $line \
   /usr/bin/bash -c 'mkdir -p "$HOME" "$TMPDIR" "$CARGO_HOME" "$BUILDDIR" "$SRCDEST" "$PKGDEST"; cd "$1" && makepkg --cleanbuild --log --noconfirm --nodeps' _ "$w/pkgb" || st=$?
 { echo "status $st, $(( $(date +%s) - start )) s"; echo "$line"; } > "$OUT/receipt.txt"

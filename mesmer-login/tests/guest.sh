@@ -82,7 +82,8 @@ done
 (cd "$w/ini" && find . | cpio -o -H newc 2>/dev/null | gzip -1 > ../initrd)
 sleep 1
 M=${GUEST_MEM:-6G}
-qemu-system-x86_64 -enable-kvm -cpu host -smp "${GUEST_CPUS:-12}" -m $M -object memory-backend-memfd,id=m,size=$M,share=on -numa node,memdev=m \
+mapfile -t smp < <("$here/../../scripts/guest-cpus.sh")
+qemu-system-x86_64 -enable-kvm "${smp[@]}" -m $M -object memory-backend-memfd,id=m,size=$M,share=on -numa node,memdev=m \
   -nodefaults -no-reboot -display none -device "VGA,edid=on,xres=$W,yres=$H,vgamem_mb=64" -serial "file:$out/serial.log" -qmp "unix:$w/qmp,server=on,wait=off" \
   -chardev socket,id=a,path="$w/usr.sock" -device vhost-user-fs-pci,chardev=a,tag=usr \
   -chardev socket,id=b,path="$w/work.sock" -device vhost-user-fs-pci,chardev=b,tag=work \

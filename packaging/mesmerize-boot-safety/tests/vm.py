@@ -12,7 +12,7 @@ class VM:
         s.mon = f"{W}/mon"; s.serial = f"{W}/serial-{name}.log"
         for f in (s.mon, s.serial):
             if os.path.exists(f): os.unlink(f)
-        a = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "4096", "-smp", "4", "-display", "none", "-vga", "std", "-nic", "none",
+        a = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "4096", "-smp", os.environ.get("GUEST_CPUS") or str(os.cpu_count()), "-display", "none", "-vga", "std", "-nic", "none",
              "-drive", f"if=pflash,format=raw,readonly=on,file={F}CODE.4m.fd", "-drive", f"if=pflash,format=raw,file={W}/{vars}",
              "-monitor", f"unix:{s.mon},server,nowait", "-serial", f"file:{s.serial}",
              "-virtfs", f"local,path={SHARE},mount_tag=share,security_model=none"]
