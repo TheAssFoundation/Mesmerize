@@ -1,0 +1,18 @@
+# gtk-nocsd at the commit the Mesmerize desktop was tested with, built for plain x86-64 (mesmer-gtk loads it so that
+# GTK programs get the desktop's one title bar). Upstream: MorsMortium, GPL-3.0-or-later. Recipe after the AUR's
+# gtk-nocsd-git. Written with AI assistance (Claude).
+pkgname=mesmerize-gtk-nocsd
+pkgver=r360.5e933b8
+pkgrel=1
+pkgdesc='LD_PRELOAD library that turns off client-side decorations in GTK programs, as shipped with Mesmerize'
+arch=('x86_64')
+url='https://codeberg.org/MorsMortium/gtk-nocsd'
+license=('GPL-3.0-or-later')
+makedepends=('git' 'libadwaita')
+provides=('gtk-nocsd' 'gtk3-nocsd' 'gtk4-nocsd')
+conflicts=('gtk-nocsd' 'gtk-nocsd-git' 'gtk3-nocsd' 'gtk3-nocsd-git' 'gtk4-nocsd' 'gtk4-nocsd-git')
+source=("gtk-nocsd::git+$url.git#commit=5e933b813168e9bbf416d6b671633028c9980e93")
+sha256sums=('SKIP')
+
+build() { cd gtk-nocsd; make; }
+package() { cd gtk-nocsd; make install DESTDIR="$pkgdir" PREFIX=/usr LIBDIR=/usr/lib; }

@@ -1,0 +1,23 @@
+# libdisplay-info 0.3.0, the library only (libdisplay-info.so.3): the HDR compositor is built against it and Arch has
+# moved on to 0.4 (another library name). Nothing here collides with Arch's libdisplay-info. Upstream: Simon Ser and
+# contributors, MIT. Written with AI assistance (Claude).
+pkgname=mesmerize-libdisplay-info3
+pkgver=0.3.0
+pkgrel=2
+pkgdesc='libdisplay-info 0.3 runtime library (EDID and DisplayID), for the Mesmerize HDR compositor'
+arch=('x86_64')
+url='https://gitlab.freedesktop.org/emersion/libdisplay-info'
+license=('MIT')
+depends=('glibc')
+makedepends=('git' 'meson' 'ninja' 'hwdata' 'python')
+provides=('libdisplay-info.so=3-64')
+source=("libdisplay-info::git+$url.git#tag=$pkgver")
+sha256sums=('SKIP')
+
+build() { meson setup build libdisplay-info --prefix=/usr --buildtype=release -Dwerror=false; meson compile -C build; }
+check() { meson test -C build --print-errorlogs; }
+package() {
+  install -Dm755 build/libdisplay-info.so.0.3.0 -t "$pkgdir/usr/lib"
+  ln -s libdisplay-info.so.0.3.0 "$pkgdir/usr/lib/libdisplay-info.so.3"
+  install -Dm644 libdisplay-info/LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

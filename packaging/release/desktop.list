@@ -1,6 +1,7 @@
 # The Mesmerize desktop for other people (REL29, owner 29 Dec 2026: "desktop only"). One package name per line.
 # Left out on purpose: mesmerize-tuning, mesmerize-boot-safety, mesmerize-kernel, linux-tv-144hz, mesmerize-edid-type7,
-# mesmerize-lbp6030, mesmerize-canon-lbp, mesmerize-update, mesmerize-readline (they change a system, not a desktop).
+# mesmerize-lbp6030, mesmerize-canon-lbp, mesmerize-update, mesmerize-readline, mesmerize-desktop-basics (they change a system,
+# not a desktop: desktop-basics conflicts with gnome-keyring and brings a firewall; readline replaces a core library).
 # "optional" = offered during the install with an explanation, never switched on silently.
 mesmerize-cosmic-hdr
 mesmerize-cosmic-session
@@ -33,7 +34,6 @@ mesmerize-libdisplay-info3
 mesmerize-auto-fsr
 mesmerize-videos
 mesmerize-widgets
-mesmerize-desktop-basics
 mesmer-gtk
 cosmic-ext-flux-git
 cosmic-ext-applet-clippy-land
