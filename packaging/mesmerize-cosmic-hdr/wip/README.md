@@ -19,3 +19,9 @@ together with the accessibility patch 0024). Also as branches in the cosmic-hdr 
 `mesmerize/film-frames-settings`. Package mz41 is mz40-6 with these two. They become numbered series patches once the other work in
 those checkouts has its numbers. **Whoever builds a newer mesmerize-cosmic-hdr: include both, and mesmerize-auto-fsr 0.4.0 with it**
 (the helper speaks protocol 3; a compositor without the patch cannot use it and stretches the picture).
+
+## glass-and-pointer (29 December 2026): tested off the real display, package mz42
+Two patches on top of film-frames (cosmic-comp 095990b31): the glass panes copy and blur at every second picture (BACKLOG GLASS29,
+branch `mesmerize/glass-half`), and the Mineral Kite's glass on the display's pointer plane (KITE29, branch `mesmerize/kite-plane`,
+which contains both). Store keys in net.mesmerize.Glass: `every_picture` = true and `cursor_glass` = false bring the old ways back.
+Test: `auto-fsr/tests/pointer-plane-guest.sh`. **Whoever builds a newer mesmerize-cosmic-hdr: include these too.**

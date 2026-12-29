@@ -1,0 +1,506 @@
+From 35062474cf54fc95e3df73b2171d1ce9072cff90 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:50:36 +0000
+Subject: [PATCH 2/2] hdr cursor: the pointer's glass on the cursor plane
+
+The kite pointer had its glass body only while it was drawn into the frame:
+on the plane there is nothing behind it to bend. The frame of an HDR output is
+drawn without the pointer into a texture of its own, so the glass takes what
+is behind it from there and is encoded with the rest of the pointer. It shows
+the frame before, because waiting for the one being drawn would hold up both;
+if the frame changes under a pointer, the pointer is drawn once more.
+
+Test aids of debug builds: COSMIC_HDR_PRETEND draws an output for HDR that
+cannot be told so, COSMIC_HDR_CURSOR_DUMP writes what goes on the plane.
+
+Assisted-by: Claude
+---
+ src/backend/kms/drm_helpers.rs            |  3 +
+ src/backend/kms/hdr.rs                    |  6 ++
+ src/backend/kms/surface/hdr_cursor.rs     |  8 +++
+ src/backend/kms/surface/mod.rs            | 49 ++++++++++++--
+ src/backend/render/glass.rs               | 80 +++++++++++++++++++++--
+ src/backend/render/wayland/blur_effect.rs | 60 +++++++++++++++--
+ 6 files changed, 187 insertions(+), 19 deletions(-)
+
+diff --git a/src/backend/kms/drm_helpers.rs b/src/backend/kms/drm_helpers.rs
+index bcb52c275..74deabdd3 100644
+--- a/src/backend/kms/drm_helpers.rs
++++ b/src/backend/kms/drm_helpers.rs
+@@ -232,6 +232,9 @@ pub fn edid_blob(device: &impl ControlDevice, connector: connector::Handle) -> R
+ /// Whether `connector` can announce HDR10: it has `Colorspace` with an entry
+ /// named `BT2020_RGB`, and `HDR_OUTPUT_METADATA`.
+ pub fn connector_supports_hdr(device: &impl ControlDevice, connector: connector::Handle) -> bool {
++    if super::hdr::pretended() {
++        return true;
++    }
+     let Ok(props) = device.get_properties(connector) else {
+         return false;
+     };
+diff --git a/src/backend/kms/hdr.rs b/src/backend/kms/hdr.rs
+index 3e1d60b5b..83274da0f 100644
+--- a/src/backend/kms/hdr.rs
++++ b/src/backend/kms/hdr.rs
+@@ -351,6 +351,12 @@ pub fn migrated(
+     changed.then_some(new)
+ }
+ 
++/// Test aid of debug builds, `COSMIC_HDR_PRETEND=1`: outputs are drawn for HDR though nothing tells the display. For the
++/// kernel's virtual display, which knows no HDR.
++pub fn pretended() -> bool {
++    cfg!(debug_assertions) && crate::utils::env::bool_var("COSMIC_HDR_PRETEND").unwrap_or(false)
++}
++
+ /// What the output should be doing: what the config asks for, as far as the
+ /// display and its connector can take it.
+ pub fn desired(output: &Output) -> Option<HdrParams> {
+diff --git a/src/backend/kms/surface/hdr_cursor.rs b/src/backend/kms/surface/hdr_cursor.rs
+index 887c70f14..66ed0af22 100644
+--- a/src/backend/kms/surface/hdr_cursor.rs
++++ b/src/backend/kms/surface/hdr_cursor.rs
+@@ -72,12 +72,15 @@ pub struct HdrCursorState {
+     current: Option<Encoded>,
+     /// Encoding failed and the log said so.
+     warned: bool,
++    /// Where the frame shows through the pointer's glass, if it has any.
++    pub glass: Option<Rectangle<i32, Physical>>,
+ }
+ 
+ impl HdrCursorState {
+     /// There is no cursor image any more.
+     pub fn clear(&mut self) {
+         self.current = None;
++        self.glass = None;
+     }
+ 
+     /// The cursor in `texture` (the intermediate's encoding, `size` pixels) as
+@@ -176,6 +179,11 @@ fn encode(
+     let pixels = renderer.map_texture(&mapping)?;
+     let argb = to_argb8888(pixels, size.w as usize, size.h as usize, top_first)
+         .context("read-back is smaller than the cursor")?;
++    #[cfg(debug_assertions)]
++    if let Some(dir) = std::env::var_os("COSMIC_HDR_CURSOR_DUMP") {
++        // for tests: what goes on the plane, B, G, R, A
++        let _ = std::fs::write(std::path::Path::new(&dir).join(format!("cursor-{}x{}.bgra", size.w, size.h)), &argb);
++    }
+ 
+     // Seen in debug builds only. Not under the `cosmic_comp::hdr` target: the
+     // logger keeps that one at info.
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index a10fc00c8..6e2755d71 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -2,6 +2,7 @@
+ 
+ use crate::{
+     backend::render::{
++        glass,
+         CLEAR_COLOR, CaptureShader, CursorMode, GlMultiError, GlMultiRenderer,
+         PostprocessIccShader, PostprocessOutputConfig, PostprocessShader, PostprocessState,
+         color::{self, TargetGuard, TargetLuminance},
+@@ -57,7 +58,7 @@ use smithay::{
+                 },
+             },
+             gles::{
+-                GlesFrame, GlesRenderbuffer, GlesRenderer, GlesTexture, Uniform, UniformValue,
++                GlesError, GlesFrame, GlesRenderbuffer, GlesRenderer, GlesTexture, Uniform, UniformValue,
+                 element::TextureShaderElement,
+             },
+             glow::GlowRenderer,
+@@ -200,6 +201,8 @@ pub struct SurfaceThreadState {
+     sweep: Option<RegistrationToken>,
+     /// Looks whether glass was left showing an older picture.
+     glass_behind: Option<RegistrationToken>,
++    /// The frame has changed under the pointer's glass, which shows it as it was before.
++    pointer_behind: bool,
+     /// Why the output is or is not paced, as last logged.
+     pace_reason: &'static str,
+     frame_callback_seq: usize,
+@@ -769,6 +772,7 @@ fn surface_thread(
+         over_game: None,
+         sweep: None,
+         glass_behind: None,
++        pointer_behind: false,
+         pace_reason: "",
+         frame_callback_seq: 0,
+         tearing: false,
+@@ -1181,7 +1185,7 @@ impl SurfaceThreadState {
+             .unwrap_or_default();
+         let format = compositor.format();
+         let res = compositor.with_compositor(|c| {
+-            if color == c.color_state() {
++            if color == c.color_state() || hdr::pretended() {
+                 return Ok(());
+             }
+             if desired.is_some() && !c.color_state_supported(color.colorspace) {
+@@ -1611,6 +1615,9 @@ impl SurfaceThreadState {
+                     state.queue_redraw(true);
+                 }
+                 state.follow_glass();
++                if std::mem::take(&mut state.pointer_behind) {
++                    state.queue_redraw(false);
++                }
+                 TimeoutAction::Drop
+             })
+             .expect("Failed to schedule render");
+@@ -1771,6 +1778,9 @@ impl SurfaceThreadState {
+             self.hdr.params.map_or(1.0, |p| p.headroom() as f64),
+             self.hdr.params.map(|p| (p.sdr_nits as f64, p.peak_nits as f64)),
+         );
++        // the pointer's glass, too, goes on the cursor plane of an HDR output
++        let pointer_on_plane =
++            glass::PlaneGuard::set(self.hdr.params.is_some() && hdr_cursor::enabled() && self.mirroring.is_none());
+         let mut elements = output_elements(
+             Some(&render_node),
+             &mut renderer,
+@@ -1787,6 +1797,7 @@ impl SurfaceThreadState {
+         .map_err(|err| {
+             anyhow::format_err!("Failed to accumulate elements for rendering: {:?}", err)
+         })?;
++        std::mem::drop(pointer_on_plane);
+         // A capture ends at SDR white. With HDR content on an HDR output the
+         // frame is rolled off into that range for it, from the brightest the
+         // content gets here; without, the frame is within the range already
+@@ -1916,6 +1927,7 @@ impl SurfaceThreadState {
+             });
+ 
+         let mut pre_postprocess_data = PrePostprocessData::default();
++        let mut under_pointer = false;
+ 
+         let res = if let Some(source_output) = source_output {
+             let offscreen_output_config =
+@@ -1946,6 +1958,7 @@ impl SurfaceThreadState {
+             // go on the cursor plane (see `hdr_cursor`).
+             let cursor_plane = hdr.is_some() && hdr_cursor::enabled();
+             let mut cursor_changed = false;
++            self.hdr_cursor.glass = None;
+             if (has_cursor_mode_none || cursor_plane) && self.mirroring.is_none() {
+                 // TODO: use `extract_if` once stablized
+                 let cursor_element_count = elements
+@@ -1955,8 +1968,13 @@ impl SurfaceThreadState {
+                 let cursor_elements = elements.drain(..cursor_element_count).collect::<Vec<_>>();
+                 let scale = source_output.current_scale().fractional_scale().into();
+ 
+-                let geometry: Option<Rectangle<i32, Physical>> =
+-                    cursor_elements.iter().fold(None, |acc, elem| {
++                // glass reaches further than the pointer, for what it blurs
++                let glass = cursor_elements.iter().find(|elem| elem.is_framebuffer_effect());
++                self.hdr_cursor.glass = glass.map(|elem| elem.geometry(scale));
++                let geometry: Option<Rectangle<i32, Physical>> = cursor_elements
++                    .iter()
++                    .filter(|elem| !elem.is_framebuffer_effect())
++                    .fold(None, |acc, elem| {
+                         let geometry = elem.geometry(scale);
+                         if let Some(acc) = acc {
+                             Some(acc.merge(geometry))
+@@ -1977,9 +1995,21 @@ impl SurfaceThreadState {
+                         })
+                         .collect::<Vec<_>>();
+ 
++                    // Glass over something bright is as bright. It shows the frame of the last time: this one is not drawn
++                    // yet, and the pointer would have to wait for it.
++                    let has_glass = self.hdr_cursor.glass.is_some();
++                    let mut backdrop = None;
++                    if has_glass {
++                        postprocess_state.texture.render().draw::<_, GlesError>(|tex| {
++                            backdrop = Some(glass::Backdrop { frame: tex.clone(), at: geometry.loc });
++                            Ok(Vec::new())
++                        })?;
++                    }
++                    let _backdrop = glass::BackdropGuard::set(backdrop);
++
+                     postprocess_state.track_cursor(
+                         &mut renderer,
+-                        Fourcc::Abgr8888,
++                        if has_glass { offscreen_format } else { Fourcc::Abgr8888 },
+                         geometry.size,
+                         scale,
+                     )?;
+@@ -2073,6 +2103,13 @@ impl SurfaceThreadState {
+                         }
+                     }
+ 
++                    if let Some(pointer) = self.hdr_cursor.glass
++                        && res.damage.is_some_and(|damage| damage.iter().any(|rect| rect.overlaps(pointer)))
++                    {
++                        glass::note_under_pointer();
++                        under_pointer = true;
++                    }
++
+                     renderer.wait(&res.sync)?;
+                     std::mem::drop(fb);
+ 
+@@ -2140,6 +2177,8 @@ impl SurfaceThreadState {
+             )
+         };
+         self.timings.draw_done(&self.clock);
++        // the pointer shows the frame before this one; a game that sets the pace brings the next one itself
++        self.pointer_behind = under_pointer && !self.fullscreen_drove;
+ 
+         match res {
+             Ok(frame_result) => {
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index 31a4b2e9a..70fc0afd8 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -7,13 +7,17 @@
+ //! enlarged inside. Both follow the outline of the surface (shaders/glass_uniforms.glsl, lens.glsl).
+ 
+ use std::{
+-    cell::Cell,
++    cell::{Cell, RefCell},
+     path::PathBuf,
+     sync::{Mutex, OnceLock},
+     time::{Duration, Instant},
+ };
+ 
+ use calloop::LoopHandle;
++use smithay::{
++    backend::renderer::gles::GlesTexture,
++    utils::{Physical, Point},
++};
+ 
+ use super::materials::Material;
+ use crate::state::State;
+@@ -66,8 +70,7 @@ pub struct Glass {
+     /// a live switch): it goes on the display's cursor plane, which cut the pointer off at the bottom
+     /// on the reference machine (RX 9070 XT, 4K HDR, 150 %; seen by the owner 2026-12-23).
+     pub cursor_plane: bool,
+-    /// Glass body for the Mineral Kite pointer (store key `cursor_glass`, default on). Only that
+-    /// theme, and only while the pointer is drawn into the frame.
++    /// Glass body for the Mineral Kite pointer (store key `cursor_glass`, default on). Only that theme.
+     pub cursor_glass: bool,
+     /// Shadow under glass widgets, 0 (none) to 1 (store key `shadow`).
+     pub shadow: f32,
+@@ -211,10 +214,9 @@ impl Glass {
+         [self.reveal, shape, view, self.grain(look)]
+     }
+ 
+-    /// Whether the pointer of cursor theme `theme` gets a glass body now, and how much of its image's body
+-    /// stays on it.
++    /// Whether the pointer of cursor theme `theme` gets a glass body, and how much of its image's body stays on it.
+     pub fn kite(&self, theme: &str) -> Option<f32> {
+-        (self.cursor_glass && !self.cursor_plane && theme == KITE_THEME)
++        (self.cursor_glass && theme == KITE_THEME)
+             .then_some(if self.material.is_some() { KITE_BODY_STONE } else { KITE_BODY })
+     }
+ 
+@@ -455,6 +457,70 @@ impl Drop for PanelGuard {
+     }
+ }
+ 
++/// What is behind the pointer while it is drawn into a picture of its own for the cursor plane of an HDR output: the frame
++/// as it was drawn last, which has no pointer in it, and where in it that picture is.
++#[derive(Debug, Clone)]
++pub struct Backdrop {
++    pub frame: GlesTexture,
++    pub at: Point<i32, Physical>,
++}
++
++thread_local! {
++    static ON_PLANE: Cell<bool> = const { Cell::new(false) };
++    static BACKDROP: RefCell<Option<Backdrop>> = const { RefCell::new(None) };
++    static UNDER_POINTER: Cell<bool> = const { Cell::new(false) };
++}
++
++/// While this lives, pointers made on this thread are for the cursor plane.
++#[must_use]
++pub struct PlaneGuard(bool);
++
++impl PlaneGuard {
++    pub fn set(on_plane: bool) -> Self {
++        PlaneGuard(ON_PLANE.replace(on_plane))
++    }
++}
++
++impl Drop for PlaneGuard {
++    fn drop(&mut self) {
++        ON_PLANE.set(self.0);
++    }
++}
++
++pub fn pointer_on_plane() -> bool {
++    ON_PLANE.get()
++}
++
++/// While this lives, the pointer's glass drawn on this thread bends `Backdrop` instead of what it is drawn over.
++#[must_use]
++pub struct BackdropGuard(());
++
++impl BackdropGuard {
++    pub fn set(backdrop: Option<Backdrop>) -> Self {
++        BACKDROP.set(backdrop);
++        BackdropGuard(())
++    }
++}
++
++impl Drop for BackdropGuard {
++    fn drop(&mut self) {
++        BACKDROP.set(None);
++    }
++}
++
++pub fn backdrop() -> Option<Backdrop> {
++    BACKDROP.with_borrow(Clone::clone)
++}
++
++/// The frame has changed where the pointer is, after the pointer was drawn.
++pub fn note_under_pointer() {
++    UNDER_POINTER.set(true);
++}
++
++pub fn take_under_pointer() -> bool {
++    UNDER_POINTER.replace(false)
++}
++
+ /// Blur strength with the user's Frost slider applied (`theme` is what the COSMIC theme asks for).
+ pub fn strength(theme: usize) -> usize {
+     current().strength(theme)
+@@ -624,7 +690,7 @@ mod tests {
+         assert!(from(&[]).kite("MineralKiteMesh").is_some());
+         assert!(from(&[]).kite("Adwaita").is_none());
+         assert!(from(&[("cursor_glass", "false")]).kite("MineralKiteMesh").is_none());
+-        assert!(from(&[("cursor_plane", "true")]).kite("MineralKiteMesh").is_none());
++        assert!(from(&[("cursor_plane", "true")]).kite("MineralKiteMesh").is_some(), "on the plane too");
+     }
+ 
+     #[test]
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index 0e901c5e3..9d2dcb6f8 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -490,6 +490,8 @@ pub struct BlurState {
+     /// The commit of the clock's surface last drawn.
+     pub digits: Option<CommitCounter>,
+     pub behind: Arc<glass::Behind>,
++    /// Where the pointer was last drawn for the cursor plane: there its place is not part of what is drawn.
++    pub plane: Option<Point<f64, Logical>>,
+     pub commit: CommitCounter,
+ }
+ 
+@@ -510,6 +512,7 @@ impl Default for BlurState {
+             mask: None,
+             digits: None,
+             behind: Default::default(),
++            plane: None,
+             commit: CommitCounter::default(),
+         }
+     }
+@@ -534,6 +537,8 @@ pub struct BlurElement {
+     rim: f64,
+     /// `None`: what is behind is copied at every picture.
+     behind: Option<Arc<glass::Behind>>,
++    /// `Cursor`: the pointer's, for the cursor plane.
++    kind: Kind,
+ }
+ 
+ impl BlurElement {
+@@ -650,8 +655,10 @@ impl BlurElement {
+         let look = glass::Look { mask: thickness, ..glass::Look::KITE };
+         // another shape or frame may have the same uniforms
+         let id = Some(mask.tex_id());
+-        if state.mask != id {
++        let plane = glass::pointer_on_plane().then_some(geometry.loc);
++        if state.mask != id || state.plane != plane || (plane.is_some() && glass::take_under_pointer()) {
+             state.mask = id;
++            state.plane = plane;
+             state.commit.increment();
+         }
+         let mut element =
+@@ -659,6 +666,9 @@ impl BlurElement {
+         if let Some(element) = element.as_mut() {
+             element.textures.push(mask);
+             element.uniforms.push(Uniform::new("glass_mask", UniformValue::_1i(element.textures.len() as i32)));
++            if plane.is_some() {
++                element.kind = Kind::Cursor;
++            }
+         }
+         Ok(element)
+     }
+@@ -906,6 +916,7 @@ impl BlurElement {
+                 .collect(),
+             uniforms,
+             rim: 0.0,
++            kind: Kind::Unspecified,
+             behind: (!glass.every_picture && !look.kite).then(|| state.behind.clone()),
+         }))
+     }
+@@ -957,7 +968,7 @@ impl Element for BlurElement {
+     }
+ 
+     fn kind(&self) -> Kind {
+-        Kind::default()
++        self.kind
+     }
+ 
+     fn is_framebuffer_effect(&self) -> bool {
+@@ -1022,8 +1033,11 @@ where
+             .map_err(R::from_gles_error)?;
+         std::mem::drop(renderer);
+ 
+-        let sync = blit_from_active_fb(gles_frame, src, dst, transform, &mut texture)
+-            .map_err(R::from_gles_error)?;
++        let sync = match glass::backdrop().filter(|_| self.kind == Kind::Cursor) {
++            Some(backdrop) => copy_backdrop(gles_frame, &backdrop, dst, &mut texture),
++            None => blit_from_active_fb(gles_frame, src, dst, transform, &mut texture),
++        }
++        .map_err(R::from_gles_error)?;
+         gles_frame.wait(&sync).map_err(R::from_gles_error)?;
+ 
+         let mut textures = [&mut texture, &mut off_texture];
+@@ -1088,10 +1102,17 @@ where
+             uniforms.push(matrix("mat_from_srgb", &BT709, &primaries));
+             let gles_frame = BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame));
+             // where the display ends, seen from the centre of the surface
+-            let display = gles_frame.output_size().to_f64();
++            let backdrop = glass::backdrop().filter(|_| self.kind == Kind::Cursor);
++            let (display, at) = match &backdrop {
++                Some(backdrop) => {
++                    let size = backdrop.frame.size().to_logical(1, Transform::Normal).to_physical(1);
++                    (size.to_f64(), dst.loc + backdrop.at)
++                }
++                None => (gles_frame.output_size().to_f64(), dst.loc),
++            };
+             let centre = self.geometry.size.to_point().downscale(2.0);
+-            let left = src_log.loc.x - dst.loc.x as f64 / scale.x - centre.x;
+-            let top = src_log.loc.y - dst.loc.y as f64 / scale.y - centre.y;
++            let left = src_log.loc.x - at.x as f64 / scale.x - centre.x;
++            let top = src_log.loc.y - at.y as f64 / scale.y - centre.y;
+             uniforms.push(Uniform::new(
+                 "lens5",
+                 [
+@@ -1133,6 +1154,31 @@ pub fn capture_format() -> Fourcc {
+     }
+ }
+ 
++/// Copy what `backdrop` has at `dst`, which is a place in the picture that is being drawn, into all of `to_texture`.
++fn copy_backdrop(
++    frame: &mut GlesFrame<'_, '_>,
++    backdrop: &glass::Backdrop,
++    dst: Rectangle<i32, Physical>,
++    to_texture: &mut GlesTexture,
++) -> Result<SyncPoint, GlesError> {
++    let size = to_texture.size().to_logical(1, Transform::Normal).to_physical(1);
++    let whole = backdrop.frame.size().to_logical(1, Transform::Normal).to_physical(1);
++    let wanted = Rectangle::new(dst.loc + backdrop.at, dst.size);
++    let mut renderer = frame.renderer();
++    let mut fb = renderer.as_mut().bind(to_texture)?;
++    let mut copy = renderer.as_mut().render(&mut fb, size, Transform::Normal)?;
++    copy.clear(Color32F::TRANSPARENT, &[Rectangle::from_size(size)])?;
++    // beyond the edge of the display there is nothing
++    if let Some(there) = wanted.intersection(Rectangle::from_size(whole)) {
++        let ratio = size.to_f64() / wanted.size.to_f64();
++        let to = Rectangle::new(there.loc - wanted.loc, there.size).to_f64().upscale(ratio).to_i32_round();
++        let from = there.to_f64().to_logical(1.0).to_buffer(1.0, Transform::Normal, &whole.to_f64().to_logical(1.0));
++        let all = [Rectangle::from_size(to.size)];
++        copy.render_texture_from_to(&backdrop.frame, from, to, &all, &all, Transform::Normal, 1.0, None, &[])?;
++    }
++    copy.finish()
++}
++
+ pub fn blit_from_active_fb(
+     frame: &mut GlesFrame<'_, '_>,
+     src: Rectangle<f64, Buffer>,
+-- 
+2.98.0
+

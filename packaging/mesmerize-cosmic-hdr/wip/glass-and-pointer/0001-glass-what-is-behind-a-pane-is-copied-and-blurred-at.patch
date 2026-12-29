@@ -1,0 +1,421 @@
+From c33811324a1c4a371ec4d71ebed8690ced27373e Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:30:11 +0000
+Subject: [PATCH 1/2] glass: what is behind a pane is copied and blurred at
+ every second picture
+
+Over a video or a moving wallpaper every pane did its whole blur for every
+picture. A copy younger than 22 ms is now kept for one more picture, so 60 or
+144 pictures a second are followed at half that; 24 and 30 are followed in
+full. If no picture comes after one that was passed over, the pane is drawn
+once more. A pane that moves, the pointer and a first change after a rest are
+never late. The store key every_picture = true brings the old way back.
+
+Assisted-by: Claude
+---
+ src/backend/kms/surface/mod.rs            |  26 ++++++
+ src/backend/render/glass.rs               | 103 ++++++++++++++++++++++
+ src/backend/render/wayland/blur_effect.rs |  66 ++++++++++++--
+ src/backend/x11.rs                        |  25 ++++++
+ 4 files changed, 215 insertions(+), 5 deletions(-)
+
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index 29a53bb0f..a10fc00c8 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -198,6 +198,8 @@ pub struct SurfaceThreadState {
+     over_game: Option<RegistrationToken>,
+     /// The frame that is due for the glass sweep.
+     sweep: Option<RegistrationToken>,
++    /// Looks whether glass was left showing an older picture.
++    glass_behind: Option<RegistrationToken>,
+     /// Why the output is or is not paced, as last logged.
+     pace_reason: &'static str,
+     frame_callback_seq: usize,
+@@ -766,6 +768,7 @@ fn surface_thread(
+         game_commit: None,
+         over_game: None,
+         sweep: None,
++        glass_behind: None,
+         pace_reason: "",
+         frame_callback_seq: 0,
+         tearing: false,
+@@ -1526,6 +1529,28 @@ impl SurfaceThreadState {
+         super::vrr_policy::wait_for_game(drew, recursive_frame_time_estimation(&self.clock, &surface))
+     }
+ 
++    /// Glass keeps its copy of what is behind it for a second picture. If none comes after that, it is drawn once more.
++    fn follow_glass(&mut self) {
++        use crate::backend::render::glass;
++        let patience = |state: &Self| if state.fullscreen_drove { glass::LAG_IN_GAME } else { glass::LAG };
++        if self.glass_behind.is_none()
++            && let Some(wait) = glass::take_behind(patience(self))
++        {
++            self.glass_behind = self
++                .loop_handle
++                .insert_source(Timer::from_duration(wait), move |_, _, state| {
++                    match glass::still_behind(patience(state)) {
++                        Some(wait) if !wait.is_zero() => return TimeoutAction::ToDuration(wait),
++                        Some(_) => state.queue_redraw(false),
++                        None => {}
++                    }
++                    state.glass_behind = None;
++                    TimeoutAction::Drop
++                })
++                .ok();
++        }
++    }
++
+     fn queue_redraw(&mut self, force: bool) {
+         let Some(_compositor) = self.compositor.as_mut() else {
+             return;
+@@ -1585,6 +1610,7 @@ impl SurfaceThreadState {
+                     state.sync_hdr_clients();
+                     state.queue_redraw(true);
+                 }
++                state.follow_glass();
+                 TimeoutAction::Drop
+             })
+             .expect("Failed to schedule render");
+diff --git a/src/backend/render/glass.rs b/src/backend/render/glass.rs
+index f4e4bea6f..31a4b2e9a 100644
+--- a/src/backend/render/glass.rs
++++ b/src/backend/render/glass.rs
+@@ -72,6 +72,8 @@ pub struct Glass {
+     /// Shadow under glass widgets, 0 (none) to 1 (store key `shadow`).
+     pub shadow: f32,
+     pub widget_radius: u8,
++    /// Copy what is behind the glass at every picture (store key `every_picture`), not at every second one.
++    pub every_picture: bool,
+ }
+ 
+ /// The layer-shell namespace of the clock (`mesmer-login clock`). Its buffer is not a picture but the shape of its digits,
+@@ -162,6 +164,7 @@ impl Default for Glass {
+             cursor_glass: true,
+             shadow: 0.0,
+             widget_radius: WIDGET_RADIUS,
++            every_picture: false,
+         }
+     }
+ }
+@@ -288,6 +291,7 @@ fn parse(read: impl Fn(&str) -> Option<String>) -> Glass {
+         cursor_plane: read("cursor_plane").is_some_and(|text| text.trim() == "true"),
+         cursor_glass: read("cursor_glass").is_none_or(|text| text.trim() != "false"),
+         shadow: number("shadow", 0.0, 1.0, d.shadow),
++        every_picture: read("every_picture").is_some_and(|text| text.trim() == "true"),
+         widget_radius: number("widget_radius", 0.0, 255.0, d.widget_radius as f32) as u8,
+     }
+ }
+@@ -368,6 +372,68 @@ pub fn take_sweep() -> Option<Duration> {
+     SWEPT.replace(false).then(|| until_next_step(sweep_time()))
+ }
+ 
++/// Glass whose copy of what is behind it is younger than this keeps it for one more picture. So of 60 or 144 pictures a
++/// second it shows every second one; a film's 24 or 30 it shows all.
++pub const LAG: Duration = Duration::from_millis(22);
++/// The same over a game that sets the pace: it gets no frame of its own before the game had time for one.
++pub const LAG_IN_GAME: Duration = Duration::from_millis(100);
++
++thread_local! {
++    /// How many panes drawn by this thread show an older picture than what is behind them, and the last time one was left so.
++    static BEHIND: Cell<usize> = const { Cell::new(0) };
++    static LEFT: Cell<Option<Instant>> = const { Cell::new(None) };
++    /// One was left so and nobody has asked since.
++    static NEWLY: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Whether a pane keeps its copy, whose age is `age` and which it has kept once already if `kept`.
++pub fn keeps_copy(age: Duration, kept: bool) -> bool {
++    !kept && age < LAG
++}
++
++pub fn note_behind(behind: bool) {
++    // not there any more while the thread ends
++    let _ = BEHIND.try_with(|n| n.set(if behind { n.get() + 1 } else { n.get().saturating_sub(1) }));
++    if behind {
++        LEFT.set(Some(Instant::now()));
++        NEWLY.set(true);
++    }
++}
++
++/// When to look again whether glass on this thread was left behind, so that it is not once nothing moves any more. `None`:
++/// there is none, or this was said already.
++pub fn take_behind(patience: Duration) -> Option<Duration> {
++    if NEWLY.replace(false) { still_behind(patience) } else { None }
++}
++
++/// `None`: no glass is behind. Zero: draw it. Otherwise it may yet be drawn with the next picture, look again then.
++pub fn still_behind(patience: Duration) -> Option<Duration> {
++    let left = LEFT.get().filter(|_| BEHIND.get() > 0)?;
++    Some(patience.saturating_sub(left.elapsed()))
++}
++
++/// The panes that belong to one glass element, one for each display it is on, that show an older picture.
++#[derive(Debug, Default)]
++pub struct Behind(Mutex<Vec<(usize, Instant)>>);
++
++impl Behind {
++    pub fn note(&self, pane: usize, behind: bool) {
++        let mut panes = self.0.lock().unwrap();
++        panes.retain(|(known, _)| *known != pane);
++        if behind {
++            panes.push((pane, Instant::now()));
++        }
++    }
++
++    /// Whether one was not drawn anew in time. Said once.
++    pub fn due(&self) -> bool {
++        let mut panes = self.0.lock().unwrap();
++        let before = panes.len();
++        panes.retain(|(_, since)| since.elapsed() < LAG);
++        panes.len() < before
++    }
++}
++
+ thread_local! {
+     static ON_PANEL: Cell<Option<usize>> = const { Cell::new(None) };
+ }
+@@ -492,6 +558,43 @@ mod tests {
+         assert_eq!(take_sweep(), None);
+     }
+ 
++    #[test]
++    fn glass_takes_every_second_picture_of_a_fast_video_and_all_of_a_slow_one() {
++        let copies = |fps: f64| {
++            let (mut last, mut kept, mut n) = (None::<f64>, false, 0);
++            for i in 0..(fps * 2.0) as i32 {
++                let now = f64::from(i) / fps;
++                kept = last.is_some_and(|last| keeps_copy(Duration::from_secs_f64(now - last), kept));
++                if !kept {
++                    (last, n) = (Some(now), n + 1);
++                }
++            }
++            n / 2
++        };
++        assert_eq!([24.0, 30.0, 60.0, 120.0, 144.0].map(copies), [24, 30, 30, 60, 72]);
++        assert!(!from(&[]).every_picture && from(&[("every_picture", "true\n")]).every_picture);
++    }
++
++    #[test]
++    fn glass_left_behind_is_asked_for_once_and_until_it_is_drawn() {
++        assert_eq!(take_behind(LAG), None);
++        note_behind(true);
++        assert!(take_behind(LAG).is_some_and(|wait| wait <= LAG));
++        assert_eq!(take_behind(LAG), None, "one timer is enough");
++        assert_eq!(still_behind(Duration::ZERO), Some(Duration::ZERO));
++        note_behind(false);
++        assert_eq!(still_behind(Duration::ZERO), None);
++
++        let behind = Behind::default();
++        behind.note(1, true);
++        assert!(!behind.due(), "the next picture may bring it");
++        behind.note(2, true);
++        behind.note(1, false);
++        std::thread::sleep(LAG);
++        assert!(behind.due());
++        assert!(!behind.due());
++    }
++
+     #[test]
+     fn frost_is_always_the_themes() {
+         assert_eq!(from(&[]).strength(2), 2);
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index b497ee041..0e901c5e3 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -2,7 +2,7 @@ use std::{
+     borrow::{Borrow, BorrowMut},
+     cell::RefCell,
+     collections::HashMap,
+-    sync::{LazyLock, Mutex},
++    sync::{Arc, LazyLock, Mutex},
+     time::{Duration, Instant},
+ };
+ 
+@@ -435,7 +435,44 @@ fn bake(
+         .collect()
+ }
+ 
+-type BlurTexture<T> = Mutex<Option<T>>;
++type BlurTexture<T> = Mutex<Copy<T>>;
++
++/// What was behind a pane, blurred, as one display shows it.
++struct Copy<T> {
++    texture: Option<T>,
++    taken: Option<Instant>,
++    /// Where it was taken and how it was blurred.
++    of: (Rectangle<i32, Physical>, f64, usize),
++    /// Something behind the pane has changed since. The element it is to tell.
++    behind: Option<Arc<glass::Behind>>,
++}
++
++impl<T> Default for Copy<T> {
++    fn default() -> Self {
++        Copy { texture: None, taken: None, of: (Rectangle::default(), 0.0, 0), behind: None }
++    }
++}
++
++impl<T> Copy<T> {
++    fn set_behind(&mut self, behind: Option<&Arc<glass::Behind>>) {
++        let pane = std::ptr::from_ref(self).addr();
++        if let Some(old) = self.behind.take() {
++            old.note(pane, false);
++            glass::note_behind(false);
++        }
++        if let Some(new) = behind {
++            new.note(pane, true);
++            glass::note_behind(true);
++            self.behind = Some(new.clone());
++        }
++    }
++}
++
++impl<T> Drop for Copy<T> {
++    fn drop(&mut self) {
++        self.set_behind(None);
++    }
++}
+ 
+ #[derive(Debug)]
+ pub struct BlurState {
+@@ -452,6 +489,7 @@ pub struct BlurState {
+     pub mask: Option<u32>,
+     /// The commit of the clock's surface last drawn.
+     pub digits: Option<CommitCounter>,
++    pub behind: Arc<glass::Behind>,
+     pub commit: CommitCounter,
+ }
+ 
+@@ -471,6 +509,7 @@ impl Default for BlurState {
+             material: None,
+             mask: None,
+             digits: None,
++            behind: Default::default(),
+             commit: CommitCounter::default(),
+         }
+     }
+@@ -493,6 +532,8 @@ pub struct BlurElement {
+     /// Logical px along the display's edges that the lens does not show: many videos are encoded with a dark border, and
+     /// mirrored into a pane that crosses the display it is a line.
+     rim: f64,
++    /// `None`: what is behind is copied at every picture.
++    behind: Option<Arc<glass::Behind>>,
+ }
+ 
+ impl BlurElement {
+@@ -839,7 +880,8 @@ impl BlurElement {
+         state.lens = lens;
+         state.material = glass.material;
+         state.src = src;
+-        if dirty {
++        // it kept its copy and no picture came since
++        if state.behind.due() || dirty {
+             state.commit.increment();
+         }
+ 
+@@ -864,6 +906,7 @@ impl BlurElement {
+                 .collect(),
+             uniforms,
+             rim: 0.0,
++            behind: (!glass.every_picture && !look.kite).then(|| state.behind.clone()),
+         }))
+     }
+ }
+@@ -941,7 +984,11 @@ where
+ 
+         let format = capture_format();
+         let texture_ref = cache.get_or_insert_threadsafe(BlurTexture::<R::TextureId>::default);
+-        let mut texture_entry = texture_ref.lock().unwrap();
++        let mut copy = texture_ref.lock().unwrap();
++        let of = (dst, self.offset, self.passes);
++        let mut keep = copy.of == of
++            && copy.taken.is_some_and(|taken| glass::keeps_copy(taken.elapsed(), copy.behind.is_some()));
++        let texture_entry = &mut copy.texture;
+         if texture_entry.as_ref().is_some_and(|tex| {
+             tex.size() != tex_size
+                 // also a texture of the other format: HDR was switched on or off
+@@ -950,6 +997,12 @@ where
+         }) {
+             texture_entry.take();
+         }
++        keep &= texture_entry.is_some();
++        if keep && let Some(behind) = &self.behind {
++            std::mem::drop(renderer);
++            copy.set_behind(Some(behind));
++            return Ok(());
++        }
+         if texture_entry.is_none() {
+             let gl_texture = renderer
+                 .as_mut()
+@@ -983,6 +1036,9 @@ where
+         )
+         .map_err(R::from_gles_error)?;
+ 
++        copy.set_behind(None);
++        copy.taken = Some(Instant::now());
++        copy.of = of;
+         Ok(())
+     }
+ 
+@@ -1017,7 +1073,7 @@ where
+         };
+         let texture_ref = texture.lock().unwrap();
+ 
+-        if let Some(tex) = texture_ref.as_ref() {
++        if let Some(tex) = texture_ref.texture.as_ref() {
+             // the primaries belong to the target of the frame, which is only certain while drawing
+             let primaries = color::target().primaries;
+             let matrix = |name, from, to| {
+diff --git a/src/backend/x11.rs b/src/backend/x11.rs
+index 522cbe76b..128f0e4fe 100644
+--- a/src/backend/x11.rs
++++ b/src/backend/x11.rs
+@@ -168,6 +168,7 @@ impl X11State {
+             pending: true,
+             screen_filter_state: ScreenFilterStorage::default(),
+             sweep: false,
++            glass_behind: false,
+         });
+ 
+         // schedule first render
+@@ -231,6 +232,8 @@ pub struct Surface {
+     screen_filter_state: ScreenFilterStorage,
+     /// A frame for the glass sweep is due.
+     sweep: bool,
++    /// It is looked whether glass was left showing an older picture.
++    glass_behind: bool,
+ }
+ 
+ impl Surface {
+@@ -312,6 +315,28 @@ impl Surface {
+                 })
+                 .is_ok();
+         }
++        if !self.glass_behind
++            && let Some(wait) = render::glass::take_behind(render::glass::LAG)
++        {
++            let output = self.output.clone();
++            self.glass_behind = state
++                .event_loop_handle
++                .insert_source(Timer::from_duration(wait), move |_, _, state| {
++                    let behind = render::glass::still_behind(render::glass::LAG);
++                    if let Some(wait) = behind.filter(|wait| !wait.is_zero()) {
++                        return TimeoutAction::ToDuration(wait);
++                    }
++                    let x11_state = state.backend.x11();
++                    if let Some(surface) = x11_state.surfaces.iter_mut().find(|s| s.output == output) {
++                        surface.glass_behind = false;
++                    }
++                    if behind.is_some() {
++                        x11_state.schedule_render(&output);
++                    }
++                    TimeoutAction::Drop
++                })
++                .is_ok();
++        }
+ 
+         Ok(())
+     }
+-- 
+2.98.0
+
