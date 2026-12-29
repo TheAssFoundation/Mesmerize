@@ -1,0 +1,502 @@
+From 95c96fe9e0a64150129e32cdf6a25708e5100236 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:46:32 +0000
+Subject: [PATCH] Stacking: a program's second window becomes a tab of the
+ first
+
+A new window joins the window or stack of the same program on the same
+workspace, tiled or floating, the one used last first. It is told its size
+as a tab before it draws. A different program no longer lands in a stack
+only because that has the focus. Dialogs, fixed-size windows, windows on
+the floating list, games, sticky and minimized ones keep their own place.
+A stack made this way is a plain window again once one tab is left; a stack
+made by hand stays. Switch: auto_stack, on without a file.
+
+Also: a floating stack that is undone gives its first window the height of
+the tab bar back, and stacking a maximized window keeps the size it returns to.
+
+In tiling a pane turns into a stack at once; fading only showed it going dark.
+
+AI-assisted.
+---
+ cosmic-comp-config/src/lib.rs      |   3 +
+ src/backend/kms/mod.rs             |   2 +-
+ src/backend/kms/vrr_policy.rs      |   9 ++
+ src/config/mod.rs                  |   8 +
+ src/lib.rs                         |   1 +
+ src/shell/element/mod.rs           |   4 +
+ src/shell/layout/floating/mod.rs   |   3 +
+ src/shell/layout/tiling/mod.rs     |   5 +-
+ src/shell/mod.rs                   | 234 ++++++++++++++++++++++++++++-
+ src/wayland/handlers/compositor.rs |   2 +-
+ 10 files changed, 266 insertions(+), 5 deletions(-)
+
+diff --git a/cosmic-comp-config/src/lib.rs b/cosmic-comp-config/src/lib.rs
+index ff127bb91..a4af84bee 100644
+--- a/cosmic-comp-config/src/lib.rs
++++ b/cosmic-comp-config/src/lib.rs
+@@ -400,6 +400,8 @@ pub struct CosmicCompConfig {
+     /// If set to Global, autotile applies to all windows in all workspaces
+     /// If set to PerWorkspace, autotile only applies to new windows, and new workspaces
+     pub autotile_behavior: TileBehavior,
++    /// A new window of a program that is already open on the workspace becomes a tab of it
++    pub auto_stack: bool,
+     /// Active hint enabled
+     pub active_hint: bool,
+     /// Enables changing keyboard focus to windows when the cursor passes into them
+@@ -461,6 +463,7 @@ impl Default for CosmicCompConfig {
+             keyboard_config: Default::default(),
+             autotile: Default::default(),
+             autotile_behavior: Default::default(),
++            auto_stack: true,
+             active_hint: true,
+             focus_follows_cursor: false,
+             cursor_follows_focus: false,
+diff --git a/src/backend/kms/mod.rs b/src/backend/kms/mod.rs
+index c2f8f2b69..5eafc150e 100644
+--- a/src/backend/kms/mod.rs
++++ b/src/backend/kms/mod.rs
+@@ -69,7 +69,7 @@ pub mod render;
+ mod surface;
+ pub mod night_light;
+ mod tearing;
+-mod vrr_policy;
++pub(crate) mod vrr_policy;
+ use device::*;
+ pub(crate) use surface::Surface;
+ pub use surface::Timings;
+diff --git a/src/backend/kms/vrr_policy.rs b/src/backend/kms/vrr_policy.rs
+index 5e0c1d71a..505d79087 100644
+--- a/src/backend/kms/vrr_policy.rs
++++ b/src/backend/kms/vrr_policy.rs
+@@ -178,6 +178,15 @@ fn chosen_apps() -> BTreeMap<String, bool> {
+         .unwrap_or_default()
+ }
+ 
++/// Whether a window that is not fullscreen (yet) belongs to a game.
++pub(crate) fn window_of_a_game(window: &CosmicSurface) -> bool {
++    let app_id = window.app_id();
++    is_game(chosen_apps().get(&app_id.to_lowercase()).copied(), ContentType::None, false, &app_id, || {
++        let path = std::fs::read_link(format!("/proc/{}/exe", window.pid()?)).ok()?;
++        Some(path.to_string_lossy().into_owned())
++    })
++}
++
+ /// Remembers whether the fullscreen window of an output is a game, so that this is not worked out for every frame.
+ #[derive(Debug, Default)]
+ pub struct Follow {
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index 40be1de7e..439d2a90c 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -935,6 +935,14 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut
+                     );
+                 }
+             }
++            "auto_stack" => {
++                // unlike the other keys: nobody has a file for it yet, and it is on without one
++                let new = config.get::<bool>("auto_stack").unwrap_or(true);
++                if new != state.common.config.cosmic_conf.auto_stack {
++                    state.common.config.cosmic_conf.auto_stack = new;
++                    state.common.update_config();
++                }
++            }
+             "active_hint" => {
+                 let new = get_config::<bool>(&config, "active_hint");
+                 if new != state.common.config.cosmic_conf.active_hint {
+diff --git a/src/lib.rs b/src/lib.rs
+index 59e742172..75198dc74 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -409,6 +409,7 @@ fn refresh(state: &mut State) {
+     }
+ 
+     state.common.refresh();
++    shell::Shell::unstack_last_windows(state);
+     {
+         let shell = state.common.shell.read();
+         for seat in shell.seats.iter() {
+diff --git a/src/shell/element/mod.rs b/src/shell/element/mod.rs
+index c7e799bee..5b0eea68a 100644
+--- a/src/shell/element/mod.rs
++++ b/src/shell/element/mod.rs
+@@ -108,6 +108,8 @@ pub struct CosmicMapped {
+     pub floating_tiled: Arc<Mutex<Option<TiledCorners>>>,
+     //sticky
+     pub previous_layer: Arc<Mutex<Option<ManagedLayer>>>,
++    /// This stack was made because a program opened another window, not by hand.
++    pub auto_stacked: Arc<AtomicBool>,
+ 
+     #[cfg(feature = "debug")]
+     debug: Arc<Mutex<Option<smithay_egui::EguiState>>>,
+@@ -1080,6 +1082,7 @@ impl From<CosmicWindow> for CosmicMapped {
+             moved_since_mapped: Arc::new(AtomicBool::new(false)),
+             floating_tiled: Arc::new(Mutex::new(None)),
+             previous_layer: Arc::new(Mutex::new(None)),
++            auto_stacked: Arc::new(AtomicBool::new(false)),
+             #[cfg(feature = "debug")]
+             debug: Arc::new(Mutex::new(None)),
+         }
+@@ -1097,6 +1100,7 @@ impl From<CosmicStack> for CosmicMapped {
+             moved_since_mapped: Arc::new(AtomicBool::new(false)),
+             floating_tiled: Arc::new(Mutex::new(None)),
+             previous_layer: Arc::new(Mutex::new(None)),
++            auto_stacked: Arc::new(AtomicBool::new(false)),
+             #[cfg(feature = "debug")]
+             debug: Arc::new(Mutex::new(None)),
+         }
+diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
+index 5d3971bfa..2607fec57 100644
+--- a/src/shell/layout/floating/mod.rs
++++ b/src/shell/layout/floating/mod.rs
+@@ -1122,6 +1122,9 @@ impl FloatingLayout {
+                 self.theme.clone(),
+                 self.appearance,
+             );
++            // the tabs are gone, their room belongs to the window again
++            mapped.set_geometry(geo.as_local().to_global(&output));
++            mapped.configure();
+             let mut new_elements = vec![mapped.clone()];
+ 
+             // map the rest
+diff --git a/src/shell/layout/tiling/mod.rs b/src/shell/layout/tiling/mod.rs
+index 15d7c45b8..e55e9e085 100644
+--- a/src/shell/layout/tiling/mod.rs
++++ b/src/shell/layout/tiling/mod.rs
+@@ -2132,6 +2132,9 @@ impl TilingLayout {
+             return None;
+         }
+ 
++        // The same picture in the same place, with or without tabs: nothing moves, and fading from the
++        // window to its stack would only show the pane going dark.
++        let duration = (mapped.windows().count() > 1).then_some(ANIMATION_DURATION);
+         let result = if mapped.is_window() {
+             // if it is just a window
+             match tree.get_mut(&node_id).unwrap().data_mut() {
+@@ -2236,7 +2239,7 @@ impl TilingLayout {
+         };
+ 
+         let blocker = TilingLayout::update_positions(&self.output, &mut tree, gaps);
+-        self.queue.push_tree(tree, ANIMATION_DURATION, blocker);
++        self.queue.push_tree(tree, duration, blocker);
+ 
+         Some(result)
+     }
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index 7c2633121..8060c1fb4 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -72,7 +72,7 @@ use smithay::{
+         xdg_activation::XdgActivationState,
+         xwayland_keyboard_grab::XWaylandKeyboardGrab,
+     },
+-    xwayland::X11Surface,
++    xwayland::{X11Surface, xwm::WmWindowType},
+ };
+ use tracing::error;
+ 
+@@ -297,6 +297,7 @@ pub struct Shell {
+ 
+     theme: cosmic::Theme,
+     pub active_hint: bool,
++    auto_stack: bool,
+     overview_mode: OverviewMode,
+     swap_indicator: Option<SwapIndicator>,
+     resize_mode: ResizeMode,
+@@ -1613,6 +1614,7 @@ impl Common {
+         let mut shell = self.shell.write();
+         let shell_ref = &mut *shell;
+         shell_ref.active_hint = self.config.cosmic_conf.active_hint;
++        shell_ref.auto_stack = self.config.cosmic_conf.auto_stack;
+         shell_ref.appearance_conf = self.config.cosmic_conf.appearance_settings;
+         if let Some(zoom_state) = shell_ref.zoom_state.as_mut() {
+             zoom_state.increment = self.config.cosmic_conf.accessibility_zoom.increment;
+@@ -1768,6 +1770,7 @@ impl Shell {
+ 
+             theme,
+             active_hint: config.cosmic_conf.active_hint,
++            auto_stack: config.cosmic_conf.auto_stack,
+             overview_mode: OverviewMode::None,
+             swap_indicator: None,
+             resize_mode: ResizeMode::None,
+@@ -3070,6 +3073,7 @@ impl Shell {
+                 Some((handle, parent_output, anchor))
+             });
+ 
++        let has_parent = parent_placement.is_some();
+         let (workspace_handle, mut output, parent_geometry) = match parent_placement {
+             Some(placement) => placement,
+             None => {
+@@ -3136,8 +3140,62 @@ impl Shell {
+                 .then_some(KeyboardFocusTarget::Fullscreen(window));
+         }
+ 
++        if self.auto_stack
++            && !has_parent
++            && !should_be_minimized
++            && !should_be_sticky
++            && let Some(target) =
++                Self::auto_stack_target(&self.tiling_exceptions, workspace, &seat, &window)
++        {
++            // as for a new tile: a maximized window would hide it
++            if workspace.is_tiled(&target.active_window()) && !target.is_maximized(false) {
++                for mapped in workspace
++                    .mapped()
++                    .filter(|m| m.maximized_state.lock().unwrap().is_some())
++                    .cloned()
++                    .collect::<Vec<_>>()
++                {
++                    workspace.unmaximize_request(&mapped);
++                }
++            }
++            let target = if target.is_stack() {
++                Some(target)
++            } else {
++                let stack = self.toggle_stacking_in_place(&seat, &target, loop_handle);
++                if let Some(stack) = stack.as_ref() {
++                    stack.auto_stacked.store(true, Ordering::SeqCst);
++                }
++                stack
++            };
++            if let Some(target) = target
++                && let Some(stack) = target.stack_ref()
++            {
++                stack.add_window(window, None, None);
++                if should_be_maximized {
++                    self.maximize_request(
++                        &target,
++                        &seat,
++                        false,
++                        loop_handle,
++                        ModalBehavior::Ignore,
++                    );
++                }
++                if was_activated {
++                    workspace_state.add_workspace_state(&workspace_handle, WState::Urgent);
++                }
++                return (workspace_output == seat.active_output()
++                    && active_handle == workspace_handle)
++                    .then_some(KeyboardFocusTarget::Element(target));
++            }
++        }
++        let workspace = self
++            .workspaces
++            .space_for_handle_mut(&workspace_handle)
++            .unwrap();
++
+         let maybe_focused = workspace.focus_stack.get(&seat).iter().next().cloned();
+-        if let Some(FocusTarget::Window(focused)) = maybe_focused
++        if !self.auto_stack
++            && let Some(FocusTarget::Window(focused)) = maybe_focused
+             && let Some(stack) = focused.stack_ref()
+             && !is_dialog
+             && !should_be_minimized
+@@ -4998,6 +5056,8 @@ impl Shell {
+         seat: &Seat<State>,
+         window: &CosmicMapped,
+     ) -> Option<KeyboardFocusTarget> {
++        // done by hand: the stack stays one until that is undone by hand as well
++        window.auto_stacked.store(false, Ordering::SeqCst);
+         if let Some(set) = self
+             .workspaces
+             .sets
+@@ -5024,6 +5084,175 @@ impl Shell {
+         }
+     }
+ 
++    /// [`Self::toggle_stacking`] for a window that may be maximized, and stays so.
++    fn toggle_stacking_in_place(
++        &mut self,
++        seat: &Seat<State>,
++        window: &CosmicMapped,
++        loop_handle: &LoopHandle<'static, State>,
++    ) -> Option<CosmicMapped> {
++        let maximized = *window.maximized_state.lock().unwrap();
++        if maximized.is_some() {
++            self.unmaximize_request(window, ModalBehavior::Ignore);
++        }
++        let Some(KeyboardFocusTarget::Element(new)) = self.toggle_stacking(seat, window) else {
++            return None;
++        };
++        if maximized.is_some() {
++            self.maximize_request(&new, seat, false, loop_handle, ModalBehavior::Ignore);
++            // The program has not drawn itself smaller in between, so its size of just now is the maximized one.
++            // Where it goes back to is what it was before.
++            let mut state = new.maximized_state.lock().unwrap();
++            if state.is_some() {
++                *state = maximized;
++            }
++        }
++        Some(new)
++    }
++
++    /// The open window (or stack) of the same program on `workspace` that `window` becomes a tab of, the one used last
++    /// first. `None` for windows that want a place of their own.
++    fn auto_stack_target(
++        exceptions: &TilingExceptions,
++        workspace: &Workspace,
++        seat: &Seat<State>,
++        window: &CosmicSurface,
++    ) -> Option<CosmicMapped> {
++        let app_id = window.app_id();
++        let own_place = |window: &CosmicSurface| {
++            layout::is_dialog(window)
++                || layout::has_floating_exception(exceptions, window)
++                || window.x11_surface().is_some_and(|surface| {
++                    surface.is_transient_for().is_some()
++                        || !matches!(surface.window_type(), None | Some(WmWindowType::Normal))
++                })
++        };
++        if app_id.is_empty()
++            || own_place(window)
++            || crate::backend::kms::vrr_policy::window_of_a_game(window)
++        {
++            return None;
++        }
++        let matches = |mapped: &CosmicMapped| {
++            mapped.windows().any(|(other, _)| {
++                other != *window
++                    && other.alive()
++                    && other.app_id().eq_ignore_ascii_case(&app_id)
++                    && !own_place(&other)
++            })
++        };
++        workspace
++            .focus_stack
++            .get(seat)
++            .iter()
++            .filter_map(|target| match target {
++                FocusTarget::Window(mapped) => Some(mapped),
++                FocusTarget::Fullscreen(_) => None,
++            })
++            .filter(|mapped| workspace.mapped().any(|m| m == *mapped))
++            .chain(workspace.mapped())
++            .find(|mapped| matches(mapped))
++            .cloned()
++    }
++
++    /// The size a window that is about to open will have as a tab, so that its first picture already fits.
++    pub fn auto_stack_size(&self, window: &CosmicSurface) -> Option<Size<i32, Logical>> {
++        if !self.auto_stack {
++            return None;
++        }
++        let seat = self.seats.last_active();
++        let workspace = self.active_space(&seat.active_output())?;
++        let target = Self::auto_stack_target(&self.tiling_exceptions, workspace, seat, window)?;
++        let size = target.geometry().size;
++        (size.h > element::stack::TAB_HEIGHT)
++            .then(|| (size.w, size.h - element::stack::TAB_HEIGHT).into())
++    }
++
++    /// A stack that was made for a program's second window is a plain window again once one is left.
++    pub fn unstack_last_windows(state: &mut State) {
++        let (seat, stacks) = {
++            let shell = state.common.shell.read();
++            // a tab that is being dragged may come back
++            if shell.seats.iter().any(|seat| {
++                seat.get_pointer()
++                    .is_some_and(|pointer| pointer.is_grabbed())
++                    || seat.get_touch().is_some_and(|touch| touch.is_grabbed())
++            }) {
++                return;
++            }
++            let stacks = shell
++                .workspaces
++                .sets
++                .values()
++                .flat_map(|set| {
++                    set.sticky_layer.mapped().chain(
++                        set.workspaces
++                            .iter()
++                            .flat_map(|workspace| workspace.mapped()),
++                    )
++                })
++                .filter(|mapped| {
++                    mapped.auto_stacked.load(Ordering::SeqCst)
++                        && mapped.alive()
++                        && mapped.stack_ref().is_some_and(|stack| stack.len() == 1)
++                })
++                .cloned()
++                .collect::<Vec<_>>();
++            (shell.seats.last_active().clone(), stacks)
++        };
++        for stack in stacks {
++            let focus = seat
++                .get_keyboard()
++                .and_then(|keyboard| keyboard.current_focus());
++            let focused =
++                matches!(&focus, Some(KeyboardFocusTarget::Element(mapped)) if *mapped == stack);
++            let loop_handle = state.common.event_loop_handle.clone();
++            let mut shell = state.common.shell.write();
++            let used_last = shell
++                .space_for(&stack)
++                .and_then(|workspace| workspace.focus_stack.get(&seat).last().cloned())
++                .filter(|last| *last != FocusTarget::Window(stack.clone()));
++            // top to bottom
++            let above = shell
++                .space_for(&stack)
++                .map(|workspace| {
++                    workspace
++                        .floating_layer
++                        .mapped()
++                        .take_while(|mapped| **mapped != stack)
++                        .cloned()
++                        .collect::<Vec<_>>()
++                })
++                .unwrap_or_default();
++            let new = shell.toggle_stacking_in_place(&seat, &stack, &loop_handle);
++            // a window in the background stays there: neither the one used last, nor in front of the others
++            if let Some(workspace) = new.as_ref().and_then(|new| shell.space_for_mut(new)) {
++                if let Some(last) = used_last {
++                    workspace.focus_stack.get_mut(&seat).append(last);
++                }
++                if workspace
++                    .floating_layer
++                    .mapped()
++                    .any(|mapped| Some(mapped) == new.as_ref())
++                {
++                    for mapped in above.iter().rev() {
++                        workspace.floating_layer.space.raise_element(mapped, false);
++                    }
++                }
++            }
++            std::mem::drop(shell);
++            if focused && let Some(new) = new {
++                Shell::set_focus(
++                    state,
++                    Some(&KeyboardFocusTarget::Element(new)),
++                    &seat,
++                    None,
++                    false,
++                );
++            }
++        }
++    }
++
+     #[must_use]
+     pub fn toggle_stacking_focused(
+         &mut self,
+@@ -5043,6 +5272,7 @@ impl Shell {
+ 
+         let maybe_window = workspace.focus_stack.get(seat).iter().next().cloned();
+         if let Some(FocusTarget::Window(window)) = maybe_window {
++            window.auto_stacked.store(false, Ordering::SeqCst);
+             let was_maximized = window.is_maximized(false);
+             if was_maximized {
+                 workspace.unmaximize_request(&window);
+diff --git a/src/wayland/handlers/compositor.rs b/src/wayland/handlers/compositor.rs
+index eaf6e93f9..555737472 100644
+--- a/src/wayland/handlers/compositor.rs
++++ b/src/wayland/handlers/compositor.rs
+@@ -433,7 +433,7 @@ impl State {
+                 let zone = layer_map_for_output(&active_output).non_exclusive_zone();
+                 Some(zone.size)
+             } else {
+-                None
++                shell.auto_stack_size(&pending.surface)
+             };
+             if toplevel_ensure_initial_configure(toplevel, initial_size)
+                 && with_renderer_surface_state(surface, |state| state.buffer().is_some())
+-- 
+2.98.0
+

@@ -25,3 +25,8 @@ Two patches on top of film-frames (cosmic-comp 095990b31): the glass panes copy 
 branch `mesmerize/glass-half`), and the Mineral Kite's glass on the display's pointer plane (KITE29, branch `mesmerize/kite-plane`,
 which contains both). Store keys in net.mesmerize.Glass: `every_picture` = true and `cursor_glass` = false bring the old ways back.
 Test: `auto-fsr/tests/pointer-plane-guest.sh`. **Whoever builds a newer mesmerize-cosmic-hdr: include these too.**
+
+## auto-stack (29 December 2026): tested, meant for the next build
+A program's second window becomes a tab of the first (BACKLOG STACK29). `cosmic-comp/` applies on glass-and-pointer (35062474c), `cosmic-settings/`
+on film-frames plus the accessibility patch 0024. Also as branches in the cosmic-hdr checkout: `mesmerize/auto-stack` and
+`mesmerize/auto-stack-settings`. Package mz43 is mz42 with these two. Not in it: TILE29-1 (another session's, not finished).

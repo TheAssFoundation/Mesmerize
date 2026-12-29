@@ -1,0 +1,101 @@
+From aa617c3fd855cd15b0e3e52066e08c0993a1dc93 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:46:43 +0000
+Subject: [PATCH] Window management: a switch for stacking windows of the same
+ program
+
+AI-assisted.
+---
+ .../src/pages/desktop/window_management.rs    | 19 +++++++++++++++++++
+ i18n/en/cosmic_settings.ftl                   |  3 +++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/cosmic-settings/src/pages/desktop/window_management.rs b/cosmic-settings/src/pages/desktop/window_management.rs
+index e7747c00f..4a26c5b8c 100644
+--- a/cosmic-settings/src/pages/desktop/window_management.rs
++++ b/cosmic-settings/src/pages/desktop/window_management.rs
+@@ -24,6 +24,7 @@ pub enum Message {
+     ShowMaximizeButton(bool),
+     ShowMinimizeButton(bool),
+     SetEdgeSnapThreshold(u32),
++    SetAutoStack(bool),
+     Surface(surface::Action<crate::app::Message>),
+     SetDecorationPreference(DecorationPreference),
+ }
+@@ -38,6 +39,7 @@ pub struct Page {
+     cursor_follows_focus: bool,
+     show_active_hint: bool,
+     edge_snap_threshold: u32,
++    auto_stack: bool,
+     decoration_preference: DecorationPreference,
+ }
+ 
+@@ -88,6 +90,9 @@ impl Default for Page {
+             })
+             .unwrap_or(0);
+ 
++        // on unless switched off, as in the compositor
++        let auto_stack = comp_config.get("auto_stack").unwrap_or(true);
++
+         let decoration_preference = comp_config
+             .get("decoration_preference")
+             .inspect_err(|err| {
+@@ -112,6 +117,7 @@ impl Default for Page {
+             cursor_follows_focus,
+             show_active_hint,
+             edge_snap_threshold,
++            auto_stack,
+             decoration_preference,
+         }
+     }
+@@ -202,6 +208,12 @@ impl Page {
+                     error!(?err, "Failed to set config 'edge_snap_threshold'");
+                 }
+             }
++            Message::SetAutoStack(value) => {
++                self.auto_stack = value;
++                if let Err(err) = self.comp_config.set("auto_stack", value) {
++                    error!(?err, "Failed to set config 'auto_stack'");
++                }
++            }
+             Message::Surface(a) => {
+                 return cosmic::task::message(crate::app::Message::Surface(a));
+             }
+@@ -252,6 +264,8 @@ pub fn window_management() -> Section<crate::pages::Message> {
+         _applications = fl!("super-key", "applications");
+         _none = fl!("super-key", "none");
+         edge_gravity = fl!("edge-gravity");
++        auto_stack = fl!("auto-stack");
++        auto_stack_desc = fl!("auto-stack", "desc");
+         decoration_preference = fl!("decoration-preference");
+         decoration_preference_desc = fl!("decoration-preference", "desc");
+     });
+@@ -283,6 +297,11 @@ pub fn window_management() -> Section<crate::pages::Message> {
+                             Message::SetEdgeSnapThreshold(if is_enabled { 10 } else { 0 })
+                         }),
+                 )
++                .add(
++                    settings::item::builder(&descriptions[auto_stack])
++                        .description(&descriptions[auto_stack_desc])
++                        .toggler(page.auto_stack, Message::SetAutoStack),
++                )
+                 .add(
+                     settings::item::builder(&descriptions[decoration_preference])
+                         .description(&descriptions[decoration_preference_desc])
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index a342799a9..7086309d6 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -563,6 +563,9 @@ super-key = Super key action
+     .applications = Open Applications
+     .none = None
+ 
++auto-stack = Stack windows of the same program
++    .desc = A new window opens as a tab of the one already open on the workspace.
++
+ decoration-preference = Use system window headers when possible
+     .desc = Applications may use their own window headers in some cases
+ 
+-- 
+2.98.0
+
