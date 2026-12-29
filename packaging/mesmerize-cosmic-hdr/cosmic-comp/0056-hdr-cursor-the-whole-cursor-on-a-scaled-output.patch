@@ -1,0 +1,38 @@
+From 246613ed9227c5b5e3575437f7de69a31c37ce88 Mon Sep 17 00:00:00 2001
+From: FisiFla <178667469+FisiFla@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 01:46:55 +0100
+Subject: [PATCH] hdr cursor: show the whole cursor on a scaled output
+
+The encoded cursor went to the cursor plane with a size but no source.
+Smithay then takes the size as the source too: at 150 % the top left
+24 x 24 of a 36 x 36 cursor, stretched back to 36 x 36. The pointer was too
+large, soft, and cut off at the bottom and right at every scale but 100 %.
+
+Give all of the buffer as the source, as the path that draws the cursor into
+the frame already does. The copy to the plane is one to one again.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/backend/kms/surface/mod.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index 1bb82dc5..7f5dd464 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -2506,7 +2506,11 @@ fn postprocess_elements<'a>(
+                 cursor_geometry.loc.to_f64(),
+                 buffer,
+                 None,
+-                None,
++                // All of the buffer: without a source, `cursor_size` would also
++                // be the part shown, cutting the cursor off at any scale but 1.
++                Some(Rectangle::from_size(
++                    cursor_geometry.size.to_logical(1).to_f64(),
++                )),
+                 Some(cursor_size),
+                 Kind::Cursor,
+             )
+-- 
+2.98.0
+
