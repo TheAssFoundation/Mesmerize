@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>TILE29 tiling: minimized windows tile too</title>
+<style>body{font-family:sans-serif;background:#181818;color:#eee;max-width:1300px;margin:24px auto;padding:0 16px}
+img{width:100%;border:1px solid #444;margin:6px 0}.row{display:flex;gap:16px}.row>div{flex:1}
+code{background:#222;padding:2px 4px}.warn{color:#e9b44c}</style></head><body>
+<h1>TILE29-1: one press of the tiling toggle tiles minimized windows too</h1>
+<p><b>Now:</b> built and tested in a private nested session only (headless host, nothing on the desktop). Committed in cosmic-comp as
+<code>b38b3eb74</code> (not pushed), patch series <code>packaging/mesmerize-cosmic-hdr/cosmic-comp/0057-*</code>. <b>Not installed.</b>
+Not yet tested: repeated toggling, dialogs, fixed-size, fullscreen and sticky windows, other workspaces and outputs.</p>
+<p><b>Owner's command to see it yourself:</b> not offered yet (the package is not built).</p>
+<h2>Test: two windows minimized, tiling off, one press of Super+Y</h2>
+<p>Steps (<code>dist-local/tile29/run.sh</code>, steps in the test notes): tiling off with Super+Y; minimize Files and Mission Center
+(a modal dialog in Mission Center had to be closed first); keep the terminal; press Super+Y once; picture.</p>
+<div class="row">
+<div><h3>Before the press</h3><img src="previews/test4-new-2-two-minimized.png"><p>Only the terminal shows; Files and Mission Center are minimized.</p></div>
+<div><h3>Installed compositor, one press</h3><img src="previews/test4-old-3-after-one-press.png"><p class="warn">Only the terminal is tiled; the two minimized windows stay out (the reported bug).</p></div>
+<div><h3>Fixed build, one press</h3><img src="previews/test4-new-3-after-one-press.png"><p>All three are tiled: terminal right, Mission Center and Files left.</p></div>
+</div>
+<h2>Not part of this evidence</h2>
+<ul>
+<li>TILE29-2 (missing header bars): not reproduced yet. Owner's report: close and other buttons missing or displaced in narrow tiles, several apps (AssCode, Mission Center). Hypothesis: the header's width follows the client's own size, not the tile, so an app that refuses the tile width leaves its buttons outside (TILE29-3, owner's auto-readjust request). No fix yet.</li>
+<li>Earlier blank runs (4.9 KB pictures) came from a missing execute bit on the test client and were removed; not evidence.</li>
+</ul>
+<p>Undo of the test setup: nothing on the desktop was changed. Test tools: <code>run.sh</code>, <code>client.sh</code>, <code>eikeys-super.c</code> (copy of <code>packaging/arch-mesmerize/eikeys.c</code> with a super modifier).</p>
+</body></html>

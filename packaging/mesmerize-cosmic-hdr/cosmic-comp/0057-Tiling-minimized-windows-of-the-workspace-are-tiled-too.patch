@@ -1,0 +1,59 @@
+From b38b3eb74b02443e6ae83bfa1acbf1be930877a8 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 10:30:57 -0500
+Subject: [PATCH] Tiling: minimized windows of the workspace are tiled too
+
+One press of the tiling toggle tiled only the windows in the floating
+layer. Minimized windows are kept in workspace.minimized_windows and are in
+neither layer, so they stayed minimized and left out until the switch was
+pressed again. Now the Floating and Tiling minimized entries of this
+workspace are taken out of the list, shown again and mapped into the tiling
+layer in the same press. Minimized fullscreen windows keep their state.
+Other workspaces and outputs are not touched; turning tiling off is unchanged.
+
+Verified in a private nested session (headless host): two minimized windows
+plus one visible; one press of Super+Y tiles all three. Without the change
+the two minimized windows stay out.
+---
+ src/shell/workspace.rs | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/shell/workspace.rs b/src/shell/workspace.rs
+index 5c03f3f83..4f3fe41c2 100644
+--- a/src/shell/workspace.rs
++++ b/src/shell/workspace.rs
+@@ -1444,12 +1444,31 @@ impl Workspace {
+                 maximized_windows.push((window.clone(), ManagedLayer::Tiling));
+             }
+ 
++            // Minimized windows of this workspace are in neither layer, so the loops below
++            // would skip them. Take them out of the minimized list and tile them too; they are
++            // restored (shown again) in the same press. Minimized fullscreen windows stay as they are.
++            let mut minimized_to_tile = Vec::new();
++            let mut still_minimized = Vec::new();
++            for minimized in std::mem::take(&mut self.minimized_windows) {
++                match minimized {
++                    MinimizedWindow::Floating { window, .. }
++                    | MinimizedWindow::Tiling { window, .. } => minimized_to_tile.push(window),
++                    fullscreen @ MinimizedWindow::Fullscreen { .. } => still_minimized.push(fullscreen),
++                }
++            }
++            self.minimized_windows = still_minimized;
++
+             let focus_stack = self.focus_stack.get(seat);
+             for window in floating_windows.into_iter() {
+                 self.floating_layer.unmap(&window, None);
+                 self.tiling_layer
+                     .map(window, Some(focus_stack.iter()), None)
+             }
++            for window in minimized_to_tile.into_iter() {
++                window.set_minimized(false);
++                self.tiling_layer
++                    .map(window, Some(focus_stack.iter()), None)
++            }
+             workspace_state.set_workspace_tiling_state(&self.handle, TilingState::TilingEnabled);
+             self.tiling_enabled = true;
+         } else {
+-- 
+2.98.0
+
