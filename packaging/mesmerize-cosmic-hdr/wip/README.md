@@ -12,3 +12,10 @@ See `BACKLOG.md` for what should happen to each.
 
 The pointer grab in `cosmic-comp-uncommitted.patch` is known to break drag and drop. Do not build it in as it is.
 The same idea for the stock compositor is tracked as patches in `packaging/mesmerize-cosmic-comp`.
+
+## film-frames (29 December 2026): tested, meant for the next build
+Frame generation for video (BACKLOG MFG29). `cosmic-comp/` applies on d3cf91785 (series patch 0056), `cosmic-settings/` on 05e4627c2 (and
+together with the accessibility patch 0024). Also as branches in the cosmic-hdr checkout: `mesmerize/film-frames` and
+`mesmerize/film-frames-settings`. Package mz41 is mz40-6 with these two. They become numbered series patches once the other work in
+those checkouts has its numbers. **Whoever builds a newer mesmerize-cosmic-hdr: include both, and mesmerize-auto-fsr 0.4.0 with it**
+(the helper speaks protocol 3; a compositor without the patch cannot use it and stretches the picture).

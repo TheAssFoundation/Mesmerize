@@ -1,0 +1,138 @@
+From 7a287aba3d743c0f483d1bbd3f7b4aa1083e27fd Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:37:07 +0000
+Subject: [PATCH] Displays: a switch for frame generation in video
+
+Beside the one for games, in the Auto FSR section.
+
+Assisted-by: Claude
+---
+ cosmic-settings/src/pages/display/auto_fsr.rs | 14 ++++++++++----
+ cosmic-settings/src/pages/display/mod.rs      |  9 +++++++++
+ i18n/en/cosmic_settings.ftl                   |  4 +++-
+ 3 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/display/auto_fsr.rs b/cosmic-settings/src/pages/display/auto_fsr.rs
+index af8102946..9ef5132e6 100644
+--- a/cosmic-settings/src/pages/display/auto_fsr.rs
++++ b/cosmic-settings/src/pages/display/auto_fsr.rs
+@@ -25,6 +25,8 @@ pub struct Settings {
+     pub media: bool,
+     /// Pictures between the pictures of games.
+     pub frames: bool,
++    /// Pictures for every refresh of the screen between those of films.
++    pub film_frames: bool,
+     /// Percent.
+     pub sharpness: u32,
+     /// app id (lower case) -> always (true) or never (false).
+@@ -33,12 +35,12 @@ pub struct Settings {
+ 
+ impl Settings {
+     pub fn on(&self) -> bool {
+-        self.games || self.media || self.frames
++        self.games || self.media || self.frames || self.film_frames
+     }
+ 
+     /// The switches are the user's and stay.
+     pub fn recommended(&self) -> Settings {
+-        Settings { games: self.games, media: self.media, frames: self.frames, ..Settings::default() }
++        Settings { sharpness: 0, apps: BTreeMap::new(), ..self.clone() }
+     }
+ 
+     pub fn is_recommended(&self) -> bool {
+@@ -82,6 +84,7 @@ fn load_from(config: &cosmic_config::Config) -> Settings {
+         games: config.get("games").unwrap_or_default(),
+         media: config.get("media").unwrap_or_default(),
+         frames: config.get("frames").unwrap_or_default(),
++        film_frames: config.get("film_frames").unwrap_or_default(),
+         sharpness: config.get::<u32>("sharpness").unwrap_or_default().min(100),
+         apps: config.get("apps").unwrap_or_default(),
+     }
+@@ -92,6 +95,7 @@ fn save_to(config: &cosmic_config::Config, s: &Settings) -> Result<(), cosmic_co
+     config.set("apps", s.apps.clone())?;
+     config.set("games", s.games)?;
+     config.set("frames", s.frames)?;
++    config.set("film_frames", s.film_frames)?;
+     config.set("media", s.media)
+ }
+ 
+@@ -143,7 +147,9 @@ mod tests {
+     fn off_and_neutral_until_chosen() {
+         let s = Settings::default();
+         assert!(!s.on() && s.is_recommended());
+-        assert!(Settings { games: true, ..Settings::default() }.is_recommended());
++        for s in [Settings { games: true, ..s.clone() }, Settings { film_frames: true, ..s.clone() }] {
++            assert!(s.on() && s.is_recommended());
++        }
+         assert!(!Settings { sharpness: 20, ..Settings::default() }.is_recommended());
+     }
+ 
+@@ -172,7 +178,7 @@ mod tests {
+     fn what_is_saved_is_loaded() {
+         let dir = std::env::temp_dir().join(format!("auto-fsr-test-{}", std::process::id()));
+         let config = cosmic_config::Config::with_custom_path(CONFIG_ID, VERSION, dir.clone()).unwrap();
+-        let s = Settings { games: true, media: false, frames: true, sharpness: 30, apps: BTreeMap::from([("mpv".into(), true)]) };
++        let s = Settings { games: true, media: false, frames: true, film_frames: true, sharpness: 30, apps: BTreeMap::from([("mpv".into(), true)]) };
+         save_to(&config, &s).unwrap();
+         assert_eq!(load_from(&config), s);
+         // plain values in the files, as the compositor reads them
+diff --git a/cosmic-settings/src/pages/display/mod.rs b/cosmic-settings/src/pages/display/mod.rs
+index 957f472ff..64e8e6fda 100644
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -257,6 +257,7 @@ pub enum AutoFsrMessage {
+     Games(bool),
+     Media(bool),
+     Frames(bool),
++    FilmFrames(bool),
+     /// Percent.
+     Sharpness(u32),
+     App(String, auto_fsr::Choice),
+@@ -910,6 +911,7 @@ impl Page {
+                     AutoFsrMessage::Games(on) => settings.games = on,
+                     AutoFsrMessage::Media(on) => settings.media = on,
+                     AutoFsrMessage::Frames(on) => settings.frames = on,
++                    AutoFsrMessage::FilmFrames(on) => settings.film_frames = on,
+                     AutoFsrMessage::Sharpness(percent) => settings.sharpness = percent.min(100),
+                     AutoFsrMessage::App(app_id, choice) => settings.choose(&app_id, choice),
+                     AutoFsrMessage::Reset => *settings = settings.recommended(),
+@@ -2397,6 +2399,8 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+         media_desc = fl!("auto-fsr", "media-desc");
+         frames = fl!("auto-fsr", "frames");
+         frames_desc = fl!("auto-fsr", "frames-desc");
++        film_frames = fl!("auto-fsr", "film-frames");
++        film_frames_desc = fl!("auto-fsr", "film-frames-desc");
+         sharpness = fl!("auto-fsr", "sharpness");
+         method = fl!("auto-fsr", "method");
+         apps = fl!("auto-hdr", "apps");
+@@ -2432,6 +2436,11 @@ pub fn auto_fsr_section() -> Section<crate::pages::Message> {
+                     widget::settings::item::builder(&descriptions[frames])
+                         .description(&descriptions[frames_desc])
+                         .control(switch(settings.frames, AutoFsrMessage::Frames)),
++                )
++                .add(
++                    widget::settings::item::builder(&descriptions[film_frames])
++                        .description(&descriptions[film_frames_desc])
++                        .control(switch(settings.film_frames, AutoFsrMessage::FilmFrames)),
+                 );
+ 
+             if !ready {
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 5728e458e..a342799a9 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -731,8 +731,10 @@ auto-fsr = Auto FSR
+     .games-desc = Enlarges fullscreen games that run below the screen’s resolution with AMD FSR 4. Pick a lower resolution in the game to use it. Windows games then start on Wayland, which they also need for HDR: this takes GE-Proton or Proton-CachyOS, and a restart of Steam.
+     .media = Video
+     .media-desc = Enlarges fullscreen video with AMD FSR 4, where the player hands its picture over at the video’s own size.
+-    .frames = Frame generation
++    .frames = Frame generation for games
+     .frames-desc = Shows a picture made by the desktop between every two of a fullscreen game, so 60 per second look like 120. It starts by itself while the game draws at most half as many pictures as the display can show, and stops when there is no room. The mouse answers slightly later, so leave it off for fast shooters.
++    .film-frames = Frame generation for video
++    .film-frames-desc = Makes a fullscreen video as smooth as the display allows: the desktop draws the pictures missing between those of the video, as many as the refresh rate has room for, so 24 per second become 120 or 144. Cuts stay cuts. The picture comes a moment later (about a twentieth of a second for a film), and very fast movement can look smeared.
+     .frames-made = Frame generation: { $drawn } to { $shown } pictures per second
+     .fast = { $app } draws { $drawn } pictures per second by itself and the display shows { $shown }, so there is no room for generated ones
+     .sharpness = Extra sharpness
+-- 
+2.98.0
+

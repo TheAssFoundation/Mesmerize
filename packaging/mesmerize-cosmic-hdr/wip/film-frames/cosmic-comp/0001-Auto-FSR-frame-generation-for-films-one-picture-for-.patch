@@ -1,0 +1,1144 @@
+From d60a0f2016fcacc4331b53f7d48196c2332329af Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:37:07 +0000
+Subject: [PATCH] Auto FSR: frame generation for films, one picture for every
+ refresh
+
+A switch of its own (store key film_frames), only for programs that show films.
+Between two pictures of the film the upscaler makes as many as the display has
+refreshes there, each for the moment it is shown at: 24 a second become 60, 120
+or 144 without the unevenness of repeated pictures. `clock` finds the even
+times of the film and of the display and plans one step at a time, a little
+more than one picture of the film behind, so that the next one is known.
+Finished pictures wait in a queue; the film's own picture is always the last
+of a step, so a paused film stands on it. Games are done as before.
+
+Protocol 3: a frame has up to eight pictures, each with its moment.
+
+Also: the refresh rate was known only on the path that draws to the display,
+so a screen recording made frame generation believe in 60 Hz; and for a moment
+after a switch was moved the upscaler still running was asked for what it had
+not been started for.
+
+Test aid: COSMIC_X11_REFRESH, the refresh rate of the nested output.
+
+Assisted-by: Claude
+---
+ src/backend/render/auto_fsr.rs          | 109 ++++++++--
+ src/backend/render/auto_fsr/clock.rs    | 208 +++++++++++++++++++
+ src/backend/render/auto_fsr/protocol.rs |  68 +++----
+ src/backend/render/auto_fsr/stream.rs   | 253 +++++++++++++++---------
+ src/backend/render/mod.rs               |   4 +-
+ src/backend/x11.rs                      |  12 +-
+ 6 files changed, 501 insertions(+), 153 deletions(-)
+ create mode 100644 src/backend/render/auto_fsr/clock.rs
+
+diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
+index bc045025a..932cf04e9 100644
+--- a/src/backend/render/auto_fsr.rs
++++ b/src/backend/render/auto_fsr.rs
+@@ -15,6 +15,10 @@
+ //! picture and the new one, that one is shown first and the new one half a picture's time later. It works at the game's own size
+ //! too, without FSR. A game that is drawn more often than every second refresh has no room for it and is left alone.
+ //!
++//! For films there can be more than one: as many as the refreshes of the screen between two pictures of the film, each
++//! showing the moment it is shown at (`clock`). That takes knowing the next picture, so a film is shown about one of its
++//! pictures later than without. Games are not done this way: there the wait would be felt.
++//!
+ //! Settings: the store `net.mesmerize.AutoFsr` (cosmic-config layout), written by Settings > Displays. What is
+ //! being done is told in the state key `status` of the same name.
+ 
+@@ -60,9 +64,11 @@ use tracing::{debug, info, warn};
+ use super::element::AsGlowRenderer;
+ use crate::state::State;
+ 
++mod clock;
+ mod protocol;
+ mod stream;
+-use stream::Stream;
++use clock::Clock;
++use stream::{Stream, When};
+ 
+ const REFRESH: Duration = Duration::from_millis(200);
+ /// A size has to stay this long before an upscaler is started for it: animations and resizing pass through many.
+@@ -104,6 +110,8 @@ pub struct Settings {
+     pub media: bool,
+     /// Pictures between the pictures of games.
+     pub frames: bool,
++    /// Pictures for every refresh of the screen between those of films.
++    pub film_frames: bool,
+     /// 0 to 1.
+     pub sharpness: f32,
+     /// Per application (app id or X11 class, lower case): `true` always, `false` never.
+@@ -131,6 +139,8 @@ fn is_own_unreal(path: &str) -> bool {
+ struct Wants {
+     enlarge: bool,
+     frames: bool,
++    /// Those of a film: one for every refresh.
++    film: bool,
+ }
+ 
+ impl Settings {
+@@ -140,6 +150,7 @@ impl Settings {
+             games: flag("games"),
+             media: flag("media"),
+             frames: flag("frames"),
++            film_frames: flag("film_frames"),
+             // Settings writes percent
+             sharpness: read("sharpness")
+                 .and_then(|text| text.trim().parse::<f32>().ok())
+@@ -155,22 +166,27 @@ impl Settings {
+     /// What is done for a fullscreen surface of `app_id` that says it shows `content`.
+     fn wants(&self, app_id: &str, own_unreal: bool, content: ContentType) -> Wants {
+         let app_id = app_id.to_lowercase();
+-        if let Some(on) = self.apps.get(&app_id) {
+-            return Wants { enlarge: *on && (self.games || self.media), frames: *on && self.frames };
+-        }
+-        if own_unreal {
+-            return Wants::default();
+-        }
+         let kind = match content {
+             ContentType::Game => Kind::Game,
+             ContentType::Video => Kind::Media,
+             _ if matches(MEDIA_APPS, &app_id) => Kind::Media,
+             _ => Kind::Game,
+         };
++        let film = kind == Kind::Media && self.film_frames;
++        if let Some(on) = self.apps.get(&app_id) {
++            return Wants {
++                enlarge: *on && (self.games || self.media),
++                frames: *on && (self.frames || film),
++                film: *on && film,
++            };
++        }
++        if own_unreal {
++            return Wants::default();
++        }
+         match kind {
+-            Kind::Game => Wants { enlarge: self.games, frames: self.frames },
+-            // a film is meant to have the pictures it has
+-            Kind::Media => Wants { enlarge: self.media, frames: false },
++            Kind::Game => Wants { enlarge: self.games, frames: self.frames, film: false },
++            // a film is meant to have the pictures it has, unless one asks for more
++            Kind::Media => Wants { enlarge: self.media, frames: film, film },
+         }
+     }
+ }
+@@ -256,7 +272,7 @@ impl OwnerGuard {
+     pub fn window(app_id: &str, fullscreen: bool, pid: impl FnOnce() -> Option<u32>) -> Self {
+         let owner = fullscreen.then(|| {
+             let settings = current();
+-            let own_unreal = (settings.games || settings.media || settings.frames)
++            let own_unreal = (settings.games || settings.media || settings.frames || settings.film_frames)
+                 && pid()
+                     .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+                     .is_some_and(|path| is_own_unreal(&path.to_string_lossy()));
+@@ -303,6 +319,15 @@ struct Config {
+     enlarge: bool,
+     /// Pictures between the pictures can be made.
+     generate: bool,
++    /// As many as fit.
++    film: bool,
++}
++
++impl Config {
++    /// Images for finished pictures. A film's are made before their time and wait.
++    fn outputs(&self) -> usize {
++        if self.generate && self.film { protocol::MAX_OUTPUTS } else { 7 }
++    }
+ }
+ 
+ /// How often a surface has a new picture.
+@@ -345,6 +370,7 @@ struct Slot {
+     submitted: Option<(CommitCounter, Instant)>,
+     failures: u32,
+     pace: Pace,
++    clock: Clock,
+ }
+ 
+ /// Whether enlarging `source` to `target` is worth an upscaler and within what it can do.
+@@ -482,7 +508,7 @@ where
+ 
+     let mut slot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(Slot::default())).lock().unwrap();
+     let slot = &mut *slot;
+-    let config = Config { source, target: if enlarge { target } else { source }, pq, enlarge, generate };
++    let config = Config { source, target: if enlarge { target } else { source }, pq, enlarge, generate, film: generate && wants.film };
+     if slot.wanted.is_none_or(|(wanted, _)| wanted != config) {
+         slot.wanted = Some((config, now));
+     }
+@@ -519,20 +545,40 @@ where
+         }
+         return None;
+     }
++    slot.clock.drawn(now, REFRESH_TIME.get());
+     let stream = slot.stream.as_mut()?;
+     if (stream.config.source, stream.config.pq) != (source, pq) {
+         return None;
+     }
++    // for a moment after a switch was moved the upscaler is still the one started for how it was
++    let generate = pace.room && generate && stream.config.generate;
++    let film = generate && config.film && stream.config.film;
+ 
+     if slot.submitted.is_none_or(|(submitted, _)| submitted != commit)
+-        && let Some((input, output, between, dmabuf)) = stream.free_images()
++        && let Some((input, outputs, dmabuf)) = stream.free_images()
+     {
+         let elapsed = slot.submitted.map(|(_, at)| now.duration_since(at)).filter(|elapsed| *elapsed < PAUSE);
+         match copy(gles, &texture, src, dmabuf, source, decode) {
+             Ok(fence) => {
+-                let half = pace.period.filter(|_| pace.room && generate && elapsed.is_some()).map(|period| period / 2.0);
+-                let between = between.zip(half.map(Duration::from_secs_f64));
+-                stream.submit(input, output, between, elapsed, settings.sharpness, fence);
++                let period = pace.period.filter(|_| generate && elapsed.is_some()).map(Duration::from_secs_f64);
++                let mut plan = None;
++                match period {
++                    Some(period) if film => {
++                        let work = Duration::from_secs_f32(stream.numbers().0.max(0.0) / 1000.0);
++                        plan = slot.clock.plan(now, REFRESH_TIME.get(), period, work, outputs.len());
++                    }
++                    _ => slot.clock.reset(),
++                }
++                let (times, when): (Vec<f32>, _) = match (plan, period) {
++                    (Some(plan), _) => {
++                        let (times, at) = plan.into_iter().unzip();
++                        (times, When::At(at))
++                    }
++                    (None, Some(period)) if !film && outputs.len() > 1 => (vec![0.5, 1.0], When::Now(period / 2)),
++                    _ => (vec![1.0], When::Now(Duration::ZERO)),
++                };
++                let pictures: Vec<_> = outputs.into_iter().zip(times).collect();
++                stream.submit(input, &pictures, when, elapsed, settings.sharpness, fence);
+                 slot.submitted = Some((commit, now));
+             }
+             Err(err) => stream.fail(format!("copying the picture: {err}")),
+@@ -540,7 +586,15 @@ where
+     }
+ 
+     let (dmabuf, serial) = stream.latest()?;
+-    let frames = if pace.room && generate { (pace.per_second(), pace.per_second() * 2) } else { (0, 0) };
++    let frames = match pace.period.filter(|_| generate) {
++        Some(period) if film => {
++            let every = clock::every(REFRESH_TIME.get(), Duration::from_secs_f64(period));
++            let shown = 1.0 / (REFRESH_TIME.get().as_secs_f64() * f64::from(every));
++            (pace.per_second(), shown.round() as u32)
++        }
++        Some(_) => (pace.per_second(), pace.per_second() * 2),
++        None => (0, 0),
++    };
+     status::active(&app_id, stream, source, target, frames);
+     match gles.import_dmabuf(&dmabuf, None) {
+         Ok(texture) => {
+@@ -766,13 +820,32 @@ mod tests {
+     fn frames_are_made_for_games() {
+         let s = settings(&[("frames", "true"), ("apps", "{\"slow\": false, \"mpv\": true}")]);
+         let none = ContentType::None;
+-        assert_eq!(s.wants("steam_app_1", false, none), Wants { enlarge: false, frames: true });
++        assert_eq!(s.wants("steam_app_1", false, none), Wants { enlarge: false, frames: true, film: false });
+         assert_eq!(s.wants("vlc", false, none), Wants::default());
+         assert_eq!(s.wants("slow", false, none), Wants::default());
+         assert!(s.wants("mpv", false, none).frames, "chosen by the user");
+         assert_eq!(s.wants("mine", true, none), Wants::default());
+     }
+ 
++    #[test]
++    fn films_have_a_switch_of_their_own() {
++        let none = ContentType::None;
++        let film = Wants { enlarge: false, frames: true, film: true };
++        let s = settings(&[("film_frames", "true"), ("apps", "{\"celluloid\": false, \"brave-browser\": true, \"a.game\": true}")]);
++        assert_eq!(s.wants("mpv", false, none), film);
++        assert_eq!(s.wants("some.player", false, ContentType::Video), film);
++        assert_eq!(s.wants("brave-browser", false, none), film);
++        assert_eq!(s.wants("celluloid", false, none), Wants::default());
++        for game in ["steam_app_1", "a.game"] {
++            assert_eq!(s.wants(game, false, none), Wants::default(), "games are asked separately");
++        }
++        // both: each its own way
++        let s = settings(&[("film_frames", "true"), ("frames", "true"), ("media", "true")]);
++        assert_eq!(s.wants("mpv", false, none), Wants { enlarge: true, ..film });
++        assert_eq!(s.wants("steam_app_1", false, none), Wants { enlarge: false, frames: true, film: false });
++        assert_eq!(s.wants("mpv", false, ContentType::Game), Wants { enlarge: false, frames: true, film: false });
++    }
++
+     #[test]
+     fn only_where_there_is_room_for_a_picture_between() {
+         let at = |fps: f64, refresh: f64, pace: &mut Pace| {
+diff --git a/src/backend/render/auto_fsr/clock.rs b/src/backend/render/auto_fsr/clock.rs
+new file mode 100644
+index 000000000..f7c956c53
+--- /dev/null
++++ b/src/backend/render/auto_fsr/clock.rs
+@@ -0,0 +1,208 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Which moments of a film are shown when, so that every refresh of the screen has a picture of its own.
++//!
++//! A film's pictures reach us unevenly: 24 a second on a 60 Hz screen come after two refreshes, then three. Their even
++//! times are found again here (`video`, `period`), the screen's are followed as it is drawn (`grid`), and everything
++//! is shown a fixed time later (`delay`), just long enough to know the next picture and make those before it. A
++//! refresh then falls between two pictures of the film, at some part of the way, and that is the picture it gets.
++
++use std::time::{Duration, Instant};
++
++use super::protocol::PICTURES;
++
++/// This close to a picture of the film (in parts of the way), that one is shown instead of one made beside it.
++const NEAR: f64 = 0.06;
++/// More pictures missing than this is a stop, not a stutter.
++const MISSED: f64 = 3.0;
++
++/// Seconds since `start`.
++#[derive(Debug, Clone, Copy)]
++struct Run {
++    start: Instant,
++    /// The screen is drawn at `grid` + whole numbers of refreshes.
++    grid: f64,
++    /// When the last picture came, as if they came evenly, and the time from one to the next.
++    video: f64,
++    period: f64,
++    /// How much later than that it is shown.
++    delay: f64,
++}
++
++#[derive(Debug, Clone, Copy, Default)]
++pub struct Clock {
++    /// The last time the screen was drawn.
++    drawn: Option<Instant>,
++    run: Option<Run>,
++}
++
++/// The pictures of one step of the film: which part of the way (1: the film's new picture, always the last), and from when.
++pub type Plan = Vec<(f32, Instant)>;
++
++impl Clock {
++    pub fn reset(&mut self) {
++        self.run = None;
++    }
++
++    /// The screen is being drawn.
++    pub fn drawn(&mut self, now: Instant, refresh: Duration) {
++        let refresh = refresh.as_secs_f64();
++        let since = self.drawn.replace(now).map(|last| now.saturating_duration_since(last).as_secs_f64());
++        let Some(run) = &mut self.run else { return };
++        let now = now.saturating_duration_since(run.start).as_secs_f64();
++        let off = now - (run.grid + ((now - run.grid) / refresh).round() * refresh);
++        // after a rest it may be anywhere
++        run.grid += if since.is_none_or(|since| since > refresh * 8.0) { off } else { off * 0.1 };
++    }
++
++    /// A new picture of the film, `period` after the last on average. `work`: how long the GPU takes for a step. `room`:
++    /// how many images there are. `None`: it is the first and shown at once.
++    pub fn plan(&mut self, now: Instant, refresh: Duration, period: Duration, work: Duration, room: usize) -> Option<Plan> {
++        let refresh = refresh.as_secs_f64();
++        let missed = self.run.map(|run| {
++            let since = now.saturating_duration_since(run.start).as_secs_f64() - run.video;
++            (since / run.period).round().max(1.0)
++        });
++        let Some((run, missed)) = self.run.as_mut().zip(missed.filter(|missed| *missed <= MISSED)) else {
++            let run = Run { start: now, grid: 0.0, video: 0.0, period: period.as_secs_f64(), delay: 0.0 };
++            self.run = Some(run);
++            return None;
++        };
++        let came = now.saturating_duration_since(run.start).as_secs_f64();
++        let last = run.video;
++        let expected = last + missed * run.period;
++        let off = came - expected;
++        run.video = expected + 0.1 * off;
++        run.period = (run.period + 0.005 * off / missed).max(refresh);
++        let way = run.video - last;
++
++        // the first picture of this step has to be finished when the last one's time is over
++        let work = work.as_secs_f64().min(run.period * 0.7) * 1.15 + 0.002 + refresh / 2.0;
++        let needed = run.period + work + (came - run.video).clamp(0.0, refresh);
++        if run.delay < needed {
++            run.delay = needed + 0.001;
++        }
++
++        let (from, to) = (last + run.delay, run.video + run.delay);
++        let near = NEAR * way;
++        let first = ((from + near - run.grid) / refresh).ceil() as i64;
++        let real = ((to - near - run.grid) / refresh).ceil() as i64;
++        // so many that they do not fit: every second refresh, every third
++        let mut every = 1;
++        let count = |every: i64| (first..real).filter(|n| n.rem_euclid(every) == 0).count();
++        while count(every) + 1 > room.clamp(1, PICTURES) {
++            every += 1;
++        }
++        let at = |n: i64| run.grid + n as f64 * refresh;
++        // half a refresh before the screen is drawn: a little early or late does not matter then
++        let when = |n: i64| run.start + Duration::from_secs_f64((at(n) - refresh / 2.0).max(0.0));
++        let mut plan: Plan = (first..real)
++            .filter(|n| n.rem_euclid(every) == 0)
++            .map(|n| (((at(n) - from) / way) as f32, when(n)))
++            .collect();
++        plan.push((1.0, when((real..).find(|n| n.rem_euclid(every) == 0).unwrap_or(real))));
++        Some(plan)
++    }
++}
++
++/// Every how many refreshes there is a new picture, for a film with this time from picture to picture.
++pub fn every(refresh: Duration, period: Duration) -> u32 {
++    (period.as_secs_f64() / refresh.as_secs_f64() / PICTURES as f64).ceil().max(1.0) as u32
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A film on a screen, the way the compositor sees it: pictures are noticed when the screen is drawn. Gives what is on
++    /// the screen at each refresh, as the moment of the film in pictures.
++    fn play(fps: f64, hertz: f64, work: f64, jitter: f64, images: usize) -> (Vec<f64>, f64) {
++        let start = Instant::now();
++        let secs = Duration::from_secs_f64;
++        let (refresh, period) = (1.0 / hertz, 1.0 / fps);
++        let mut clock = Clock::default();
++        let mut queue: Vec<(Instant, f64)> = Vec::new();
++        let (mut seen, mut shown, mut on_screen, mut delay) = (-1i64, Vec::new(), 0.0, 0.0f64);
++        let mut noise = 12345u32;
++        for n in 0..(hertz * 20.0) as i64 {
++            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
++            let wobble = (f64::from(noise >> 16) / 65536.0 - 0.5) * jitter * refresh;
++            let now = start + secs(1.0 + n as f64 * refresh + wobble);
++            clock.drawn(now, secs(refresh));
++            let film = ((n as f64 * refresh + wobble) / period).floor() as i64;
++            if film != seen {
++                let step = film - seen;
++                match clock.plan(now, secs(refresh), secs(period), secs(work), images) {
++                    None => queue = vec![(now, film as f64)],
++                    Some(plan) => {
++                        assert!(plan.len() <= images.min(PICTURES) && plan.last().unwrap().0 == 1.0);
++                        assert!(plan.windows(2).all(|two| two[0].0 < two[1].0 && two[0].1 < two[1].1), "{plan:?}");
++                        assert!(plan[0].0 > 0.0);
++                        if n > 200 {
++                            assert!(plan[0].1 + secs(refresh * 0.5) >= now + secs(work), "made too late");
++                        }
++                        queue.retain(|(due, _)| *due < plan[0].1);
++                        queue.extend(plan.iter().map(|(t, due)| (*due, film as f64 - step as f64 * (1.0 - f64::from(*t)))));
++                    }
++                }
++                seen = film;
++            }
++            while queue.first().is_some_and(|(due, _)| *due <= now) {
++                on_screen = queue.remove(0).1;
++            }
++            shown.push(on_screen);
++            if n > 200 {
++                delay = delay.max((n as f64 * refresh / period - on_screen) * period);
++            }
++        }
++        (shown, delay)
++    }
++
++    /// The largest and smallest step from refresh to refresh, in parts of an even one, once it runs.
++    fn evenness(shown: &[f64], fps: f64, hertz: f64) -> (f64, f64) {
++        let even = fps / hertz;
++        let steps = shown[shown.len() / 2..].windows(2).map(|two| (two[1] - two[0]) / even);
++        steps.fold((f64::MAX, f64::MIN), |(low, high), step| (low.min(step), high.max(step)))
++    }
++
++    #[test]
++    fn every_refresh_has_its_own_moment() {
++        for (fps, hertz) in [(24.0, 60.0), (23.976, 60.0), (25.0, 60.0), (30.0, 60.0), (24.0, 120.0), (23.976, 144.0), (25.0, 144.0), (30.0, 144.0), (60.0, 144.0), (60.0, 120.0)] {
++            let (shown, delay) = play(fps, hertz, 0.006, 0.2, 8);
++            let (low, high) = evenness(&shown, fps, hertz);
++            assert!(low > 0.55 && high < 1.45, "{fps} on {hertz}: steps from {low:.2} to {high:.2}");
++            assert!(delay < 1.0 / fps + 0.006 * 1.15 + 0.004 + 2.6 / hertz, "{fps} on {hertz}: {:.0} ms late", delay * 1000.0);
++        }
++    }
++
++    #[test]
++    fn where_they_do_not_all_fit_they_are_spread_evenly() {
++        let (shown, _) = play(24.0, 240.0, 0.008, 0.2, 8);
++        let changes = shown[shown.len() / 2..].windows(2).filter(|two| two[0] != two[1]).count() as f64;
++        assert!((changes / (shown.len() as f64 / 2.0) - 0.5).abs() < 0.03, "every second refresh");
++        assert_eq!(every(Duration::from_secs_f64(1.0 / 240.0), Duration::from_secs_f64(1.0 / 24.0)), 2);
++        assert_eq!(every(Duration::from_secs_f64(1.0 / 144.0), Duration::from_secs_f64(1.0 / 24.0)), 1);
++        // hardly any images: less even, never wrong
++        for images in 1..4 {
++            let (shown, _) = play(24.0, 144.0, 0.008, 0.2, images);
++            assert!(shown.windows(2).all(|two| two[1] >= two[0]), "never backwards");
++        }
++    }
++
++    #[test]
++    fn a_missing_picture_is_bridged_and_a_stop_ends_the_run() {
++        let secs = Duration::from_secs_f64;
++        let start = Instant::now();
++        let mut clock = Clock::default();
++        let (refresh, period) = (secs(1.0 / 120.0), secs(1.0 / 24.0));
++        assert_eq!(clock.plan(start, refresh, period, secs(0.005), 8), None, "the first has none before it");
++        for i in 1..20 {
++            assert!(clock.plan(start + period * i, refresh, period, secs(0.005), 8).is_some());
++        }
++        let after_a_gap = clock.plan(start + period * 21, refresh, period, secs(0.005), 8).unwrap();
++        assert!(after_a_gap.len() > 3 && after_a_gap.len() <= 8);
++        assert!((after_a_gap.last().unwrap().1 - after_a_gap[0].1).as_secs_f64() > 1.5 / 24.0, "over both steps");
++        assert_eq!(clock.plan(start + period * 40, refresh, period, secs(0.005), 8), None);
++        clock.reset();
++        assert_eq!(clock.plan(start + period * 41, refresh, period, secs(0.005), 8), None);
++    }
++}
+diff --git a/src/backend/render/auto_fsr/protocol.rs b/src/backend/render/auto_fsr/protocol.rs
+index e85f82a75..83ce6b712 100644
+--- a/src/backend/render/auto_fsr/protocol.rs
++++ b/src/backend/render/auto_fsr/protocol.rs
+@@ -4,16 +4,17 @@
+ 
+ use super::Config;
+ 
+-pub const VERSION: u32 = 2;
++pub const VERSION: u32 = 3;
+ pub const INPUTS: usize = 2;
+-pub const OUTPUTS: usize = 7;
++pub const MAX_OUTPUTS: usize = 14;
++/// With one step of a film or a game at most.
++pub const PICTURES: usize = 8;
+ pub const MAX_MODIFIERS: usize = 32;
+ 
+ /// Work: enlarge with FSR; without it both sizes are the same.
+ const ENLARGE: u32 = 1;
+ /// Work: make pictures between the pictures.
+ const BETWEEN: u32 = 2;
+-const NO_OUTPUT: u32 = u32::MAX;
+ 
+ const SETUP: u32 = 1;
+ const READY: u32 = 2;
+@@ -26,11 +27,12 @@ fn bytes(words: &[u32]) -> Vec<u8> {
+ }
+ 
+ pub fn setup(config: Config, modifiers: &[u64]) -> Vec<u8> {
+-    let Config { source, target, pq, enlarge, generate } = config;
++    let Config { source, target, pq, enlarge, generate, .. } = config;
+     let work = if enlarge { ENLARGE } else { 0 } | if generate { BETWEEN } else { 0 };
+     let count = modifiers.len().min(MAX_MODIFIERS);
+     let mut data = bytes(&[
+-        SETUP, VERSION, source.0, source.1, target.0, target.1, u32::from(pq), count as u32, work, 0,
++        SETUP, VERSION, source.0, source.1, target.0, target.1, u32::from(pq), count as u32, work,
++        config.outputs() as u32,
+     ]);
+     for i in 0..MAX_MODIFIERS {
+         data.extend(modifiers.get(i).copied().unwrap_or(0).to_ne_bytes());
+@@ -38,24 +40,21 @@ pub fn setup(config: Config, modifiers: &[u64]) -> Vec<u8> {
+     data
+ }
+ 
+-/// `between`: the image for the picture halfway from the last one to this one.
+-pub fn frame(
+-    input: usize,
+-    output: usize,
+-    between: Option<usize>,
+-    reset: bool,
+-    milliseconds: f32,
+-    sharpness: f32,
+-) -> Vec<u8> {
+-    bytes(&[
++/// `pictures`: each an image and the moment it shows: 1 is this picture, 0 the last one, one between them is made.
++pub fn frame(input: usize, pictures: &[(usize, f32)], reset: bool, milliseconds: f32, sharpness: f32) -> Vec<u8> {
++    let pictures = &pictures[..pictures.len().min(PICTURES)];
++    let mut data = bytes(&[
+         FRAME,
+         input as u32,
+-        output as u32,
+-        between.map_or(NO_OUTPUT, |between| between as u32),
++        pictures.len() as u32,
+         u32::from(reset),
+         milliseconds.to_bits(),
+         sharpness.to_bits(),
+-    ])
++    ]);
++    let filled = |word: fn(&(usize, f32)) -> u32| (0..PICTURES).map(move |i| pictures.get(i).map_or(0, word));
++    data.extend(bytes(&filled(|(output, _)| *output as u32).collect::<Vec<_>>()));
++    data.extend(bytes(&filled(|(_, time)| time.to_bits()).collect::<Vec<_>>()));
++    data
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq)]
+@@ -68,7 +67,8 @@ pub struct Plane {
+ #[derive(Debug, PartialEq)]
+ pub enum Message {
+     Ready { memory_mib: u32, planes: Vec<Plane> },
+-    Queued { input: usize, output: usize, between: Option<usize>, gpu_ms: f32 },
++    /// The pictures of the oldest frame not answered yet are on their way.
++    Queued { input: usize, gpu_ms: f32 },
+     Failed(String),
+ }
+ 
+@@ -76,9 +76,9 @@ pub enum Message {
+ pub fn read(data: &[u8]) -> Option<Message> {
+     let word = |at: usize| data.get(at..at + 4).map(|b| u32::from_ne_bytes(b.try_into().unwrap()));
+     match word(0)? {
+-        READY if data.len() == 8 + 16 * (INPUTS + OUTPUTS) => Some(Message::Ready {
++        READY if data.len() == 8 + 16 * (INPUTS + MAX_OUTPUTS) => Some(Message::Ready {
+             memory_mib: word(4)?,
+-            planes: (0..INPUTS + OUTPUTS)
++            planes: (0..INPUTS + MAX_OUTPUTS)
+                 .map(|i| 8 + 16 * i)
+                 .map(|at| {
+                     let modifier = u64::from_ne_bytes(data.get(at + 8..at + 16)?.try_into().unwrap());
+@@ -86,12 +86,9 @@ pub fn read(data: &[u8]) -> Option<Message> {
+                 })
+                 .collect::<Option<_>>()?,
+         }),
+-        QUEUED if data.len() == 24 => {
+-            let (input, output) = (word(4)? as usize, word(8)? as usize);
+-            let between = Some(word(12)?).filter(|word| *word != NO_OUTPUT).map(|word| word as usize);
+-            let gpu_ms = f32::from_bits(word(16)?);
+-            (input < INPUTS && output < OUTPUTS && between.is_none_or(|b| b < OUTPUTS && b != output) && gpu_ms.is_finite())
+-                .then_some(Message::Queued { input, output, between, gpu_ms })
++        QUEUED if data.len() == 16 => {
++            let (input, gpu_ms) = (word(4)? as usize, f32::from_bits(word(8)?));
++            (input < INPUTS && gpu_ms.is_finite()).then_some(Message::Queued { input, gpu_ms })
+         }
+         FAILED if data.len() == 256 => {
+             let text = data[4..].split(|b| *b == 0).next().unwrap_or_default();
+@@ -107,23 +104,20 @@ mod tests {
+ 
+     #[test]
+     fn sizes_are_those_of_the_c_header() {
+-        let config = Config { source: (1, 2), target: (3, 4), pq: true, enlarge: true, generate: false };
++        let config = Config { source: (1, 2), target: (3, 4), pq: true, enlarge: true, generate: false, film: false };
+         assert_eq!(setup(config, &[5; 40]).len(), 40 + 8 * MAX_MODIFIERS);
+-        assert_eq!(frame(1, 2, None, false, 8.3, 0.5).len(), 28);
++        assert_eq!(frame(1, &[(2, 1.0)], false, 8.3, 0.5).len(), 88);
++        assert_eq!(frame(1, &[(2, 0.5); 20], false, 8.3, 0.5).len(), 88);
+     }
+ 
+     #[test]
+     fn nonsense_is_no_message() {
+         assert_eq!(read(&[]), None);
+         assert_eq!(read(&bytes(&[QUEUED, 0, 0])), None);
+-        assert_eq!(read(&bytes(&[QUEUED, 9, 0, NO_OUTPUT, 0, 0])), None, "an image that does not exist");
+-        assert_eq!(read(&bytes(&[QUEUED, 1, 3, NO_OUTPUT, f32::NAN.to_bits(), 0])), None);
+-        assert_eq!(read(&bytes(&[QUEUED, 1, 3, 3, 0, 0])), None, "two pictures in one image");
+-        assert_eq!(read(&bytes(&[77, 1, 3, 0, 0])), None);
+-        assert_eq!(
+-            read(&bytes(&[QUEUED, 1, 3, 5, 2.5f32.to_bits(), 0])),
+-            Some(Message::Queued { input: 1, output: 3, between: Some(5), gpu_ms: 2.5 })
+-        );
++        assert_eq!(read(&bytes(&[QUEUED, 9, 0, 0])), None, "an image that does not exist");
++        assert_eq!(read(&bytes(&[QUEUED, 1, f32::NAN.to_bits(), 0])), None);
++        assert_eq!(read(&bytes(&[77, 1, 0, 0])), None);
++        assert_eq!(read(&bytes(&[QUEUED, 1, 2.5f32.to_bits(), 0])), Some(Message::Queued { input: 1, gpu_ms: 2.5 }));
+         let mut failed = bytes(&[FAILED]);
+         failed.extend(b"no GPU\0");
+         failed.resize(256, 0);
+diff --git a/src/backend/render/auto_fsr/stream.rs b/src/backend/render/auto_fsr/stream.rs
+index 74c1ba2d1..2562ac1a7 100644
+--- a/src/backend/render/auto_fsr/stream.rs
++++ b/src/backend/render/auto_fsr/stream.rs
+@@ -33,7 +33,7 @@ use tracing::{debug, info};
+ 
+ use super::{
+     Config, STREAMS, next_serial,
+-    protocol::{self, INPUTS, Message, OUTPUTS, Plane},
++    protocol::{self, INPUTS, Message, Plane},
+     status, wake,
+ };
+ 
+@@ -63,18 +63,35 @@ struct Images {
+     dmabufs: Vec<Dmabuf>,
+     /// The upscaler has it since.
+     inputs: [Option<Instant>; INPUTS],
+-    outputs: [Use; OUTPUTS],
++    outputs: Vec<Use>,
+     latest: Option<(usize, usize)>,
+-    /// The picture that follows the one made between, and when.
+-    follows: Option<(usize, Instant)>,
++    /// What the upscaler has been given, oldest first.
++    given: VecDeque<Batch>,
++    /// Finished pictures and from when each is shown, in that order.
++    queue: VecDeque<(Instant, usize)>,
+     memory_mib: u32,
+     gpu_ms: f32,
+ }
+ 
++/// When the pictures of one step are shown.
++#[derive(Debug, Clone, PartialEq)]
++pub enum When {
++    /// The first at once, each other this much later than the one before.
++    Now(Duration),
++    /// Each from its own moment.
++    At(Vec<Instant>),
++}
++
++/// One step of a film or a game: images in the order they are shown, the last with the real picture.
++#[derive(Debug, Clone, PartialEq)]
++pub struct Batch {
++    pub outputs: Vec<usize>,
++    pub when: When,
++}
++
+ impl Images {
+-    /// An input the upscaler is done with and outputs nothing reads any more, those unused for longest: one for the
+-    /// picture, and one for the picture between, if there is one more.
+-    fn free(&self, now: Instant) -> Option<(usize, usize, Option<usize>)> {
++    /// An input the upscaler is done with and the outputs nothing reads any more, those unused for longest first.
++    fn free(&self, now: Instant) -> Option<(usize, Vec<usize>)> {
+         let input = self.inputs.iter().position(Option::is_none)?;
+         let mut free: Vec<_> = self
+             .outputs
+@@ -86,38 +103,54 @@ impl Images {
+             })
+             .collect();
+         free.sort();
+-        let mut free = free.into_iter().map(|(_, i)| i);
+-        Some((input, free.next()?, free.next()))
++        (!free.is_empty()).then(|| (input, free.into_iter().map(|(_, i)| i).collect()))
+     }
+ 
+-    /// `between`: that picture, and how long it is shown before the real one.
+-    fn finished(&mut self, input: usize, output: usize, between: Option<(usize, Duration)>, now: Instant) {
+-        self.inputs[input] = None;
+-        // the one before is late: this one is newer
+-        if let Some((late, _)) = self.follows.take() {
+-            self.outputs[late] = Use::Free(now);
++    fn give(&mut self, input: usize, batch: Batch, now: Instant) {
++        self.inputs[input] = Some(now);
++        for output in &batch.outputs {
++            self.outputs[*output] = Use::Busy;
+         }
+-        match between {
+-            Some((between, wait)) => {
+-                self.show(between, now);
+-                self.follows = Some((output, now + wait));
++        self.given.push_back(batch);
++    }
++
++    fn finished(&mut self, input: usize, batch: Batch, now: Instant) {
++        self.inputs[input] = None;
++        let Batch { outputs, when } = batch;
++        let times = match when {
++            When::Now(step) => (0..outputs.len() as u32).map(|i| now + step * i).collect(),
++            When::At(times) => times,
++        };
++        // what is still waiting and would come after the first of these is older than it
++        let first = times.first().copied().unwrap_or(now);
++        while let Some((at, late)) = self.queue.pop_back() {
++            if at < first {
++                self.queue.push_back((at, late));
++                break;
+             }
+-            None => self.show(output, now),
++            self.outputs[late] = Use::Free(now);
+         }
++        self.queue.extend(times.into_iter().zip(outputs));
++        self.follow(now);
+     }
+ 
+-    /// The real picture after the one between, when it is time.
++    /// The picture it is time for. Those it is too late for are passed over.
+     fn follow(&mut self, now: Instant) -> bool {
+-        let Some((output, _)) = self.follows.filter(|(_, at)| *at <= now) else {
+-            return false;
+-        };
+-        self.follows = None;
+-        self.show(output, now);
+-        true
++        let mut due = None;
++        while let Some((_, output)) = self.queue.pop_front_if(|(at, _)| *at <= now) {
++            if let Some(late) = due.replace(output) {
++                self.outputs[late] = Use::Free(now);
++            }
++        }
++        if let Some(output) = due {
++            self.show(output, now);
++        }
++        due.is_some()
+     }
+ 
+     fn show(&mut self, output: usize, now: Instant) {
+-        tracing::trace!(output, "Auto FSR: shown");
++        // for tests/spacing.py; only written when asked for by this name
++        debug!(target: "auto_fsr_shown", output, "Auto FSR: shown");
+         if let Some((old, _)) = self.latest
+             && old != output
+         {
+@@ -142,8 +175,6 @@ struct Shared {
+     socket: OwnedFd,
+     phase: Mutex<Phase>,
+     used: Mutex<Instant>,
+-    /// How long the picture between is shown.
+-    half: Mutex<Duration>,
+ }
+ 
+ impl Shared {
+@@ -203,7 +234,6 @@ impl Stream {
+                 socket: ours,
+                 phase: Mutex::new(Phase::Starting),
+                 used: Mutex::new(Instant::now()),
+-                half: Mutex::new(Duration::ZERO),
+             });
+             let for_thread = shared.clone();
+             std::thread::Builder::new().name("auto-fsr".into()).spawn(move || {
+@@ -249,23 +279,24 @@ impl Stream {
+         self.shared.fail(reason);
+     }
+ 
+-    pub fn free_images(&self) -> Option<(usize, usize, Option<usize>, Dmabuf)> {
++    /// An image to draw the next picture into, and those free for what is shown.
++    pub fn free_images(&self) -> Option<(usize, Vec<usize>, Dmabuf)> {
+         match &*self.shared.phase.lock().unwrap() {
+             Phase::Running(images) => {
+-                let (input, output, between) = images.free(Instant::now())?;
+-                Some((input, output, between, images.dmabufs[input].clone()))
++                let (input, outputs) = images.free(Instant::now())?;
++                Some((input, outputs, images.dmabufs[input].clone()))
+             }
+             _ => None,
+         }
+     }
+ 
+-    /// `elapsed`: since the last picture; `None`: it has nothing to do with this one. `between`: make a picture between
+-    /// the two in this image, and show it this long.
++    /// `elapsed`: since the last picture; `None`: it has nothing to do with this one. `pictures`: what to make of it, in
++    /// the order it is shown: images and moments, see `protocol::frame`.
+     pub fn submit(
+         &self,
+         input: usize,
+-        output: usize,
+-        between: Option<(usize, Duration)>,
++        pictures: &[(usize, f32)],
++        when: When,
+         elapsed: Option<Duration>,
+         sharpness: f32,
+         drawn: SyncPoint,
+@@ -276,26 +307,22 @@ impl Stream {
+             let _ = drawn.wait();
+         }
+         if let Phase::Running(images) = &mut *self.shared.phase.lock().unwrap() {
+-            images.inputs[input] = Some(Instant::now());
+-            images.outputs[output] = Use::Busy;
+-            if let Some((between, half)) = between {
+-                images.outputs[between] = Use::Busy;
+-                *self.shared.half.lock().unwrap() = half;
+-            }
++            let outputs = pictures.iter().map(|(output, _)| *output).collect();
++            images.give(input, Batch { outputs, when }, Instant::now());
+         }
+-        let between = between.map(|(between, _)| between);
+         let milliseconds = elapsed.map_or(16.7, |elapsed| elapsed.as_secs_f32() * 1000.0);
+-        let data = protocol::frame(input, output, between, elapsed.is_none(), milliseconds, sharpness);
++        let data = protocol::frame(input, pictures, elapsed.is_none(), milliseconds, sharpness);
+         // never waits: with two inputs there is always room for the message
+         if let Err(err) = send(self.shared.socket.as_fd(), &data, fence.as_ref()) {
+             self.fail(format!("the upscaler is gone: {err}"));
+         }
+     }
+ 
+-    /// The newest finished picture and its serial number.
++    /// The finished picture it is time for and its serial number.
+     pub fn latest(&self) -> Option<(Dmabuf, usize)> {
+-        match &*self.shared.phase.lock().unwrap() {
++        match &mut *self.shared.phase.lock().unwrap() {
+             Phase::Running(images) => {
++                images.follow(Instant::now());
+                 images.latest.map(|(output, serial)| (images.dmabufs[INPUTS + output].clone(), serial))
+             }
+             _ => None,
+@@ -403,10 +430,8 @@ fn readable(socket: BorrowedFd<'_>, fence: Option<BorrowedFd<'_>>, patience: Dur
+ /// A picture the GPU is still at.
+ struct Coming {
+     input: usize,
+-    output: usize,
+-    between: Option<usize>,
+-    /// Nothing to wait for without it.
+-    fence: Option<OwnedFd>,
++    batch: Batch,
++    fence: OwnedFd,
+     since: Instant,
+ }
+ 
+@@ -427,18 +452,17 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+     loop {
+         let mut patience = Duration::from_millis(250);
+         if let Phase::Running(images) = &*shared.phase.lock().unwrap()
+-            && let Some((_, at)) = images.follows
++            && let Some((at, _)) = images.queue.front()
+         {
+             patience = patience.min(at.saturating_duration_since(Instant::now()));
+         }
+-        let fence = coming.front().and_then(|coming| coming.fence.as_ref()).map(AsFd::as_fd);
++        let fence = coming.front().map(|coming| coming.fence.as_fd());
+         let (told, signalled) = readable(socket, fence, patience);
+         let now = Instant::now();
+         if let Phase::Running(images) = &mut *shared.phase.lock().unwrap() {
+             let mut changed = images.follow(now);
+-            if signalled && let Some(Coming { input, output, between, .. }) = coming.pop_front() {
+-                let half = *shared.half.lock().unwrap();
+-                images.finished(input, output, between.map(|between| (between, half)), now);
++            if signalled && let Some(Coming { input, batch, .. }) = coming.pop_front() {
++                images.finished(input, batch, now);
+                 changed = true;
+             }
+             if changed {
+@@ -477,7 +501,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+                         image(if i < INPUTS { config.source } else { config.target }, plane, fd, node)
+                     })
+                     .collect();
+-                if dmabufs.len() != INPUTS + OUTPUTS {
++                if dmabufs.len() != INPUTS + config.outputs() {
+                     return Err("the upscaler did not share its images".into());
+                 }
+                 info!(source = ?config.source, target = ?config.target, pq = config.pq, memory_mib,
+@@ -487,24 +511,21 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+                     *phase = Phase::Running(Images {
+                         dmabufs,
+                         inputs: [None; INPUTS],
+-                        outputs: [Use::Free(started); OUTPUTS],
++                        outputs: vec![Use::Free(started); config.outputs()],
+                         latest: None,
+-                        follows: None,
++                        given: VecDeque::new(),
++                        queue: VecDeque::new(),
+                         memory_mib,
+                         gpu_ms: 0.0,
+                     });
+                 }
+             }
+-            Message::Queued { input, output, between, gpu_ms } => {
+-                let fence = fds.into_iter().next();
+-                let done = fence.is_none();
+-                let half = *shared.half.lock().unwrap();
+-                if !done {
+-                    coming.push_back(Coming { input, output, between, fence, since: Instant::now() });
+-                }
++            Message::Queued { input, gpu_ms } => {
+                 if let Phase::Running(images) = &mut *shared.phase.lock().unwrap() {
+-                    if done {
+-                        images.finished(input, output, between.map(|between| (between, half)), Instant::now());
++                    let batch = images.given.pop_front().ok_or("the upscaler answers what it was not asked")?;
++                    match fds.into_iter().next() {
++                        Some(fence) => coming.push_back(Coming { input, batch, fence, since: Instant::now() }),
++                        None => images.finished(input, batch, Instant::now()),
+                     }
+                     if gpu_ms > 0.0 {
+                         images.gpu_ms = if images.gpu_ms > 0.0 { images.gpu_ms * 0.9 + gpu_ms * 0.1 } else { gpu_ms };
+@@ -520,39 +541,46 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+ mod tests {
+     use super::*;
+ 
+-    fn images(now: Instant) -> Images {
++    fn images(now: Instant, outputs: usize) -> Images {
+         Images {
+             dmabufs: Vec::new(),
+             inputs: [None; INPUTS],
+-            outputs: [Use::Free(now); OUTPUTS],
++            outputs: vec![Use::Free(now); outputs],
+             latest: None,
+-            follows: None,
++            given: VecDeque::new(),
++            queue: VecDeque::new(),
+             memory_mib: 0,
+             gpu_ms: 0.0,
+         }
+     }
+ 
++    /// The upscaler takes the step and is done with it at `done`.
++    fn step(i: &mut Images, input: usize, outputs: &[usize], when: When, now: Instant, done: Instant) {
++        i.give(input, Batch { outputs: outputs.to_vec(), when }, now);
++        let batch = i.given.pop_front().unwrap();
++        i.finished(input, batch, done);
++    }
++
+     /// Whatever order pictures finish in, the one being shown and the one shown just before are never written to.
+     #[test]
+     fn a_picture_that_may_be_read_is_not_overwritten() {
+         let start = Instant::now();
+-        let mut i = images(start);
++        let mut i = images(start, 7);
+         let mut shown: Vec<(usize, Instant)> = Vec::new();
+         for frame in 0..200u64 {
+             let now = start + Duration::from_micros(8333 * frame);
+-            let (input, output, _) = i.free(now).expect("an image is free at 120 pictures a second");
++            let (input, outputs) = i.free(now).expect("an image is free at 120 pictures a second");
++            let output = outputs[0];
+             assert_ne!(i.latest.map(|(latest, _)| latest), Some(output));
+             for (old, replaced) in &shown {
+                 assert!(*old != output || now >= *replaced + READ_OUT);
+             }
+-            i.inputs[input] = Some(now);
+-            i.outputs[output] = Use::Busy;
+             let done = now + Duration::from_micros(7000);
+             if let Some((latest, _)) = i.latest {
+                 shown.retain(|(old, _)| *old != latest);
+                 shown.push((latest, done));
+             }
+-            i.finished(input, output, None, done);
++            step(&mut i, input, &[output], When::Now(Duration::ZERO), now, done);
+         }
+     }
+ 
+@@ -561,19 +589,16 @@ mod tests {
+     fn the_real_picture_follows_the_one_between() {
+         let start = Instant::now();
+         let (whole, half) = (Duration::from_micros(8333), Duration::from_micros(4166));
+-        let mut i = images(start);
++        let mut i = images(start, 7);
+         let mut last = usize::MAX;
+         for frame in 0..200u32 {
+             let now = start + whole * frame;
+             i.follow(now);
+-            let (input, output, between) = i.free(now).unwrap();
+-            let between = between.expect("an image for the picture between");
++            let (input, outputs) = i.free(now).unwrap();
++            let [between, output] = outputs[..2] else { panic!("an image for the picture between") };
+             assert!(![output, between].contains(&last), "the picture on the screen is not written to");
+-            i.inputs[input] = Some(now);
+-            i.outputs[output] = Use::Busy;
+-            i.outputs[between] = Use::Busy;
+             let done = now + Duration::from_micros(3500);
+-            i.finished(input, output, Some((between, half)), done);
++            step(&mut i, input, &[between, output], When::Now(half), now, done);
+             assert_eq!(i.latest.unwrap().0, between);
+             assert!(!i.follow(done + half / 2), "too early");
+             assert!(i.follow(done + half));
+@@ -582,23 +607,65 @@ mod tests {
+         }
+         // the game was faster than thought: the late picture is not shown after a newer one
+         let now = start + whole * 300;
+-        i.finished(0, 0, Some((1, half)), now);
+-        i.finished(1, 2, Some((3, half)), now + half / 2);
++        step(&mut i, 0, &[1, 0], When::Now(half), now, now);
++        step(&mut i, 1, &[3, 2], When::Now(half), now, now + half / 2);
+         assert_eq!((i.latest.unwrap().0, i.outputs[0]), (3, Use::Free(now + half / 2)));
+         assert!(i.follow(now + half * 2));
+         assert_eq!(i.latest.unwrap().0, 2);
+     }
+ 
++    /// 24 pictures a second on 144 Hz: what is made is shown at every refresh, there are always images for the next step,
++    /// and when the film stops its own last picture is what stays.
++    #[test]
++    fn a_film_fills_every_refresh_and_stops_on_its_own_picture() {
++        use super::super::{clock::Clock, protocol::MAX_OUTPUTS};
++        let start = Instant::now();
++        let (refresh, period, work) =
++            (Duration::from_secs_f64(1.0 / 144.0), Duration::from_secs_f64(1.0 / 24.0), Duration::from_millis(9));
++        let mut i = images(start, MAX_OUTPUTS);
++        let mut clock = Clock::default();
++        let (mut changes, mut real) = (0, usize::MAX);
++        let mut making: Option<(usize, Batch, Instant)> = None;
++        for n in 0..1200u32 {
++            let now = start + refresh * n;
++            clock.drawn(now, refresh);
++            let before = i.latest;
++            if let Some((input, batch, _)) = making.take_if(|(_, _, done)| *done <= now) {
++                i.finished(input, batch, now);
++            }
++            if n % 6 == 0 && n < 1000 {
++                let (input, free) = i.free(now).unwrap();
++                let plan = clock.plan(now, refresh, period, work, free.len());
++                let (count, when) = match plan {
++                    Some(plan) => (plan.len(), When::At(plan.iter().map(|(_, at)| *at).collect())),
++                    None => (1, When::Now(Duration::ZERO)),
++                };
++                assert!(n < 60 || count >= 6, "{count} pictures only at {n}, {} images free", free.len());
++                let batch = Batch { outputs: free[..count].to_vec(), when };
++                real = free[count - 1];
++                i.give(input, batch, now);
++                making = Some((input, i.given.pop_front().unwrap(), now + work));
++            }
++            i.follow(now);
++            if (200..900).contains(&n) && i.latest != before {
++                changes += 1;
++            }
++        }
++        assert!(changes >= 695, "{changes} of 700 refreshes had a new picture");
++        assert_eq!(i.latest.unwrap().0, real);
++        assert!(i.queue.is_empty());
++    }
++
+     #[test]
+     fn nothing_is_handed_out_twice() {
+         let now = Instant::now();
+-        let mut i = images(now);
++        let mut i = images(now, 7);
++        let mut had = Vec::new();
+         for _ in 0..INPUTS {
+-            let (input, output, between) = i.free(now).unwrap();
+-            assert_ne!(Some(output), between);
+-            i.inputs[input] = Some(now);
+-            i.outputs[output] = Use::Busy;
+-            i.outputs[between.unwrap()] = Use::Busy;
++            let (input, outputs) = i.free(now).unwrap();
++            assert!(outputs[..2].iter().all(|output| !had.contains(output)));
++            had.extend(&outputs[..2]);
++            i.give(input, Batch { outputs: outputs[..2].to_vec(), when: When::Now(Duration::ZERO) }, now);
+         }
+         assert_eq!(i.free(now), None);
+     }
+@@ -609,7 +676,7 @@ mod tests {
+         let Ok(node) = node else { return };
+         // SAFETY: tests of this file that read these variables run in this one test
+         unsafe { std::env::set_var("MESMERIZE_UPSCALER", "/usr/bin/false") };
+-        let config = Config { source: (1920, 1080), target: (3840, 2160), pq: false, enlarge: true, generate: false };
++        let config = Config { source: (1920, 1080), target: (3840, 2160), pq: false, enlarge: true, generate: false, film: false };
+         let stream = Stream::start(config, vec![0], node).unwrap();
+         let since = Instant::now();
+         while stream.failure().is_none() {
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 67536caa8..4d8ba453e 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -715,8 +715,6 @@ where
+     CosmicMappedRenderElement<R>: RenderElement<R>,
+     WorkspaceRenderElement<R>: RenderElement<R>,
+ {
+-    auto_fsr::on_display(output.current_mode().map_or(0, |mode| mode.refresh));
+-
+     #[cfg(feature = "debug")]
+     let mut debug_elements = {
+         let output_geo = output.geometry();
+@@ -816,6 +814,8 @@ where
+     CosmicMappedRenderElement<R>: RenderElement<R>,
+     WorkspaceRenderElement<R>: RenderElement<R>,
+ {
++    auto_fsr::on_display(output.current_mode().map_or(0, |mode| mode.refresh));
++
+     let mut elements = Vec::<CosmicElement<R>>::new();
+ 
+     let shell_ref = shell.read();
+diff --git a/src/backend/x11.rs b/src/backend/x11.rs
+index 762877b05..522cbe76b 100644
+--- a/src/backend/x11.rs
++++ b/src/backend/x11.rs
+@@ -54,6 +54,12 @@ enum Allocator {
+     Vulkan(PhysicalDevice),
+ }
+ 
++/// Mesmerize test aid: COSMIC_X11_REFRESH=144 where the window it is in is drawn that often. mHz.
++fn test_refresh() -> i32 {
++    let hertz = std::env::var("COSMIC_X11_REFRESH").ok().and_then(|hertz| hertz.parse::<i32>().ok());
++    hertz.filter(|hertz| (1..=1000).contains(hertz)).map_or(60_000, |hertz| hertz * 1000)
++}
++
+ #[derive(Debug)]
+ pub struct X11State {
+     allocator: Allocator,
+@@ -112,7 +118,7 @@ impl X11State {
+         };
+         let mode = Mode {
+             size: (size.w as i32, size.h as i32).into(),
+-            refresh: 60_000,
++            refresh: test_refresh(),
+         };
+         let output = Output::new(name, props);
+         output.add_mode(mode);
+@@ -125,7 +131,7 @@ impl X11State {
+         );
+         output.user_data().insert_if_missing(|| {
+             RefCell::new(OutputConfig {
+-                mode: ((size.w as i32, size.h as i32), None),
++                mode: ((size.w as i32, size.h as i32), Some(test_refresh() as u32)),
+                 ..Default::default()
+             })
+         });
+@@ -464,7 +470,7 @@ pub fn init_backend(
+                 let size = { (new_size.w as i32, new_size.h as i32).into() };
+                 let mode = Mode {
+                     size,
+-                    refresh: 60_000,
++                    refresh: test_refresh(),
+                 };
+                 if let Some(surface) = state
+                     .backend
+-- 
+2.98.0
+
