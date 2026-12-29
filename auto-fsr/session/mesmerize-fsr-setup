@@ -1,0 +1,89 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# mesmerize-fsr-setup: fetch AMD's FSR 4 library from AMD, after the user has agreed to AMD's terms.
+#
+# Displays > Auto FSR (upscaling of fullscreen games and video, frame generation) runs AMD's closed library
+# amd_fidelityfx_upscaler_vk.dll. Mesmerize does not contain it: it is AMD's, under AMD's licence. This tool shows
+# where the terms are, asks, downloads the file from AMD's own repository, checks that it is byte for byte the release
+# Mesmerize was tested with, and puts it where the desktop looks for it. Without it the desktop works; the Auto FSR
+# switches say that the component is not installed.
+#
+#   mesmerize-fsr-setup            ask, then install (asks for the administrator's password through polkit)
+#   mesmerize-fsr-setup status     say whether it is installed and intact
+#   mesmerize-fsr-setup remove     remove AMD's files again
+#   --accept-amd-terms             do not ask (for scripts: the caller has shown the terms)
+set -eu
+VERSION=2.4.0
+BASE=${MESMERIZE_FSR_SOURCE:-https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v$VERSION}
+LIB=amd_fidelityfx_upscaler_vk.dll
+LIB_SHA=4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7
+TERMS_SHA=32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb
+TERMS_PAGE=https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v$VERSION/Kits/FidelityFX/docs/license.md
+DIR=${MESMERIZE_FSR_DIR:-/var/lib/mesmerize/fsr}       # the package's /usr/lib/cosmic-hdr/fsr/$LIB is a link to here
+
+say() { printf '%s\n' "$*"; }
+sum() { sha256sum "$1" | cut -d' ' -f1; }
+intact() { [ -f "$DIR/$LIB" ] && [ "$(sum "$DIR/$LIB")" = "$LIB_SHA" ]; }
+as_root() {
+  if [ -w "$(dirname "$DIR")" ] || [ -w "$DIR" ] || [ "$(id -u)" = 0 ]; then "$@"
+  elif command -v pkexec >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then pkexec "$@"
+  else sudo "$@"; fi
+}
+
+accept=no; cmd=install
+for a in "$@"; do
+  case $a in
+    --accept-amd-terms) accept=yes ;;
+    status|remove|install) cmd=$a ;;
+    -h|--help) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) say "unknown: $a (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+case $cmd in
+status)
+  if intact; then say "AMD FSR $VERSION is installed and intact ($DIR/$LIB)."; exit 0; fi
+  if [ -e "$DIR/$LIB" ]; then say "A file is at $DIR/$LIB but it is not AMD's FSR $VERSION release (other checksum). Run: mesmerize-fsr-setup"; exit 1; fi
+  say "AMD's FSR library is not installed. Auto FSR and frame generation are off until it is. Run: mesmerize-fsr-setup"; exit 1 ;;
+remove)
+  [ -e "$DIR" ] || { say "Nothing to remove."; exit 0; }
+  as_root rm -f -- "$DIR/$LIB" "$DIR/AMD-FidelityFX-SDK-$VERSION-license.md"
+  as_root rmdir -- "$DIR" 2>/dev/null || true
+  say "Removed AMD's FSR library. The Auto FSR switches are off until it is installed again."; exit 0 ;;
+esac
+
+if intact; then say "AMD FSR $VERSION is already installed and intact."; exit 0; fi
+cat <<EOF
+Mesmerize: AMD FSR 4 for games, video and frame generation
+
+  Auto FSR needs AMD's FSR library (AMD FidelityFX SDK $VERSION, one file of 36 MB).
+  It is AMD's software under AMD's licence, and it is not part of Mesmerize.
+  This downloads it from AMD's own repository on GitHub and checks it.
+
+  AMD's terms:  $TERMS_PAGE
+  (a copy is saved beside the library)
+
+  AMD supports FSR 4 on its own Radeon cards. On other cards Mesmerize asks the library for the
+  network that needs only Vulkan; that may stop working with a later release.
+  Without the library everything else works; the Auto FSR switches stay off.
+EOF
+if [ "$accept" != yes ]; then
+  [ -t 0 ] || { say; say "Not asked (no terminal). Run it in a terminal, or with --accept-amd-terms after reading the terms."; exit 3; }
+  printf '\nDo you accept AMD'"'"'s terms and want to download it now? [y/N] '
+  read -r answer
+  case $answer in y|Y|yes|Yes|YES) ;; *) say "Nothing downloaded. Run mesmerize-fsr-setup again at any time."; exit 4 ;; esac
+fi
+t=$(mktemp -d); trap 'rm -rf -- "$t"' EXIT
+get() { curl -fL --proto '=https' --tlsv1.2 --retry 3 --progress-bar -o "$2" "$1"; }
+case $BASE in https://*|file://*) ;; *) say "refusing a source that is not https: $BASE" >&2; exit 2 ;; esac
+[ "${BASE#file://}" = "$BASE" ] || get() { cp -- "${1#file://}" "$2"; }
+say; say "Downloading from AMD ..."
+get "$BASE/Kits/FidelityFX/signedbin/$LIB" "$t/$LIB" || { say "The download failed. Nothing was changed." >&2; exit 5; }
+get "$BASE/Kits/FidelityFX/docs/license.md" "$t/license.md" || { say "The download of AMD's terms failed. Nothing was changed." >&2; exit 5; }
+got=$(sum "$t/$LIB")
+[ "$got" = "$LIB_SHA" ] || { say "The file is not AMD's FSR $VERSION release (SHA-256 $got, expected $LIB_SHA). Nothing was installed." >&2; exit 6; }
+[ "$(sum "$t/license.md")" = "$TERMS_SHA" ] || say "Note: AMD's terms have changed since this version of Mesmerize was made. Read them: $TERMS_PAGE"
+as_root install -Dm644 "$t/$LIB" "$DIR/$LIB"
+as_root install -Dm644 "$t/license.md" "$DIR/AMD-FidelityFX-SDK-$VERSION-license.md"
+intact || { say "The file did not arrive at $DIR intact." >&2; exit 7; }
+say "Installed. Switch it on in Settings > Displays > Auto FSR (log out and in if the switches are still grey)."
