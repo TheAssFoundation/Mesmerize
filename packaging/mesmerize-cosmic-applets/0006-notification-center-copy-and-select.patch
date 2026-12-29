@@ -1,5 +1,5 @@
 diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
-index a8328a1..41d4e20 100644
+index a8328a1..fd5e371 100644
 --- a/cosmic-applet-notifications/src/lib.rs
 +++ b/cosmic-applet-notifications/src/lib.rs
 @@ -16,11 +16,11 @@ use cosmic::{
@@ -16,16 +16,18 @@ index a8328a1..41d4e20 100644
  };
  
  use cosmic::iced::futures::executor::block_on;
-@@ -49,6 +49,8 @@ struct Notifications {
+@@ -49,6 +49,10 @@ struct Notifications {
      token_tx: Option<calloop::channel::Sender<TokenRequest>>,
      proxy: NotificationsAppletProxy<'static>,
      notifications_tx: Option<Sender<notifications::Input>>,
 +    /// The card under the pointer in the popup (set by enter and exit of each card).
 +    hovered_card: Option<u32>,
++    /// The card that just got a copy: shows "Copied!" for a moment.
++    copied_card: Option<u32>,
  }
  
  impl Notifications {
-@@ -74,6 +76,12 @@ enum Message {
+@@ -74,6 +78,14 @@ enum Message {
      DbusEvent(subscriptions::dbus::Output),
      Dismissed(u32),
      ActivateNotification(u32),
@@ -35,10 +37,12 @@ index a8328a1..41d4e20 100644
 +    RightPressed,
 +    /// Copy a card's summary and body to the clipboard.
 +    CopyNotification(u32),
++    /// The "Copied!" note of a card goes away.
++    CopiedFade(u32),
      ClearAll(Option<String>),
      CardsToggled(String, bool),
      Token(TokenUpdate),
-@@ -81,6 +89,35 @@ enum Message {
+@@ -81,6 +93,67 @@ enum Message {
      Surface(surface::Action<Message>),
  }
  
@@ -71,18 +75,51 @@ index a8328a1..41d4e20 100644
 +    }
 +}
 +
++/// A notification card: a hint on hover ("Right-click to copy", at the bottom of the card) and a
++/// "Copied!" note centred on the card for a moment after a copy.
++fn wrap_card<'a>(
++    copied: bool,
++    hovered: bool,
++    card: impl Into<Element<'a, Message>>,
++) -> Element<'a, Message> {
++    let mut layers: Vec<Element<'a, Message>> = vec![card.into()];
++    if copied {
++        layers.push(container(card_note("Copied!")).center(Length::Fill).into());
++    } else if hovered {
++        layers.push(
++            container(card_note("Right-click to copy"))
++                .center_x(Length::Fill)
++                .align_bottom(Length::Fill)
++                .into(),
++        );
++    }
++    if layers.len() == 1 {
++        layers.remove(0)
++    } else {
++        widget::Stack::with_children(layers).into()
++    }
++}
++
++fn card_note<'a>(label: &'a str) -> Element<'a, Message> {
++    container(text::body(label))
++        .padding(8)
++        .class(theme::Container::Tooltip)
++        .into()
++}
++
  impl cosmic::Application for Notifications {
      type Message = Message;
      type Executor = cosmic::SingleThreadExecutor;
-@@ -117,6 +154,7 @@ impl cosmic::Application for Notifications {
+@@ -117,6 +190,8 @@ impl cosmic::Application for Notifications {
              proxy: block_on(crate::subscriptions::notifications::get_proxy())
                  .expect("Failed to get proxy"),
              notifications_tx: None,
 +            hovered_card: None,
++            copied_card: None,
          };
          _self.update_icon();
          (_self, Task::none())
-@@ -144,6 +182,13 @@ impl cosmic::Application for Notifications {
+@@ -144,6 +219,13 @@ impl cosmic::Application for Notifications {
                      }
                      Message::Config(res.config)
                  }),
@@ -96,7 +133,7 @@ index a8328a1..41d4e20 100644
              subscriptions::dbus::proxy().map(Message::DbusEvent),
              subscriptions::notifications::notifications(self.proxy.clone())
                  .map(Message::NotificationEvent),
-@@ -218,6 +263,30 @@ impl cosmic::Application for Notifications {
+@@ -218,6 +300,40 @@ impl cosmic::Application for Notifications {
              Message::Config(config) => {
                  self.config = config;
              }
@@ -122,20 +159,34 @@ index a8328a1..41d4e20 100644
 +                        text.push_str(&body);
 +                    }
 +                    copy_to_clipboard(text);
++                    self.copied_card = Some(id);
++                    return cosmic::task::future(async move {
++                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
++                        Message::CopiedFade(id)
++                    });
++                }
++            }
++            Message::CopiedFade(id) => {
++                if self.copied_card == Some(id) {
++                    self.copied_card = None;
 +                }
 +            }
              Message::Dismissed(id) => {
                  info!("Dismissed {}", id);
                  for c in &mut self.cards {
-@@ -446,6 +515,7 @@ impl cosmic::Application for Notifications {
+@@ -445,7 +561,10 @@ impl cosmic::Application for Notifications {
+                         .class(cosmic::theme::Button::Text);
                          (
                              n.id,
-                             Element::from(
+-                            Element::from(
++                            wrap_card(
++                                self.copied_card == Some(n.id),
++                                self.hovered_card == Some(n.id),
 +                                mouse_area(
                                  column!(
                                      if let Some(icon) = n.notification_icon() {
                                          row![icon.size(16), app_name, duration_since, close_notif]
-@@ -457,16 +527,25 @@ impl cosmic::Application for Notifications {
+@@ -457,16 +576,25 @@ impl cosmic::Application for Notifications {
                                              .align_y(Alignment::Center)
                                      },
                                      column![

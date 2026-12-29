@@ -1,5 +1,5 @@
 diff --git a/src/app.rs b/src/app.rs
-index 71be7c2..9741908 100644
+index 71be7c2..205c5bf 100644
 --- a/src/app.rs
 +++ b/src/app.rs
 @@ -16,7 +16,8 @@ use cosmic::iced::platform_specific::shell::wayland::commands::{
@@ -12,12 +12,14 @@ index 71be7c2..9741908 100644
  use cosmic::iced::window::Id as SurfaceId;
  use cosmic::iced::{self, Length, Limits, Subscription, id};
  use cosmic::surface;
-@@ -84,6 +85,37 @@ struct CosmicNotifications {
+@@ -84,6 +85,71 @@ struct CosmicNotifications {
      dock_config: CosmicPanelConfig,
      panel_config: CosmicPanelConfig,
      anchor: Option<(Anchor, Option<String>)>,
 +    /// The card under the pointer in the popup (set by enter and exit of each card).
 +    hovered_card: Option<u32>,
++    /// The card that just got a copy: shows "Copied!" for a moment.
++    copied_card: Option<u32>,
 +}
 +
 +/// The body of a notification as plain text, markup removed (what the card shows).
@@ -47,10 +49,42 @@ index 71be7c2..9741908 100644
 +        }
 +        Err(err) => tracing::error!(?err, "wl-copy is not available; cannot copy the notification"),
 +    }
++}
++
++/// A notification card: a hint on hover ("Right-click to copy", at the bottom of the card) and a
++/// "Copied!" note centred on the card for a moment after a copy.
++fn wrap_card<'a>(
++    copied: bool,
++    hovered: bool,
++    card: impl Into<Element<'a, Message>>,
++) -> Element<'a, Message> {
++    let mut layers: Vec<Element<'a, Message>> = vec![card.into()];
++    if copied {
++        layers.push(cosmic::widget::container(card_note("Copied!")).center(Length::Fill).into());
++    } else if hovered {
++        layers.push(
++            cosmic::widget::container(card_note("Right-click to copy"))
++                .center_x(Length::Fill)
++                .align_bottom(Length::Fill)
++                .into(),
++        );
++    }
++    if layers.len() == 1 {
++        layers.remove(0)
++    } else {
++        cosmic::iced::widget::Stack::with_children(layers).into()
++    }
++}
++
++fn card_note<'a>(label: &'a str) -> Element<'a, Message> {
++    cosmic::widget::container(text::body(label))
++        .padding(8)
++        .class(cosmic::theme::Container::Tooltip)
++        .into()
  }
  
  #[derive(Debug, Clone)]
-@@ -97,6 +129,12 @@ enum Message {
+@@ -97,6 +163,14 @@ enum Message {
      PanelConfig(CosmicPanelConfig),
      DockConfig(CosmicPanelConfig),
      Ignore,
@@ -60,29 +94,16 @@ index 71be7c2..9741908 100644
 +    RightPressed,
 +    /// Copy a card's summary and body to the clipboard.
 +    CopyNotification(u32),
++    /// The "Copied!" note of a card goes away.
++    CopiedFade(u32),
      Surface(surface::Action<Message>),
      PopupSize(SurfaceId, iced::Size),
  }
-@@ -463,25 +501,40 @@ impl CosmicNotifications {
+@@ -463,25 +537,42 @@ impl CosmicNotifications {
                              .on_press(Message::Dismissed(n.id))
                              .class(cosmic::theme::Button::Text);
  
-+                            // Text is selectable (drag to highlight); the card's
-+                            // left click still activates the notification.
-+                            let summary = selectable_text(
-+                                n.summary.lines().next().unwrap_or_default().to_string(),
-+                            )
-+                            .size(14.0)
-+                            .font(cosmic::font::default())
-+                            .context_menu(false)
-+                            .width(Length::Fill);
-+                            let body = selectable_text(plain_body(&n.body))
-+                                .size(12.0)
-+                                .font(cosmic::font::default())
-+                                .context_menu(false)
-+                                .width(Length::Fill);
-+
-                             let e = Element::from(
+-                            let e = Element::from(
 -                                column!(
 -                                    if let Some(icon) = n.notification_icon() {
 -                                        row![icon.size(16), app_name, close_notif]
@@ -99,6 +120,24 @@ index 71be7c2..9741908 100644
 -                                        Element::from(rich_text(html_to_spans(&n.body)).size(12.0))
 -                                            .map(|_: ()| Message::Ignore)
 -                                    ]
++                            // Text is selectable (drag to highlight); the card's
++                            // left click still activates the notification.
++                            let summary = selectable_text(
++                                n.summary.lines().next().unwrap_or_default().to_string(),
++                            )
++                            .size(14.0)
++                            .font(cosmic::font::default())
++                            .context_menu(false)
++                            .width(Length::Fill);
++                            let body = selectable_text(plain_body(&n.body))
++                                .size(12.0)
++                                .font(cosmic::font::default())
++                                .context_menu(false)
++                                .width(Length::Fill);
++
++                            let e = wrap_card(
++                                app.copied_card == Some(n.id),
++                                app.hovered_card == Some(n.id),
 +                                // the pointer over the card is tracked; a right press copies its text
 +                                mouse_area(
 +                                    column!(
@@ -121,15 +160,16 @@ index 71be7c2..9741908 100644
                              );
                              (n.id, e)
                          })
-@@ -785,6 +838,7 @@ impl cosmic::Application for CosmicNotifications {
+@@ -785,6 +876,8 @@ impl cosmic::Application for CosmicNotifications {
                  notifications_tx: None,
                  cards: Vec::with_capacity(50),
                  hidden: VecDeque::new(),
 +                hovered_card: None,
++                copied_card: None,
              },
              Task::none(),
          )
-@@ -809,6 +863,25 @@ impl cosmic::Application for CosmicNotifications {
+@@ -809,6 +902,35 @@ impl cosmic::Application for CosmicNotifications {
                  tracing::trace!("requesting token for {id}");
                  return self.request_activation(id, None);
              }
@@ -150,12 +190,22 @@ index 71be7c2..9741908 100644
 +                        text.push_str(&body);
 +                    }
 +                    copy_to_clipboard(text);
++                    self.copied_card = Some(id);
++                    return cosmic::task::future(async move {
++                        tokio::time::sleep(Duration::from_millis(1200)).await;
++                        Message::CopiedFade(id)
++                    });
++                }
++            }
++            Message::CopiedFade(id) => {
++                if self.copied_card == Some(id) {
++                    self.copied_card = None;
 +                }
 +            }
              Message::ActivationToken(token, id, action) => {
                  tracing::trace!("token for {id}");
                  if let Some(token) = token {
-@@ -929,6 +1002,10 @@ impl cosmic::Application for CosmicNotifications {
+@@ -929,6 +1051,10 @@ impl cosmic::Application for CosmicNotifications {
                  cosmic::iced::Event::Window(iced::window::Event::Resized(s)) => {
                      Some(Message::PopupSize(id, s))
                  }
