@@ -1,10 +1,7 @@
+
 # Mesmerize
 
-**Version:** development snapshot of 24 December 2026 ([milestone](#milestone-24-december-2026)), based on [COSMIC Epoch 1.12.0](https://github.com/pop-os/cosmic-epoch/tree/8653f82a0094894ef69c685923e5f78371b70f8c)
-
-### Smooth. Pure. Assle.
-
-*Looks expensive. Costs nothing. Runs like Ass.*
+**Version:** development snapshot of 24 December 2026 ([milestone](#milestone-24-december-2026)), based on [COSMIC Epoch 
 
 **An independent, Rust-first Linux desktop project by The Ass Foundation.**
 
