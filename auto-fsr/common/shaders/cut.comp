@@ -1,0 +1,11 @@
+#version 460
+// What the new picture is to the last one. 0: the same scene. 1: another one, little of it can be found again and its light and dark
+// lie elsewhere. 2: the same one growing lighter or darker, which the search for motion would take for something else.
+layout(local_size_x=1) in;
+layout(binding=0) uniform sampler2D cur; layout(binding=1) uniform sampler2D prv; layout(binding=2) uniform sampler2D blocks; layout(binding=3,r32f) uniform writeonly image2D dst;
+void main(){ float lost=0.,sa=0.,sb=0.,aa=0.,bb=0.,ab=0.,apart=0.; vec2 i=3./vec2(textureSize(cur,0));
+  for(int y=0;y<36;y++) for(int x=0;x<64;x++){ vec2 q=(vec2(x,y)+.5)/vec2(64,36); float e=texelFetch(blocks,ivec2(q*vec2(textureSize(blocks,0))),0).z,lo=9.,hi=0.,a=0.,b=0.;
+    for(int k=0;k<4;k++){ vec2 o=(vec2(k&1,k>>1)*2.-1.)*i; float l=textureLod(cur,q+o,0.).r; a+=l*.25; b+=textureLod(prv,q+o,0.).r*.25; lo=min(lo,l); hi=max(hi,l); }
+    lost+=smoothstep(.012,.03,e-.15*(hi-lo)); sa+=a; sb+=b; aa+=a*a; bb+=b*b; ab+=a*b; apart+=abs(a-b); }
+  float n=2304.; lost/=n; apart/=n; float va=aa/n-sa*sa/n/n,vb=bb/n-sb*sb/n/n; bool flatOne=min(va,vb)<1e-4; float alike=flatOne?0.:(ab/n-sa*sb/n/n)/sqrt(va*vb);
+  imageStore(dst,ivec2(0),vec4(lost>.3&&alike<.55&&apart>.1?1.:lost>.12&&(alike>.94||flatOne)?2.:0.)); }

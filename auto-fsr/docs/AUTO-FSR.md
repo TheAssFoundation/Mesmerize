@@ -37,6 +37,27 @@ more, so 60 become 120. It is separate from enlarging: it also works at the disp
   a window 35.4 against 29.8 and 33.8. On light that fades instead of moving (an aurora) mixing would be better: 43 against 51 dB.
 - **Weak spots:** edges where something uncovers the background, fixed text over a moving picture, and see-through things.
 
+### For video: one picture for every refresh
+A switch of its own, "Frame generation for video" (off by default), only for programs that show films (the list `MEDIA_APPS`, or a window
+that says it shows video), fullscreen. The helper makes as many pictures as the display has refreshes between two of the film, each for
+the moment it is shown at: 24 a second fill 60, 120 or 144. On 60 Hz that also ends the uneven 3:2 steps of a film. It adapts by itself:
+
+- `auto_fsr/clock.rs` finds the even times of the film (its pictures arrive unevenly) and of the display, and plans one step at a time.
+  Up to seven made pictures a step; above that (24 on 240 Hz) every second refresh gets one.
+- A film already as fast as the display is left alone, below 1.8 refreshes a picture there is no room.
+- `cut.comp` tells a cut (nothing is made across it) and a fade (blended where it is) from movement.
+- Where the motion is not understood, the area turns from one picture into the next as a whole instead of in shreds.
+- Paused, the film's own picture stays.
+
+**Delay:** the next picture has to be known first, so the film is shown about one of its pictures plus 15 ms later: about 55 ms at 24 a
+second, 30 ms at 60. The sound does not wait for it (mpv: `--audio-delay=0.055`).
+**Memory:** 14 images instead of 7 at the size of the screen, about 230 MiB more at 4K.
+**Measured** (RX 9070 XT, card shared with other work): 1080p on 144 Hz 5 to 8 ms of the card for one step of a film at 24 a second
+(41.7 ms), 4K with FSR 14 to 16 ms. Three of four pictures left out and made again, made / nearest shown again / both mixed: ocean
+36.4 / 31.4 / 32.7 dB, rain on glass 36.2 / 32.6 / 34.1, rain 29.7 / 26.5 / 27.8, a street at night 44.0 / 32.7 / 34.0. On the test desktop
+one picture to the next takes 6.9 ms (144 Hz) in the middle, 99 of 100 below 8 ms at 1080p and below 14 ms at 4K with FSR.
+**Weak spots:** very fast movement looks soft or double for a moment. Light that fades without moving (aurora) would be better mixed.
+
 ## Which graphics cards
 The library holds several FSR 4 networks and offers them only to AMD cards it knows. One of them needs nothing but Vulkan. On a card the
 library does not know, the upscaler asks for that network by naming an AMD family that has it (`FFXVK_FSR4_FAMILY`). AMD's file is unchanged.
@@ -59,7 +80,7 @@ To test on another card: `service/tests/smoke.py /usr/lib/cosmic-hdr/mesmerize-u
 ## Inside
 1. While a fullscreen window's surface element is made, `auto_fsr::picture` decides: a switch is on, the size is worth it (at least
    a fifth more pixels, at most 4x per side), the size has been stable for 250 ms, the window is opaque.
-2. It starts `mesmerize-upscaler`, a process per surface (at most two), and shares GPU images with it: 2 for input, 4 for output,
+2. It starts `mesmerize-upscaler`, a process per surface (at most two), and shares GPU images with it: 2 for input, 7 for output (14 for video),
    10 bits (DMA-BUF), with fences. AMD's library is closed and the compositor is GPL: they share pictures, never an address space.
 3. A new picture is copied into an input image on the GPU. The helper estimates motion against the last one (compute shaders), runs FSR
    on a compute-only queue and answers. The desktop goes on drawing the last finished picture and is woken by the new one. No thread
@@ -84,7 +105,9 @@ FSR 3.1.6 without the game's data was worse than stretching and is not offered.
 
 ## Tests (offscreen; nothing on the desktop is touched)
 `tests/nested.sh COMPOSITOR UPSCALER FSR_FOLDER CLIENTS OUT SCRIPT` with `basic.sh`, `hard.sh` (window closed, helper killed and hung,
-native size, switches, per-app, two at once), `pace.sh`, `overlay.sh` (Auto HDR, sharpness, message above), `mouse.sh`, `frames.sh` (frame generation). `service/tests/film.py` compares made pictures with the truth.
+native size, switches, per-app, two at once), `pace.sh`, `overlay.sh` (Auto HDR, sharpness, message above), `mouse.sh`, `frames.sh` (frame generation), `films.sh` and
+`films-hard.sh` (for video: every size, pause, seek, switch, scale, helper killed; read with `spacing.py` and `pan.py`), `glass.sh` (what glass
+over a film costs). `HERTZ=144` makes the invisible screen that fast. `service/tests/film.py` compares made pictures with the truth.
 To test variables or the plain-driver path in the desktop, give `nested.sh` a small script that sets them and starts the upscaler. `service/tests/smoke.py` drives the helper alone. `session/test.sh` tests the Proton switch.
 
 Variables: `MESMERIZE_UPSCALER`, `MESMERIZE_FSR_LIBRARY` name another helper and library folder. Compositor log:

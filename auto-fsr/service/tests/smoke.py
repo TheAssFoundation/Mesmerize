@@ -14,7 +14,7 @@ def rx():
     if struct.unpack_from("I", data)[0] == 5: sys.exit("FAILED: " + data[4:].split(b"\0")[0].decode())
     return data, list(fds)
 t = time.time(); work = int(os.environ.get("WORK", 3)); O = 7  # 1 FSR, 2 pictures between
-a.send(struct.pack("10I32Q", 1, 2, w, h, W, H, 0, 1, work, 0, *([0] * 32))); d, fds = rx()
+a.send(struct.pack("10I32Q", 1, 3, w, h, W, H, 0, 1, work, O, *([0] * 32))); d, fds = rx()
 print(f"ready after {1000 * (time.time() - t):.0f} ms, FSR {struct.unpack_from('I', d, 4)[0]} MiB"); planes = [struct.unpack_from("IIQ", d, 8 + 16 * i) for i in range(2 + O)]; assert len(fds) == 2 + O
 maps = [mmap.mmap(f, pl[0] * (h if i < 2 else H) + pl[1]) for i, (f, pl) in enumerate(zip(fds, planes))]
 def picture(cw, ch, n):  # moves 7 pixels right and 3 down per frame at the output size; in front of it a disc the other way and writing that stands still
@@ -29,9 +29,10 @@ def get(i):
     s, o, _ = planes[i]; v = np.frombuffer(maps[i], np.uint8)[o:o + s * H].reshape(H, s)[:, :W * 4].copy().view(np.uint32); return np.stack([v & 1023, v >> 10 & 1023, v >> 20 & 1023], -1) / 1023
 lat = []
 for n in range(frames):
-    put(n % 2, picture(w, h, n)); t = time.time(); a.send(struct.pack("5I2f", 3, n % 2, n % 4, 5 + n % 2 if n and work & 2 else 2**32 - 1, n == 0, 16.7, 0)); d, f = rx(); q = time.time()
+    put(n % 2, picture(w, h, n)); t = time.time(); pictures = [(5 + n % 2, .5)] * (n > 0 and work & 2 > 0) + [(n % 4, 1)]; pad = [0] * (8 - len(pictures))
+    a.send(struct.pack("4I2f8I8f", 3, n % 2, len(pictures), n == 0, 16.7, 0, *[o for o, _ in pictures], *pad, *[t for _, t in pictures], *pad)); d, f = rx(); q = time.time()
     if f: assert select.select(f, [], [], 2)[0], "fence never signalled"; os.close(f[0])
-    lat.append((q - t, time.time() - t)); gpu = struct.unpack_from("2f", d, 16)
+    lat.append((q - t, time.time() - t)); gpu = struct.unpack_from("2f", d, 8)
 out = get(2 + (frames - 1) % 4); true = picture(W, H, frames - 1); low = picture(w, h, frames - 1)
 xi = ((np.arange(W) + .5) * w / W - .5); yi = ((np.arange(H) + .5) * h / H - .5)
 def bil(im):

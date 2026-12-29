@@ -1,8 +1,9 @@
 #!/bin/bash
 # nested.sh COMPOSITOR UPSCALER FSR_LIBRARY CLIENT_DIR OUT_DIR SCRIPT: SCRIPT runs inside an invisible desktop of its own (4K unless
 # OUT_W, OUT_H), with $CL (the test client), $OUT, set KEY VALUE (Auto FSR settings), shot NAME, status. Nothing of the
-# real session is touched.
+# real session is touched. HERTZ=144: the screen shows that many pictures a second (a compositor from mz41 on), 60 without.
 M=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); T=$M/dist-local/tools
+[ -z "${HERTZ:-}" ] || export HERTZ COSMIC_X11_REFRESH=$HERTZ HEADLESS=$M/auto-fsr/tests/headless-hertz.sh OUT_W=${OUT_W:-3840} OUT_H=${OUT_H:-2160}
 export CL=$(readlink -f "$4")/lowres-client USERSCRIPT=$(readlink -f "$6") MESMERIZE_UPSCALER=$(readlink -f "$2") MESMERIZE_FSR_LIBRARY=$(readlink -f "$3")
 O=$5; rm -rf -- "$O"; D=$(mktemp -d /dev/shm/auto-fsr-test.XXXX); trap 'rm -rf -- "$D"' EXIT
 cat > "$D/client.sh" <<'I'

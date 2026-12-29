@@ -1,7 +1,7 @@
 # Auto FSR
 
 AMD FSR 4.1.2 (machine learning) in the Mesmerize desktop: fullscreen games and video below the screen's resolution are
-enlarged by it, and slow games can get a made picture between every two (frame generation, our own). No Gamescope, no launch flags. Settings > Displays > Auto FSR has a switch for games and one for video.
+enlarged by it, and slow games can get a made picture between every two (frame generation, our own), and fullscreen video one for every refresh of the display. No Gamescope, no launch flags. Settings > Displays > Auto FSR has the switches.
 How it works, what it can and cannot do, and how to test it: [docs/AUTO-FSR.md](docs/AUTO-FSR.md). Measurements of the
 method: [docs/FINDINGS.md](docs/FINDINGS.md). Written with AI assistance (Claude).
 
