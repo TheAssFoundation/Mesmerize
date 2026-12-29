@@ -1,0 +1,19 @@
+post_install() {
+  cat <<'EOF'
+==> Auto FSR and frame generation need AMD's FSR library, which is AMD's and not part of Mesmerize.
+    Run this once, as your normal user; it shows AMD's terms, asks, and fetches the file from AMD:
+        mesmerize-fsr-setup
+    Until then everything else works and the Auto FSR switches in Settings > Displays stay off.
+EOF
+}
+
+post_upgrade() {
+  [ -e /var/lib/mesmerize/fsr/amd_fidelityfx_upscaler_vk.dll ] || post_install
+}
+
+post_remove() {
+  if [ -d /var/lib/mesmerize/fsr ]; then
+    rm -f /var/lib/mesmerize/fsr/amd_fidelityfx_upscaler_vk.dll /var/lib/mesmerize/fsr/AMD-FidelityFX-SDK-*-license.md
+    rmdir /var/lib/mesmerize/fsr /var/lib/mesmerize 2>/dev/null || true
+  fi
+}

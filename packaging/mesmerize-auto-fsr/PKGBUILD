@@ -1,31 +1,28 @@
-# What Displays > Auto FSR runs: the upscaler process, the bridge that loads AMD's library, and the library itself.
+# What Displays > Auto FSR runs: the upscaler process and the bridge that loads AMD's library. AMD's library itself is NOT in this
+# package (from 0.5.0): mesmerize-fsr-setup fetches it from AMD after the user has agreed to AMD's terms.
 # The compositor and the settings page are in mesmerize-cosmic-hdr and work without this (the switches are then greyed out).
 # Build from a local clone: MESMERIZE_REPO=file:///path/to/Mesmerize makepkg
 pkgname=mesmerize-auto-fsr
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc='Mesmerize: AMD FSR 4 for fullscreen games and video, and frame generation, in the compositor'
 arch=('x86_64')
 url='https://github.com/TheAssFoundation/Mesmerize'
-license=('MIT' 'LicenseRef-AMD-FidelityFX-SDK')
-depends=('gcc-libs' 'glibc' 'libdrm' 'openssl' 'spirv-tools' 'vulkan-icd-loader' 'vulkan-driver')
+license=('MIT' 'GPL-3.0-only')
+depends=('curl' 'gcc-libs' 'glibc' 'libdrm' 'openssl' 'polkit' 'spirv-tools' 'vulkan-icd-loader' 'vulkan-driver')
+install=mesmerize-auto-fsr.install
 optdepends=('mesmerize-cosmic-hdr>=1.12.0+hdr1.mz41: the desktop that uses it')
 conflicts=('mesmerize-cosmic-hdr<1.12.0+hdr1.mz41') # the two speak protocol 3 from here on
 makedepends=('cmake' 'git' 'python' 'shaderc' 'vulkan-headers')
-# AMD's library is signed and installed exactly as AMD made it.
-options=('!strip' '!debug' '!lto')
+options=('!debug' '!lto')
 _fsr=https://raw.githubusercontent.com/TheAssFoundation/fsr4-unreal-linux/e4d51867123167c802f38fe376fa3b533bc8a1bd
-source=("mesmerize::git+${MESMERIZE_REPO:-$url.git}#commit=36362fb3987434904602c9f1eec228a06949da0f"
+source=("mesmerize::git+${MESMERIZE_REPO:-$url.git}#commit=09a8f53d25eda5dc657d81fddd640ba2ffa343d1"
         'ffx-vk-linux::git+https://github.com/DuIslingr/ffx-vk-linux.git#commit=e1d5a415ed78dd5db7c6d00258d06acccb424307'
         'spirv-headers::git+https://github.com/KhronosGroup/SPIRV-Headers.git#commit=fb1379425b16e58dcbdda7be0f8604a7f5cdce78'
         "$_fsr/Native/ffx-vk-linux-rdna4.patch"
-        "$_fsr/Plugins/FSR/Binaries/ThirdParty/Linux/amd_fidelityfx_upscaler_vk.dll"
-        "AMD-FidelityFX-SDK-2.4.0-license.md::$_fsr/Plugins/FSR/Source/fidelityfx-sdk/Kits/FidelityFX/docs/license.md"
         other-gpus.patch)
 sha256sums=('SKIP' 'SKIP' 'SKIP'
             'c545aea29024d130e9e78b0ae66fb9e5fcf60531894b881ff5aca26abfe847fd'
-            '4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7'
-            '32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb'
             '317ec3eb719de1809474d410d286d07fcfcae4948152be60453837c2c9ca6619')
 
 prepare() {
@@ -45,15 +42,18 @@ build() {
 check() {
   ctest --test-dir bridge --output-on-failure
   sh mesmerize/auto-fsr/session/test.sh
+  sh mesmerize/auto-fsr/session/test-fsr-setup.sh
 }
 
 package() {
   DESTDIR="$pkgdir" cmake --install upscaler --strip
-  install -Dm644 amd_fidelityfx_upscaler_vk.dll -t "$pkgdir/usr/lib/cosmic-hdr/fsr"
+  # where the desktop looks for AMD's library: a link to the place mesmerize-fsr-setup fills (dangling = "not installed")
+  install -d "$pkgdir/usr/lib/cosmic-hdr/fsr"
+  ln -s /var/lib/mesmerize/fsr/amd_fidelityfx_upscaler_vk.dll "$pkgdir/usr/lib/cosmic-hdr/fsr/amd_fidelityfx_upscaler_vk.dll"
+  install -Dm755 mesmerize/auto-fsr/session/mesmerize-fsr-setup -t "$pkgdir/usr/bin"
   install -d "$pkgdir/usr/lib/systemd/user-environment-generators"
   ln -s ../../cosmic-hdr/mesmerize-game-env "$pkgdir/usr/lib/systemd/user-environment-generators/60-mesmerize-games"
   local l="$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 mesmerize/auto-fsr/LICENSE "$l/mesmerize-upscaler-LICENSE"
   install -Dm644 ffx-vk-linux/LICENSE "$l/ffx-vk-linux-LICENSE"
-  install -Dm644 AMD-FidelityFX-SDK-2.4.0-license.md -t "$l"
 }
