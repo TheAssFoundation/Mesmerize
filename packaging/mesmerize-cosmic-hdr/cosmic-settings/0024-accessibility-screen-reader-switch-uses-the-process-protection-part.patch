@@ -1,0 +1,258 @@
+Accessibility: the screen reader switch works like the Process protection switch of its part (ACC29).
+
+The Accessibility page's screen reader switch called org.a11y.Bus, which only sets the AT-SPI flag and never starts Orca.
+It now uses the supervisor's per-part switch (net.mesmerize.Recovery1: Retry/Start on, Stop off) for the part screen-reader,
+reads its state from the ledger every 2 s while the page is open, and is disabled with 'Unavailable' when no supervisor answers.
+The shared helpers (protection::part, set_part, set_wanted, SCREEN_READER) live in pages/system/protection.rs.
+
+Applies on top of 05e4627c2 with: git apply <this file> (plain diff, not a mail patch).
+
+diff --git a/cosmic-settings/src/pages/accessibility/mod.rs b/cosmic-settings/src/pages/accessibility/mod.rs
+index 5a0351f5d..807220500 100644
+--- a/cosmic-settings/src/pages/accessibility/mod.rs
++++ b/cosmic-settings/src/pages/accessibility/mod.rs
+@@ -22,6 +22,8 @@ pub mod osk;
+ pub use cosmic_a11y_manager::{AccessibilityEvent, AccessibilityRequest, ColorFilter};
+ use tokio::sync::mpsc::UnboundedSender;
+ 
++use crate::pages::system::protection;
++
+ #[derive(Debug)]
+ pub struct Page {
+     entity: page::Entity,
+@@ -38,7 +40,10 @@ pub struct Page {
+     daemon_config: CosmicSettingsDaemonConfig,
+     daemon_helper: cosmic_config::Config,
+     dbus_sender: Option<UnboundedSender<a11y_bus::Request>>,
+-    reader_enabled: bool,
++    /// The screen reader's part in the supervisor's ledger (`None`: no supervisor, or no such part).
++    /// Its switch is the same per-part switch as on the Process protection page.
++    reader: Option<protection::Part>,
++    reader_handle: Option<cosmic::iced::task::Handle>,
+     comp_config: CosmicCompConfig,
+     comp_helper: cosmic_config::Config,
+ }
+@@ -81,7 +86,8 @@ impl Default for Page {
+             daemon_config: CosmicSettingsDaemonConfig::get_entry(&daemon_helper)
+                 .unwrap_or_default(),
+             daemon_helper,
+-            reader_enabled: false,
++            reader: None,
++            reader_handle: None,
+             comp_config,
+             comp_helper,
+         }
+@@ -95,6 +101,9 @@ pub enum Message {
+     HighContrast(bool),
+     ProtocolUnavailable,
+     Return,
++    /// The screen reader's part as the supervisor reports it now.
++    ReaderPart(Option<protection::Part>),
++    /// The screen reader switch: on starts it and keeps it running, off stops it (as the protection switch).
+     ScreenReaderEnabled(bool),
+     SetCursorShakeToFind(bool),
+     SetCursorSize(Option<u32>),
+@@ -143,12 +152,36 @@ impl page::Page<crate::pages::Message> for Page {
+     }
+ 
+     fn on_enter(&mut self) -> cosmic::Task<crate::pages::Message> {
++        // The screen reader's state is read from the supervisor while the page is open, as the Process
++        // protection page does: it can stop or start by itself.
++        let (reader_task, reader_handle) = cosmic::Task::stream(stream::channel(
++            1,
++            |mut sender: futures::channel::mpsc::Sender<super::Message>| async move {
++                loop {
++                    let part = protection::part(protection::SCREEN_READER).await;
++                    if sender
++                        .send(crate::pages::Message::Accessibility(Message::ReaderPart(
++                            part,
++                        )))
++                        .await
++                        .is_err()
++                    {
++                        return;
++                    }
++                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
++                }
++            },
++        ))
++        .abortable();
++        self.reader_handle = Some(reader_handle);
++
++        let mut tasks = vec![reader_task];
+         if self.wayland_thread.is_none() {
+             match cosmic_a11y_manager::spawn_wayland_connection(1) {
+                 Ok((tx, mut rx)) => {
+                     self.wayland_thread = Some(tx);
+ 
+-                    return cosmic::Task::stream(stream::channel(
++                    tasks.push(cosmic::Task::stream(stream::channel(
+                         1,
+                         |mut sender: futures::channel::mpsc::Sender<super::Message>| async move {
+                             while let Some(event) = rx.recv().await {
+@@ -165,7 +198,7 @@ impl page::Page<crate::pages::Message> for Page {
+                                 ))
+                                 .await;
+                         },
+-                    ));
++                    )));
+                 }
+                 Err(err) => {
+                     tracing::warn!(
+@@ -177,11 +210,14 @@ impl page::Page<crate::pages::Message> for Page {
+             }
+         }
+ 
+-        cosmic::Task::none()
++        cosmic::Task::batch(tasks)
+     }
+ 
+     fn on_leave(&mut self) -> cosmic::Task<crate::pages::Message> {
+         let _ = self.wayland_thread.take();
++        if let Some(handle) = self.reader_handle.take() {
++            handle.abort();
++        }
+ 
+         cosmic::Task::none()
+     }
+@@ -241,14 +277,18 @@ pub fn vision() -> section::Section<crate::pages::Message> {
+ 
+             settings::section()
+                 .title(&section.title)
+-                .add(
+-                    settings::item::builder(&descriptions[screen_reader]).toggler(
+-                        page.reader_enabled,
+-                        |enabled| {
+-                            crate::pages::Message::from(Message::ScreenReaderEnabled(enabled))
+-                        },
+-                    ),
+-                )
++                .add({
++                    let toggle = |enabled| {
++                        crate::pages::Message::from(Message::ScreenReaderEnabled(enabled))
++                    };
++                    let (wanted, state) = match &page.reader {
++                        Some(reader) => (reader.wanted(), reader.describe()),
++                        None => (false, descriptions[unavailable].to_string()),
++                    };
++                    settings::item::builder(&descriptions[screen_reader])
++                        .description(state)
++                        .toggler_maybe(wanted, page.reader.is_some().then_some(toggle))
++                })
+                 .add(crate::widget::go_next_with_item(
+                     &descriptions[magnifier],
+                     text::body(status_text).wrapping(Wrapping::Word),
+@@ -521,28 +561,31 @@ impl Page {
+                     tracing::error!("{err:?}");
+                 }
+             }
++            // The accessibility bus no longer decides the screen reader: its flag does not start Orca.
++            // The switch and the state come from the supervisor (protection::part / set_part).
+             Message::A11yBus(update) => match update {
+                 a11y_bus::Response::Error(err) => {
+                     tracing::error!("{err}");
+                     let _ = self.dbus_sender.take();
+-                    self.reader_enabled = false;
+                 }
+-                a11y_bus::Response::ScreenReader(enabled) => {
+-                    self.reader_enabled = enabled;
+-                }
+-                a11y_bus::Response::IsEnabled(_) => (),
+-                a11y_bus::Response::Init(enabled, tx) => {
+-                    self.reader_enabled = enabled;
++                a11y_bus::Response::ScreenReader(_) | a11y_bus::Response::IsEnabled(_) => (),
++                a11y_bus::Response::Init(_, tx) => {
+                     self.dbus_sender = Some(tx);
+                 }
+             },
++            Message::ReaderPart(part) => {
++                self.reader = part;
++            }
+             Message::ScreenReaderEnabled(enabled) => {
+-                if let Some(tx) = &self.dbus_sender {
+-                    self.reader_enabled = enabled;
+-                    let _ = tx.send(a11y_bus::Request::ScreenReader(enabled));
+-                } else {
+-                    self.reader_enabled = false;
++                // Shown at once; the supervisor's ledger follows and wins (as the Process protection switch).
++                if let Some(reader) = self.reader.as_mut() {
++                    reader.set_wanted(enabled);
+                 }
++                return cosmic::Task::future(async move {
++                    protection::set_part(protection::SCREEN_READER, enabled).await;
++                    Message::ReaderPart(protection::part(protection::SCREEN_READER).await)
++                })
++                .map(crate::app::Message::from);
+             }
+         }
+         cosmic::iced::Task::none()
+diff --git a/cosmic-settings/src/pages/system/mod.rs b/cosmic-settings/src/pages/system/mod.rs
+index b7479a306..5b1ed1b52 100644
+--- a/cosmic-settings/src/pages/system/mod.rs
++++ b/cosmic-settings/src/pages/system/mod.rs
+@@ -7,7 +7,8 @@ pub mod about;
+ pub mod info;
+ #[cfg(feature = "pop-os")]
+ pub mod os_updates;
+-#[cfg(feature = "page-about")]
++// Also used by the Accessibility page (its screen reader switch), so it is built with either page.
++#[cfg(any(feature = "page-about", feature = "page-accessibility"))]
+ pub mod protection;
+ #[cfg(feature = "page-users")]
+ pub mod users;
+diff --git a/cosmic-settings/src/pages/system/protection.rs b/cosmic-settings/src/pages/system/protection.rs
+index f16960f61..9b58791b0 100644
+--- a/cosmic-settings/src/pages/system/protection.rs
++++ b/cosmic-settings/src/pages/system/protection.rs
+@@ -12,6 +12,10 @@ use slotmap::SlotMap;
+ const NAME: &str = "net.mesmerize.Recovery1";
+ const PATH: &str = "/net/mesmerize/Recovery1";
+ 
++/// The part of the desktop that reads the screen aloud (Orca). Shared with the Accessibility page, whose
++/// screen reader switch works through the same per-part switch as this page.
++pub const SCREEN_READER: &str = "screen-reader";
++
+ /// What the supervisor reports: the switch, managed parts, working parts,
+ /// parts waiting after failures, failures since login.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -115,7 +119,17 @@ impl Part {
+         self.desired != "stopped" && matches!(self.phase.as_str(), "quarantined" | "stopped")
+     }
+ 
+-    fn describe(&self) -> String {
++    /// The switch is on: the part is protected and kept running.
++    pub fn wanted(&self) -> bool {
++        self.desired != "stopped"
++    }
++
++    /// Shown at once when the switch is moved; the supervisor's ledger follows and wins.
++    pub fn set_wanted(&mut self, on: bool) {
++        self.desired = if on { "running" } else { "stopped" }.into();
++    }
++
++    pub fn describe(&self) -> String {
+         let state = match self.phase.as_str() {
+             _ if self.desired == "stopped" => fl!("recovery-state", "off"),
+             "ready" if self.health == "degraded" => fl!("recovery-state", "degraded"),
+@@ -336,6 +350,21 @@ async fn ledger() -> Vec<Part> {
+     answer.map(|text| Part::parse(&text)).unwrap_or_default()
+ }
+ 
++/// One part from the supervisor's ledger; `None` when there is no supervisor or no such part.
++pub async fn part(id: &str) -> Option<Part> {
++    ledger().await.into_iter().find(|part| part.id == id)
++}
++
++/// The per-part switch of the Process protection page, as one call for any page: on starts the part and keeps
++/// it running (Retry, then Start), off stops it and it is not started again by itself (Stop).
++pub async fn set_part(id: &str, on: bool) {
++    if on {
++        retry(id).await;
++    } else {
++        stop(id).await;
++    }
++}
++
+ /// Quarantined parts are tried again; stopped ones are started.
+ async fn retry(id: &str) {
+     let Ok(proxy) = proxy().await else { return };
