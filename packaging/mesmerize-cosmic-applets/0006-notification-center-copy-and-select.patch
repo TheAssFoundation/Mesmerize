@@ -1,0 +1,169 @@
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+index a8328a1..41d4e20 100644
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -16,11 +16,11 @@ use cosmic::{
+         Alignment, Length, Subscription,
+         advanced::text::{Ellipsize, EllipsizeHeightLimit},
+         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
+-        widget::{self, column, rich_text, row},
++        widget::{self, column, mouse_area, row},
+         window,
+     },
+     surface, theme,
+-    widget::{Column, button, cards, container, divider, icon, scrollable, space, text, toggler},
++    widget::{Column, button, cards, container, divider, icon, scrollable, selectable_text, space, text, toggler},
+ };
+ 
+ use cosmic::iced::futures::executor::block_on;
+@@ -49,6 +49,8 @@ struct Notifications {
+     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
+     proxy: NotificationsAppletProxy<'static>,
+     notifications_tx: Option<Sender<notifications::Input>>,
++    /// The card under the pointer in the popup (set by enter and exit of each card).
++    hovered_card: Option<u32>,
+ }
+ 
+ impl Notifications {
+@@ -74,6 +76,12 @@ enum Message {
+     DbusEvent(subscriptions::dbus::Output),
+     Dismissed(u32),
+     ActivateNotification(u32),
++    /// Pointer entered (Some) or left (None) a card.
++    Hover(Option<u32>),
++    /// Any right button press; copies the hovered card's text.
++    RightPressed,
++    /// Copy a card's summary and body to the clipboard.
++    CopyNotification(u32),
+     ClearAll(Option<String>),
+     CardsToggled(String, bool),
+     Token(TokenUpdate),
+@@ -81,6 +89,35 @@ enum Message {
+     Surface(surface::Action<Message>),
+ }
+ 
++/// The body of a notification as plain text, markup removed (what the card shows).
++fn plain_body(body: &str) -> String {
++    markup::html_to_spans(body)
++        .iter()
++        .map(|s| s.text.as_ref())
++        .collect()
++}
++
++/// Put text on the clipboard with wl-copy. The toolkit's own clipboard write does not
++/// reach the compositor from a notification popup (the copy is silently dropped).
++fn copy_to_clipboard(text: String) {
++    use std::io::Write;
++    use std::process::{Command, Stdio};
++    match Command::new("wl-copy").stdin(Stdio::piped()).spawn() {
++        Ok(mut child) => {
++            if let Some(mut stdin) = child.stdin.take() {
++                if let Err(err) = stdin.write_all(text.as_bytes()) {
++                    tracing::error!(?err, "writing the notification text to wl-copy failed");
++                }
++            }
++            // wl-copy serves the clipboard in the background: reap the process it started
++            std::thread::spawn(move || {
++                let _ = child.wait();
++            });
++        }
++        Err(err) => tracing::error!(?err, "wl-copy is not available; cannot copy the notification"),
++    }
++}
++
+ impl cosmic::Application for Notifications {
+     type Message = Message;
+     type Executor = cosmic::SingleThreadExecutor;
+@@ -117,6 +154,7 @@ impl cosmic::Application for Notifications {
+             proxy: block_on(crate::subscriptions::notifications::get_proxy())
+                 .expect("Failed to get proxy"),
+             notifications_tx: None,
++            hovered_card: None,
+         };
+         _self.update_icon();
+         (_self, Task::none())
+@@ -144,6 +182,13 @@ impl cosmic::Application for Notifications {
+                     }
+                     Message::Config(res.config)
+                 }),
++            // raw events: a right press counts even where the text under it captured it
++            cosmic::iced::event::listen_raw(|e, _, _| match e {
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
++                    cosmic::iced::mouse::Button::Right,
++                )) => Some(Message::RightPressed),
++                _ => None,
++            }),
+             subscriptions::dbus::proxy().map(Message::DbusEvent),
+             subscriptions::notifications::notifications(self.proxy.clone())
+                 .map(Message::NotificationEvent),
+@@ -218,6 +263,30 @@ impl cosmic::Application for Notifications {
+             Message::Config(config) => {
+                 self.config = config;
+             }
++            Message::Hover(card) => {
++                self.hovered_card = card;
++            }
++            Message::RightPressed => {
++                if let Some(id) = self.hovered_card {
++                    return self.update(Message::CopyNotification(id));
++                }
++            }
++            Message::CopyNotification(id) => {
++                if let Some(n) = self
++                    .cards
++                    .iter()
++                    .flat_map(|c| c.1.iter())
++                    .find(|n| n.id == id)
++                {
++                    let mut text = n.summary.lines().next().unwrap_or_default().to_string();
++                    let body = plain_body(&n.body);
++                    if !body.is_empty() {
++                        text.push('\n');
++                        text.push_str(&body);
++                    }
++                    copy_to_clipboard(text);
++                }
++            }
+             Message::Dismissed(id) => {
+                 info!("Dismissed {}", id);
+                 for c in &mut self.cards {
+@@ -446,6 +515,7 @@ impl cosmic::Application for Notifications {
+                         (
+                             n.id,
+                             Element::from(
++                                mouse_area(
+                                 column!(
+                                     if let Some(icon) = n.notification_icon() {
+                                         row![icon.size(16), app_name, duration_since, close_notif]
+@@ -457,16 +527,25 @@ impl cosmic::Application for Notifications {
+                                             .align_y(Alignment::Center)
+                                     },
+                                     column![
+-                                        text::body(n.summary.lines().next().unwrap_or_default())
+-                                            .width(Length::Fill),
+-                                        Element::from(
+-                                            rich_text(markup::html_to_spans(&n.body))
+-                                                .size(12.0)
+-                                                .width(Length::Fill)
++                                        // selectable: drag to highlight; the card's click still activates
++                                        selectable_text(
++                                            n.summary.lines().next().unwrap_or_default().to_string(),
+                                         )
++                                        .size(14.0)
++                                        .font(cosmic::font::default())
++                                        .context_menu(false)
++                                        .width(Length::Fill),
++                                        selectable_text(plain_body(&n.body))
++                                            .size(12.0)
++                                            .font(cosmic::font::default())
++                                            .context_menu(false)
++                                            .width(Length::Fill),
+                                     ]
+                                 )
+                                 .width(Length::Fill),
++                                )
++                                .on_enter(Message::Hover(Some(n.id)))
++                                .on_exit(Message::Hover(None)),
+                             ),
+                         )
+                     })
