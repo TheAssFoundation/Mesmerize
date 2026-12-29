@@ -1,0 +1,41 @@
+# The Mesmerize desktop for other people (REL29, owner 29 Dec 2026: "desktop only"). One package name per line.
+# Left out on purpose: mesmerize-tuning, mesmerize-boot-safety, mesmerize-kernel, linux-tv-144hz, mesmerize-edid-type7,
+# mesmerize-lbp6030, mesmerize-canon-lbp, mesmerize-update, mesmerize-readline (they change a system, not a desktop).
+# "optional" = offered during the install with an explanation, never switched on silently.
+mesmerize-cosmic-hdr
+mesmerize-cosmic-session
+mesmerize-cosmic-settings-daemon
+mesmerize-settings
+mesmerize-cosmic-panel
+mesmerize-cosmic-applets
+mesmerize-cosmic-notifications
+mesmerize-cosmic-osd
+mesmerize-cosmic-files
+mesmerize-cosmic-terminal
+mesmerize-app-library
+mesmerize-background
+mesmerize-launcher
+mesmerize-workspaces
+mesmerize-portal
+mesmerize-osk
+mesmerize-screenshot
+mesmerize-initial-setup
+mesmerize-monitor
+mesmerize-player
+mesmerize-store
+mesmerize-text-editor
+mesmerize-viewer
+mesmerize-icon-theme
+mesmerize-theme-bundles
+mesmerize-wallpapers
+mesmerize-outline-fonts
+mesmerize-libdisplay-info3
+mesmerize-auto-fsr
+mesmerize-videos
+mesmerize-widgets
+mesmerize-desktop-basics
+mesmer-gtk
+cosmic-ext-flux-git
+cosmic-ext-applet-clippy-land
+gtk-nocsd-git
+mesmer-login-sddm-theme optional
