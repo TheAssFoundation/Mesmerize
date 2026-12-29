@@ -189,7 +189,7 @@ Mesmerize started on 17 December 2026 from COSMIC Epoch 1.12.0 and has been an i
 
 Mesmerize builds upon the work of System76 and the COSMIC desktop project, alongside the wider Rust, Wayland, Mesa and Linux open-source communities.
 
-Original component licenses, copyright notices and attribution are retained. Individual components remain subject to their respective licenses.
+Original component licenses, copyright notices and attribution are retained. Individual components remain subject to their respective licenses. See [third-party licenses](THIRD_PARTY_LICENSES.md).
 
 Mesmerize is an independent project and is not affiliated with or endorsed by System76.
 COSMIC is a trademark of System76, Inc.; Mesmerize does not use the name or logo as its own.
