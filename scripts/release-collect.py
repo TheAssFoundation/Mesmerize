@@ -9,6 +9,7 @@ files that are missing, AMD's library, the owner's name or home folder inside a 
 import collections, glob, json, os, re, subprocess, sys, time
 from pathlib import Path
 M = Path(__file__).resolve().parents[1]; OUT = Path(sys.argv[1]); (OUT / 'pkgs').mkdir(parents=True, exist_ok=True)
+for old in (OUT / 'pkgs').iterdir(): old.unlink()  # a name taken off the list must not stay behind
 SWAP = {'cosmic-ext-applet-clippy-land': 'dist-local/mesmerize-clippy-land-2.0.0-3/cosmic-ext-applet-clippy-land-2.0.0-3-x86_64.pkg.tar.zst',
         'gtk-nocsd-git': 'dist-local/mesmerize-gtk-nocsd-r360.5e933b8-1/mesmerize-gtk-nocsd-r360.5e933b8-1-x86_64.pkg.tar.zst',
         'mesmerize-libdisplay-info3': 'dist-local/mesmerize-libdisplay-info3-0.3.0-2/mesmerize-libdisplay-info3-0.3.0-2-x86_64.pkg.tar.zst',

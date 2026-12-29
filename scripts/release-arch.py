@@ -17,6 +17,7 @@ SWAPDEP = {'mesmerize-readline': 'readline'}      # the terminal works with Arch
 def meta(group, also=()):
     inside = set(group) | {base(p) for m in group.values() for p in m['provides']} | set(also)
     dep = sorted({SWAPDEP.get(base(d), d) for m in group.values() for d in m['depend'] if base(d) not in inside})
+    dep = [d for d in dep if d != base(d) or not any(o != d and base(o) == d for o in dep)]   # 'x>=1' says all that 'x' says
     prov = sorted({p for m in group.values() for p in m['provides']} | {f"{n}={m['version']}" for n, m in group.items()})
     conf = sorted(({base(c) for m in group.values() for c in m['conflict']} | set(group)) - {'gnome-keyring'})
     conf = [c for c in conf if not c.startswith('mesmerize-cosmic-hdr<')]
@@ -39,10 +40,12 @@ tar_name = f'mesmerize-desktop-{VER}-arch-x86_64.tar'
 sums = ''.join(f"{m['sha256']}  pkgs/{m['file']}\n" for _, m in sorted(man.items()))
 (OUT / 'SHA256SUMS').write_text(sums)
 with tarfile.open(OUT / tar_name, 'w') as t:      # the package files are compressed already
+    def same(i):        # the same packages give the same archive, byte for byte, whenever it is made
+        i.mtime = 0; i.uid = i.gid = 0; i.uname = i.gname = 'root'; i.mode = 0o644; return i
     for f in ('SHA256SUMS', 'manifest.json'):
-        t.add(OUT / f, arcname=f)
+        t.add(OUT / f, arcname=f, filter=same)
     for _, m in sorted(man.items()):
-        t.add((OUT / 'pkgs' / m['file']).resolve(), arcname='pkgs/' + m['file'])
+        t.add((OUT / 'pkgs' / m['file']).resolve(), arcname='pkgs/' + m['file'], filter=same)
 sha = subprocess.run(['sha256sum', str(OUT / tar_name)], capture_output=True, text=True).stdout.split()[0]
 dep, prov, conf, lic = meta(main)
 ldep, lprov, lconf, llic = meta(login, also=set(main) | {base(p) for p in prov})
@@ -66,7 +69,7 @@ arch=('x86_64')
 url='https://github.com/TheAssFoundation/Mesmerize'
 license=({' '.join("'" + l + "'" for l in sorted(set(lic) | set(llic)))})
 options=('!strip' '!debug')
-source=("$url/releases/download/v$pkgver/{tar_name.replace(VER, '$pkgver')}")
+source=("$url/releases/download/mesmerize-$pkgver/{tar_name.replace(VER, '$pkgver')}")
 sha256sums=('{sha}')
 
 prepare() {{
@@ -75,6 +78,14 @@ prepare() {{
 
 _unpack() {{
   bsdtar -xpf "$srcdir/pkgs/$1" -C "$pkgdir" --exclude .PKGINFO --exclude .BUILDINFO --exclude .MTREE --exclude .INSTALL --exclude .Changelog
+}}
+
+# Each part keeps its licence files in a folder of its own name; this package's folder points to all of them.
+_licenses() {{
+  local d; install -d "$pkgdir/usr/share/licenses/$pkgname"
+  for d in "$pkgdir"/usr/share/licenses/*/; do
+    d=$(basename "$d"); [ "$d" = "$pkgname" ] || ln -s "../$d" "$pkgdir/usr/share/licenses/$pkgname/$d"
+  done
 }}
 
 package_mesmerize-desktop-bin() {{
@@ -88,6 +99,7 @@ package_mesmerize-desktop-bin() {{
 {arr('provides', prov)}
 {arr('conflicts', conf)}
 {unpack(main)}
+  _licenses
 }}
 
 package_mesmerize-login-bin() {{
@@ -97,6 +109,7 @@ package_mesmerize-login-bin() {{
 {arr('provides', lprov)}
 {arr('conflicts', lconf)}
 {unpack(login)}
+  _licenses
 }}
 ''')
 (A / 'mesmerize-desktop.install').write_text('''post_install() {
@@ -113,7 +126,8 @@ package_mesmerize-login-bin() {{
     name-and-password box, in HDR where the screen has it, with the same pointer as the desktop; it waits
     for a screen that is switched on late. It is a theme and a small compositor setup for SDDM, nothing else
     is changed, and it is off until you say so:
-        sudo pacman -S mesmerize-login-bin   (your AUR helper offers it with this package)
+        mesmerize-login-bin                  the second package of this recipe: `makepkg -si` has installed it
+                                             already, an AUR helper installs it by this name
         sudo mesmer-login on                 back to what you had: sudo mesmer-login off
 
 ==> GTK programs get the desktop's one title bar only inside the Mesmerize session.
@@ -127,6 +141,10 @@ post_upgrade() {
 
 post_remove() {
   rm -rf /var/lib/mesmer-gtk
+  # pacman's icon hook leaves its cache file behind in the folders of the icon themes that were ours alone
+  for d in /usr/share/icons/Cosmic "/usr/share/icons/Universe - "*; do
+    [ -d "$d" ] && [ -z "$(ls -A "$d" | grep -vx icon-theme.cache)" ] && rm -rf "$d"
+  done
   if [ -d /var/lib/mesmerize/fsr ]; then
     rm -f /var/lib/mesmerize/fsr/amd_fidelityfx_upscaler_vk.dll /var/lib/mesmerize/fsr/AMD-FidelityFX-SDK-*-license.md
     rmdir /var/lib/mesmerize/fsr /var/lib/mesmerize 2>/dev/null || true

@@ -165,7 +165,27 @@ These projects remain independently developed and qualified.
 
 ## Building and installation
 
-The repository is currently a development snapshot.
+### Install the built desktop (first public preview)
+
+**Arch Linux** (and systems built on it), from the AUR: [`mesmerize-desktop-bin`](https://aur.archlinux.org/packages/mesmerize-desktop-bin).
+
+```
+yay -S mesmerize-desktop-bin        # or: git clone https://aur.archlinux.org/mesmerize-desktop-bin.git && cd mesmerize-desktop-bin && makepkg -si
+mesmerize-fsr-setup                 # once, as your user: AMD's FSR library, see below
+```
+
+Then log out and pick **Mesmerize** in your login screen's list of sessions. GNOME, KDE and other desktops stay as they are; stock COSMIC packages are replaced while Mesmerize is installed. Remove it with `sudo pacman -Rns mesmerize-desktop-bin` (run `mesmer-gtk off` as your user first).
+
+- The recipe compiles nothing: it fetches the packages of one [release](https://github.com/TheAssFoundation/Mesmerize/releases) (built for plain x86-64 from the patch series in `packaging/`), checks every one against its SHA-256 and installs them as one package. It holds the desktop only: no kernel, no boot or tuning changes.
+- **AMD FSR 4** (upscaling and frame generation for games and fullscreen video) needs AMD's own library. It is not part of Mesmerize and not in anything published here: `mesmerize-fsr-setup` shows AMD's licence, asks, fetches the file from AMD's FidelityFX SDK repository and checks it. Without it everything else works and the Auto FSR switches stay off.
+- **The Mesmerize login screen** is an offer, never switched on by itself: your wallpaper video and the glass behind the name-and-password box, in HDR where the screen has it. Install `mesmerize-login-bin` (the second package of the same recipe), then `sudo mesmer-login on`; `sudo mesmer-login off` puts back exactly what was there. It needs SDDM as the login manager.
+- Tested before publishing in a clean Arch virtual machine: install, login, AMD's library, the login screen on, removal (`packaging/release/tests/arch-guest.sh`). A virtual machine has no HDR screen and no AMD graphics card: those parts are tested on the maintainer's own computer only.
+
+Fedora and Ubuntu packages are in work and will be attached to the releases when each has passed the same test.
+
+### Building from source
+
+The repository is otherwise a development snapshot.
 
 Existing source preparation instructions, upstream build documentation, component pins and patch information should be consulted before attempting a build.
 
