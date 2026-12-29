@@ -1,4 +1,4 @@
-From d60a0f2016fcacc4331b53f7d48196c2332329af Mon Sep 17 00:00:00 2001
+From 095990b31fa5c4c6922e4e18178f762326273d2c Mon Sep 17 00:00:00 2001
 From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 12:37:07 +0000
 Subject: [PATCH] Auto FSR: frame generation for films, one picture for every
@@ -13,6 +13,12 @@ more than one picture of the film behind, so that the next one is known.
 Finished pictures wait in a queue; the film's own picture is always the last
 of a step, so a paused film stands on it. Games are done as before.
 
+How long a step takes is measured from handing it over until it is finished, not
+as GPU time alone: a browser's picture is often still being drawn when it is
+handed over. The reserve grows at once and falls slowly.
+
+Pages installed as programs (brave-<id>-<profile>) count as their browser.
+
 Protocol 3: a frame has up to eight pictures, each with its moment.
 
 Also: the refresh rate was known only on the path that draws to the display,
@@ -24,17 +30,17 @@ Test aid: COSMIC_X11_REFRESH, the refresh rate of the nested output.
 
 Assisted-by: Claude
 ---
- src/backend/render/auto_fsr.rs          | 109 ++++++++--
- src/backend/render/auto_fsr/clock.rs    | 208 +++++++++++++++++++
- src/backend/render/auto_fsr/protocol.rs |  68 +++----
- src/backend/render/auto_fsr/stream.rs   | 253 +++++++++++++++---------
+ src/backend/render/auto_fsr.rs          | 111 ++++++++--
+ src/backend/render/auto_fsr/clock.rs    | 210 ++++++++++++++++++
+ src/backend/render/auto_fsr/protocol.rs |  68 +++---
+ src/backend/render/auto_fsr/stream.rs   | 271 ++++++++++++++++--------
  src/backend/render/mod.rs               |   4 +-
  src/backend/x11.rs                      |  12 +-
- 6 files changed, 501 insertions(+), 153 deletions(-)
+ 6 files changed, 523 insertions(+), 153 deletions(-)
  create mode 100644 src/backend/render/auto_fsr/clock.rs
 
 diff --git a/src/backend/render/auto_fsr.rs b/src/backend/render/auto_fsr.rs
-index bc045025a..932cf04e9 100644
+index bc045025a..899e5ce4d 100644
 --- a/src/backend/render/auto_fsr.rs
 +++ b/src/backend/render/auto_fsr.rs
 @@ -15,6 +15,10 @@
@@ -61,7 +67,16 @@ index bc045025a..932cf04e9 100644
  
  const REFRESH: Duration = Duration::from_millis(200);
  /// A size has to stay this long before an upscaler is started for it: animations and resizing pass through many.
-@@ -104,6 +110,8 @@ pub struct Settings {
+@@ -90,6 +96,8 @@ const MEDIA_APPS: &[&str] = &[
+     "firefox", "org.mozilla.firefox", "librewolf", "zen", "app.zen_browser.zen", "waterfox", "floorp", "chromium",
+     "chromium-browser", "google-chrome", "brave-browser", "vivaldi-stable", "microsoft-edge", "opera", "helium",
+     "org.chromium.chromium", "com.google.chrome", "com.brave.browser",
++    // a page installed as an application (YouTube): the browser's name, the page's id, the profile
++    "brave-*", "chrome-*", "chromium-*", "msedge-*", "vivaldi-*", "helium-*",
+ ];
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -104,6 +112,8 @@ pub struct Settings {
      pub media: bool,
      /// Pictures between the pictures of games.
      pub frames: bool,
@@ -70,7 +85,7 @@ index bc045025a..932cf04e9 100644
      /// 0 to 1.
      pub sharpness: f32,
      /// Per application (app id or X11 class, lower case): `true` always, `false` never.
-@@ -131,6 +139,8 @@ fn is_own_unreal(path: &str) -> bool {
+@@ -131,6 +141,8 @@ fn is_own_unreal(path: &str) -> bool {
  struct Wants {
      enlarge: bool,
      frames: bool,
@@ -79,7 +94,7 @@ index bc045025a..932cf04e9 100644
  }
  
  impl Settings {
-@@ -140,6 +150,7 @@ impl Settings {
+@@ -140,6 +152,7 @@ impl Settings {
              games: flag("games"),
              media: flag("media"),
              frames: flag("frames"),
@@ -87,7 +102,7 @@ index bc045025a..932cf04e9 100644
              // Settings writes percent
              sharpness: read("sharpness")
                  .and_then(|text| text.trim().parse::<f32>().ok())
-@@ -155,22 +166,27 @@ impl Settings {
+@@ -155,22 +168,27 @@ impl Settings {
      /// What is done for a fullscreen surface of `app_id` that says it shows `content`.
      fn wants(&self, app_id: &str, own_unreal: bool, content: ContentType) -> Wants {
          let app_id = app_id.to_lowercase();
@@ -124,7 +139,7 @@ index bc045025a..932cf04e9 100644
          }
      }
  }
-@@ -256,7 +272,7 @@ impl OwnerGuard {
+@@ -256,7 +274,7 @@ impl OwnerGuard {
      pub fn window(app_id: &str, fullscreen: bool, pid: impl FnOnce() -> Option<u32>) -> Self {
          let owner = fullscreen.then(|| {
              let settings = current();
@@ -133,7 +148,7 @@ index bc045025a..932cf04e9 100644
                  && pid()
                      .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
                      .is_some_and(|path| is_own_unreal(&path.to_string_lossy()));
-@@ -303,6 +319,15 @@ struct Config {
+@@ -303,6 +321,15 @@ struct Config {
      enlarge: bool,
      /// Pictures between the pictures can be made.
      generate: bool,
@@ -149,7 +164,7 @@ index bc045025a..932cf04e9 100644
  }
  
  /// How often a surface has a new picture.
-@@ -345,6 +370,7 @@ struct Slot {
+@@ -345,6 +372,7 @@ struct Slot {
      submitted: Option<(CommitCounter, Instant)>,
      failures: u32,
      pace: Pace,
@@ -157,7 +172,7 @@ index bc045025a..932cf04e9 100644
  }
  
  /// Whether enlarging `source` to `target` is worth an upscaler and within what it can do.
-@@ -482,7 +508,7 @@ where
+@@ -482,7 +510,7 @@ where
  
      let mut slot = states.data_map.get_or_insert_threadsafe(|| Mutex::new(Slot::default())).lock().unwrap();
      let slot = &mut *slot;
@@ -166,7 +181,7 @@ index bc045025a..932cf04e9 100644
      if slot.wanted.is_none_or(|(wanted, _)| wanted != config) {
          slot.wanted = Some((config, now));
      }
-@@ -519,20 +545,40 @@ where
+@@ -519,20 +547,39 @@ where
          }
          return None;
      }
@@ -193,8 +208,7 @@ index bc045025a..932cf04e9 100644
 +                let mut plan = None;
 +                match period {
 +                    Some(period) if film => {
-+                        let work = Duration::from_secs_f32(stream.numbers().0.max(0.0) / 1000.0);
-+                        plan = slot.clock.plan(now, REFRESH_TIME.get(), period, work, outputs.len());
++                        plan = slot.clock.plan(now, REFRESH_TIME.get(), period, stream.takes(), outputs.len());
 +                    }
 +                    _ => slot.clock.reset(),
 +                }
@@ -211,7 +225,7 @@ index bc045025a..932cf04e9 100644
                  slot.submitted = Some((commit, now));
              }
              Err(err) => stream.fail(format!("copying the picture: {err}")),
-@@ -540,7 +586,15 @@ where
+@@ -540,7 +587,15 @@ where
      }
  
      let (dmabuf, serial) = stream.latest()?;
@@ -228,7 +242,7 @@ index bc045025a..932cf04e9 100644
      status::active(&app_id, stream, source, target, frames);
      match gles.import_dmabuf(&dmabuf, None) {
          Ok(texture) => {
-@@ -766,13 +820,32 @@ mod tests {
+@@ -766,13 +821,33 @@ mod tests {
      fn frames_are_made_for_games() {
          let s = settings(&[("frames", "true"), ("apps", "{\"slow\": false, \"mpv\": true}")]);
          let none = ContentType::None;
@@ -248,6 +262,7 @@ index bc045025a..932cf04e9 100644
 +        assert_eq!(s.wants("mpv", false, none), film);
 +        assert_eq!(s.wants("some.player", false, ContentType::Video), film);
 +        assert_eq!(s.wants("brave-browser", false, none), film);
++        assert_eq!(s.wants("brave-agimnkijcaahngcdmfeangaknmldooml-Default", false, none), film);
 +        assert_eq!(s.wants("celluloid", false, none), Wants::default());
 +        for game in ["steam_app_1", "a.game"] {
 +            assert_eq!(s.wants(game, false, none), Wants::default(), "games are asked separately");
@@ -264,10 +279,10 @@ index bc045025a..932cf04e9 100644
          let at = |fps: f64, refresh: f64, pace: &mut Pace| {
 diff --git a/src/backend/render/auto_fsr/clock.rs b/src/backend/render/auto_fsr/clock.rs
 new file mode 100644
-index 000000000..f7c956c53
+index 000000000..3ba8719a2
 --- /dev/null
 +++ b/src/backend/render/auto_fsr/clock.rs
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,210 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +//! Which moments of a film are shown when, so that every refresh of the screen has a picture of its own.
 +//!
@@ -294,7 +309,9 @@ index 000000000..f7c956c53
 +    /// When the last picture came, as if they came evenly, and the time from one to the next.
 +    video: f64,
 +    period: f64,
-+    /// How much later than that it is shown.
++    /// How much later than its even time a picture comes, at worst lately.
++    late: f64,
++    /// How much later than its even time it is shown.
 +    delay: f64,
 +}
 +
@@ -324,7 +341,7 @@ index 000000000..f7c956c53
 +        run.grid += if since.is_none_or(|since| since > refresh * 8.0) { off } else { off * 0.1 };
 +    }
 +
-+    /// A new picture of the film, `period` after the last on average. `work`: how long the GPU takes for a step. `room`:
++    /// A new picture of the film, `period` after the last on average. `work`: how long a step takes until it is finished. `room`:
 +    /// how many images there are. `None`: it is the first and shown at once.
 +    pub fn plan(&mut self, now: Instant, refresh: Duration, period: Duration, work: Duration, room: usize) -> Option<Plan> {
 +        let refresh = refresh.as_secs_f64();
@@ -333,7 +350,7 @@ index 000000000..f7c956c53
 +            (since / run.period).round().max(1.0)
 +        });
 +        let Some((run, missed)) = self.run.as_mut().zip(missed.filter(|missed| *missed <= MISSED)) else {
-+            let run = Run { start: now, grid: 0.0, video: 0.0, period: period.as_secs_f64(), delay: 0.0 };
++            let run = Run { start: now, grid: 0.0, video: 0.0, period: period.as_secs_f64(), late: 0.0, delay: 0.0 };
 +            self.run = Some(run);
 +            return None;
 +        };
@@ -346,11 +363,11 @@ index 000000000..f7c956c53
 +        let way = run.video - last;
 +
 +        // the first picture of this step has to be finished when the last one's time is over
-+        let work = work.as_secs_f64().min(run.period * 0.7) * 1.15 + 0.002 + refresh / 2.0;
-+        let needed = run.period + work + (came - run.video).clamp(0.0, refresh);
-+        if run.delay < needed {
-+            run.delay = needed + 0.001;
-+        }
++        let work = work.as_secs_f64().min(run.period * 0.7) + 0.002 + refresh / 2.0;
++        let late = (came - run.video).clamp(0.0, refresh * 1.5);
++        run.late = if late > run.late { late } else { run.late + (late - run.late) * 0.002 };
++        let needed = run.period + work + run.late;
++        run.delay = if run.delay < needed { needed + 0.001 } else { run.delay + (needed - run.delay) * 0.02 };
 +
 +        let (from, to) = (last + run.delay, run.video + run.delay);
 +        let near = NEAR * way;
@@ -621,7 +638,7 @@ index e85f82a75..83ce6b712 100644
          failed.extend(b"no GPU\0");
          failed.resize(256, 0);
 diff --git a/src/backend/render/auto_fsr/stream.rs b/src/backend/render/auto_fsr/stream.rs
-index 74c1ba2d1..2562ac1a7 100644
+index 74c1ba2d1..c52609415 100644
 --- a/src/backend/render/auto_fsr/stream.rs
 +++ b/src/backend/render/auto_fsr/stream.rs
 @@ -33,7 +33,7 @@ use tracing::{debug, info};
@@ -633,7 +650,7 @@ index 74c1ba2d1..2562ac1a7 100644
      status, wake,
  };
  
-@@ -63,18 +63,35 @@ struct Images {
+@@ -63,18 +63,37 @@ struct Images {
      dmabufs: Vec<Dmabuf>,
      /// The upscaler has it since.
      inputs: [Option<Instant>; INPUTS],
@@ -648,8 +665,10 @@ index 74c1ba2d1..2562ac1a7 100644
 +    queue: VecDeque<(Instant, usize)>,
      memory_mib: u32,
      gpu_ms: f32,
- }
- 
++    /// Seconds from handing a picture over until everything made of it is finished, with whatever the GPU did before it.
++    takes: f32,
++}
++
 +/// When the pictures of one step are shown.
 +#[derive(Debug, Clone, PartialEq)]
 +pub enum When {
@@ -664,8 +683,8 @@ index 74c1ba2d1..2562ac1a7 100644
 +pub struct Batch {
 +    pub outputs: Vec<usize>,
 +    pub when: When,
-+}
-+
+ }
+ 
  impl Images {
 -    /// An input the upscaler is done with and outputs nothing reads any more, those unused for longest: one for the
 -    /// picture, and one for the picture between, if there is one more.
@@ -675,7 +694,7 @@ index 74c1ba2d1..2562ac1a7 100644
          let input = self.inputs.iter().position(Option::is_none)?;
          let mut free: Vec<_> = self
              .outputs
-@@ -86,38 +103,54 @@ impl Images {
+@@ -86,38 +105,60 @@ impl Images {
              })
              .collect();
          free.sort();
@@ -694,16 +713,20 @@ index 74c1ba2d1..2562ac1a7 100644
 +        self.inputs[input] = Some(now);
 +        for output in &batch.outputs {
 +            self.outputs[*output] = Use::Busy;
++        }
++        self.given.push_back(batch);
++    }
++
++    fn finished(&mut self, input: usize, batch: Batch, now: Instant) {
++        if let Some(since) = self.inputs[input].take() {
++            let took = now.saturating_duration_since(since).as_secs_f32();
++            // up at once, down slowly: what is finished too late is not seen
++            self.takes += (took - self.takes) * if took > self.takes { 0.3 } else { 0.02 };
          }
 -        match between {
 -            Some((between, wait)) => {
 -                self.show(between, now);
 -                self.follows = Some((output, now + wait));
-+        self.given.push_back(batch);
-+    }
-+
-+    fn finished(&mut self, input: usize, batch: Batch, now: Instant) {
-+        self.inputs[input] = None;
 +        let Batch { outputs, when } = batch;
 +        let times = match when {
 +            When::Now(step) => (0..outputs.len() as u32).map(|i| now + step * i).collect(),
@@ -711,6 +734,8 @@ index 74c1ba2d1..2562ac1a7 100644
 +        };
 +        // what is still waiting and would come after the first of these is older than it
 +        let first = times.first().copied().unwrap_or(now);
++        let ms = |a: Instant, b: Instant| a.saturating_duration_since(b).as_secs_f32() * 1000.0;
++        debug!(target: "auto_fsr_shown", pictures = outputs.len(), late_ms = ms(now, first), early_ms = ms(first, now), takes_ms = self.takes * 1000.0, "Auto FSR: step finished");
 +        while let Some((at, late)) = self.queue.pop_back() {
 +            if at < first {
 +                self.queue.push_back((at, late));
@@ -751,7 +776,7 @@ index 74c1ba2d1..2562ac1a7 100644
          if let Some((old, _)) = self.latest
              && old != output
          {
-@@ -142,8 +175,6 @@ struct Shared {
+@@ -142,8 +183,6 @@ struct Shared {
      socket: OwnedFd,
      phase: Mutex<Phase>,
      used: Mutex<Instant>,
@@ -760,7 +785,7 @@ index 74c1ba2d1..2562ac1a7 100644
  }
  
  impl Shared {
-@@ -203,7 +234,6 @@ impl Stream {
+@@ -203,7 +242,6 @@ impl Stream {
                  socket: ours,
                  phase: Mutex::new(Phase::Starting),
                  used: Mutex::new(Instant::now()),
@@ -768,7 +793,7 @@ index 74c1ba2d1..2562ac1a7 100644
              });
              let for_thread = shared.clone();
              std::thread::Builder::new().name("auto-fsr".into()).spawn(move || {
-@@ -249,23 +279,24 @@ impl Stream {
+@@ -249,23 +287,24 @@ impl Stream {
          self.shared.fail(reason);
      }
  
@@ -800,7 +825,7 @@ index 74c1ba2d1..2562ac1a7 100644
          elapsed: Option<Duration>,
          sharpness: f32,
          drawn: SyncPoint,
-@@ -276,26 +307,22 @@ impl Stream {
+@@ -276,32 +315,36 @@ impl Stream {
              let _ = drawn.wait();
          }
          if let Phase::Running(images) = &mut *self.shared.phase.lock().unwrap() {
@@ -833,7 +858,21 @@ index 74c1ba2d1..2562ac1a7 100644
                  images.latest.map(|(output, serial)| (images.dmabufs[INPUTS + output].clone(), serial))
              }
              _ => None,
-@@ -403,10 +430,8 @@ fn readable(socket: BorrowedFd<'_>, fence: Option<BorrowedFd<'_>>, patience: Dur
+         }
+     }
+ 
++    /// How long the upscaler takes from being handed a picture to the last one made of it.
++    pub fn takes(&self) -> Duration {
++        match &*self.shared.phase.lock().unwrap() {
++            Phase::Running(images) => Duration::from_secs_f32(images.takes),
++            _ => Duration::ZERO,
++        }
++    }
++
+     /// Milliseconds of GPU time per picture and megabytes FSR says it uses.
+     pub fn numbers(&self) -> (f32, u32) {
+         match &*self.shared.phase.lock().unwrap() {
+@@ -403,10 +446,8 @@ fn readable(socket: BorrowedFd<'_>, fence: Option<BorrowedFd<'_>>, patience: Dur
  /// A picture the GPU is still at.
  struct Coming {
      input: usize,
@@ -846,7 +885,7 @@ index 74c1ba2d1..2562ac1a7 100644
      since: Instant,
  }
  
-@@ -427,18 +452,17 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+@@ -427,18 +468,17 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
      loop {
          let mut patience = Duration::from_millis(250);
          if let Phase::Running(images) = &*shared.phase.lock().unwrap()
@@ -869,7 +908,7 @@ index 74c1ba2d1..2562ac1a7 100644
                  changed = true;
              }
              if changed {
-@@ -477,7 +501,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+@@ -477,7 +517,7 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
                          image(if i < INPUTS { config.source } else { config.target }, plane, fd, node)
                      })
                      .collect();
@@ -878,7 +917,7 @@ index 74c1ba2d1..2562ac1a7 100644
                      return Err("the upscaler did not share its images".into());
                  }
                  info!(source = ?config.source, target = ?config.target, pq = config.pq, memory_mib,
-@@ -487,24 +511,21 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+@@ -487,24 +527,22 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
                      *phase = Phase::Running(Images {
                          dmabufs,
                          inputs: [None; INPUTS],
@@ -890,6 +929,7 @@ index 74c1ba2d1..2562ac1a7 100644
 +                        queue: VecDeque::new(),
                          memory_mib,
                          gpu_ms: 0.0,
++                        takes: 0.0,
                      });
                  }
              }
@@ -911,7 +951,7 @@ index 74c1ba2d1..2562ac1a7 100644
                      }
                      if gpu_ms > 0.0 {
                          images.gpu_ms = if images.gpu_ms > 0.0 { images.gpu_ms * 0.9 + gpu_ms * 0.1 } else { gpu_ms };
-@@ -520,39 +541,46 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
+@@ -520,39 +558,47 @@ fn listen(shared: &Shared, config: Config, modifiers: &[u64], node: DrmNode, sta
  mod tests {
      use super::*;
  
@@ -928,6 +968,7 @@ index 74c1ba2d1..2562ac1a7 100644
 +            queue: VecDeque::new(),
              memory_mib: 0,
              gpu_ms: 0.0,
++            takes: 0.0,
          }
      }
  
@@ -966,7 +1007,7 @@ index 74c1ba2d1..2562ac1a7 100644
          }
      }
  
-@@ -561,19 +589,16 @@ mod tests {
+@@ -561,19 +607,16 @@ mod tests {
      fn the_real_picture_follows_the_one_between() {
          let start = Instant::now();
          let (whole, half) = (Duration::from_micros(8333), Duration::from_micros(4166));
@@ -990,7 +1031,7 @@ index 74c1ba2d1..2562ac1a7 100644
              assert_eq!(i.latest.unwrap().0, between);
              assert!(!i.follow(done + half / 2), "too early");
              assert!(i.follow(done + half));
-@@ -582,23 +607,65 @@ mod tests {
+@@ -582,23 +625,65 @@ mod tests {
          }
          // the game was faster than thought: the late picture is not shown after a newer one
          let now = start + whole * 300;
@@ -1064,7 +1105,7 @@ index 74c1ba2d1..2562ac1a7 100644
          }
          assert_eq!(i.free(now), None);
      }
-@@ -609,7 +676,7 @@ mod tests {
+@@ -609,7 +694,7 @@ mod tests {
          let Ok(node) = node else { return };
          // SAFETY: tests of this file that read these variables run in this one test
          unsafe { std::env::set_var("MESMERIZE_UPSCALER", "/usr/bin/false") };
