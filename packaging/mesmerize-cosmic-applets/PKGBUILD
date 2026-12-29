@@ -39,6 +39,8 @@ b2sums=('SKIP'
         'SKIP')
 
 prepare() {
+  # the build keeps its cargo cache in the build folder unless the builder set one (AUR builds set nothing)
+  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo-home}"
   cd cosmic-applets
   [[ $(git rev-parse HEAD) == "$_commit" ]] || { echo "tag $_tag is not $_commit" >&2; return 1; }
   git apply --check ../0001-app-list-window-previews-on-hover.patch

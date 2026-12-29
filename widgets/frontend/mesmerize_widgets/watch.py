@@ -20,6 +20,7 @@ gi.require_version('Gdk', '3.0')
 gi.require_version('GtkLayerShell', '0.1')
 from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell as Layer  # noqa: E402
 
+from . import panel  # noqa: E402
 from .feeds import Server  # noqa: E402
 from .model import Problem  # noqa: E402
 
@@ -208,9 +209,21 @@ def run(session):
     for key in ('font-name', 'text-scaling-factor') if look else ():
         look.connect(f'changed::{key}', lambda *_: (server.refresh(), show(False)))
         look.get_value(key)         # only keys that were read are reported
+    def fit_panel():
+        """The top panel's size follows the narrowest screen (panel.py). A file that cannot be written is said, not fatal."""
+        try:
+            panel.fit(display)
+        except OSError as error:
+            print(f'the panel size was not changed: {error}', file=sys.stderr, flush=True)
+        return GLib.SOURCE_REMOVE
+
+    def screens_changed():
+        room.look()
+        return fit_panel()
+
     display.connect('monitor-added', came)
     for change in ('monitor-added', 'monitor-removed'):
-        display.connect(change, lambda *_: GLib.idle_add(lambda: (room.look(), GLib.SOURCE_REMOVE)[1]))
+        display.connect(change, lambda *_: GLib.idle_add(screens_changed))
     display.connect('closed', lambda *_: loop.quit())
     GLib.child_watch_add(GLib.PRIORITY_DEFAULT, eww.pid, ended)
     for number in (signal.SIGTERM, signal.SIGINT):
@@ -219,6 +232,7 @@ def run(session):
     GLib.timeout_add(int(1000 * BEAT), beat)
     first = GLib.timeout_add(700, late)       # a compositor that never says how much room there is
     room = Room(os.path.join(session.runtime, 'room.json'), settle)
+    fit_panel()
     loop.run()
     faulthandler.cancel_dump_traceback_later()
     server.close()
