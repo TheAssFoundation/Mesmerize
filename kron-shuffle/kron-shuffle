@@ -21,6 +21,7 @@ from pathlib import Path
 CONFIG = Path.home() / ".config/kron-shuffle/config.json"
 SHIPPED = Path("/usr/share/mesmerize/videos")
 MOST = 999
+LEAD = 0.1  # seconds from here until the next video is asked for and has its first picture
 
 BUS = "io.github.franz_net.CosmicExtFlux1"
 OBJECT = "/io/github/franz_net/CosmicExtFlux"
@@ -99,6 +100,17 @@ def flux(method, *args):
         check=True, timeout=15
     )
 
+def early():
+    """How long before a video's end the next one is given to Flux: both play during the cross-fade, and it is over when
+    the old one is. A Flux that does not say how long it fades gets the next video at the end, as ever."""
+    try:
+        answer = subprocess.run(["busctl", "--user", "get-property", BUS, OBJECT, INTERFACE, "Crossfade"],
+                                check=True, timeout=5, capture_output=True, text=True).stdout.split()
+        return min(int(answer[1]), 10000) / 1000 + LEAD if answer[0] == "u" and answer[1] != "0" else 0.0
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0.0
+
+
 def duration(path):
     result = subprocess.check_output(
         ["ffprobe", "-v", "error",
@@ -138,7 +150,7 @@ def main():
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         print(f"Going on: {previous} ({left:.1f}s left)", flush=True)
-        wake.wait(max(2.0, left))
+        wake.wait(max(2.0, left - early()))
         wake.clear()
 
     while True:
@@ -159,8 +171,15 @@ def main():
             flux("SetSource", "s", str(path))
             previous = path
             # Flux plays it over and over by itself; the number is read again each time, it may have been changed
-            while not wake.wait(max(2.0, seconds)) and (times := times + 1) < plays(path, read(CONFIG)):
-                pass
+            since = time.monotonic()
+            while True:
+                # the last time round ends early, and how much is asked again too
+                end = since + seconds * (times + 1) - (early() if times + 1 >= plays(path, read(CONFIG)) else 0)
+                if wake.wait(max(2.0 if times == 0 else 0.0, end - time.monotonic())):
+                    break
+                times += 1
+                if times >= plays(path, read(CONFIG)):
+                    break
             wake.clear()
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             print(f"Playback error: {path}: {error}", flush=True)

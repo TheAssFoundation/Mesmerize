@@ -1,7 +1,7 @@
 # Videos made for the Mesmerize desktop (videos/) and Kron Shuffle, which hands Flux one after the other (kron-shuffle/).
 # The films are not in git: MESMERIZE_VIDEOS names the folder with silk.mp4 and so on, made by videos/render.py.
 pkgname=mesmerize-videos
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc='Mesmerize: six looping 4K wallpaper videos, and Kron Shuffle to play them'
 arch=('any')

@@ -1,7 +1,7 @@
 # mesmerize-cosmic-ext-flux
 
 Flux (video wallpapers for COSMIC) by franz-net, GPL-3.0-only: https://github.com/franz-net/cosmic-ext-flux
-Built from upstream commit cc9897d with eight patches of ours (cross-fade at upstream's 0.5 s since pkgrel 4).
+Built from upstream commit cc9897d with nine patches of ours.
 
 `0001-…patch` (written with AI assistance; offered upstream: https://github.com/franz-net/cosmic-ext-flux/issues/28):
 
@@ -53,6 +53,18 @@ followed by the first one on time (17 ms at 60 pictures a second; it was 25 to 3
 `0008-…patch` (pkgrel 12, written with AI assistance, not offered yet): the graphics card turns the pictures into the display's colours
 and the compositor reads them there. 4K 60 with 10 bits: 95 % of a processor thread and 17 pictures a second before, 1.5 % and 60 now.
 Without VA-API the processor does it on four threads.
+
+`0009-…patch` (pkgrel 13, written with AI assistance, not offered yet):
+
+- A cross-fade of two playing videos. The next one gets ready beside the one that plays; then both play, and the compositor makes the
+  old one, on top, transparent. No picture is copied or mixed by the processor. Kron Shuffle gives Flux the next video early, so that
+  the old one is at its end when the fade is.
+- The popup has a switch and a length from 0 to 2 seconds. D-Bus: `SetCrossfade` (milliseconds, 0 is off), property `Crossfade`.
+- Mends pkgrel 12, whose fades were sheared at widths the graphics card does not like (2743, which is 4K at 140 %).
+
+`0010-…patch` (pkgrel 14, written with AI assistance, not offered yet): the popup's sliders are wide enough to be used.
+
+Tests: `tests/matrix.sh` (1080p and 4K, each at 100 % and 200 %, and 4K at 140 %; look at sheet.jpg), `tests/hard.sh`.
 
 Build: `bash scripts/build-package.sh mesmerize-cosmic-ext-flux` (runs the daemon's tests).
 

@@ -1,0 +1,2078 @@
+From 2efde77aa83ad53e1740afaec7ee3453b00c502f Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:42:30 -0500
+Subject: [PATCH] A cross-fade of two playing videos, with a switch and a
+ length
+
+The next video is made ready on threads of its own while the current one plays on. Then both play, the old one over the
+new one, and the compositor makes the old one transparent (wp_alpha_modifier_v1). Before, a still picture of the old
+video was faded, on the processor. The applet has a switch and a length of 0 to 2 seconds; D-Bus: SetCrossfade, Crossfade.
+
+Rows of a picture that came from the graphics card were read without the gap the card leaves after each: at widths like
+2743 the picture was sheared for the length of a fade.
+
+Each change of video added another round of frame callbacks per picture; there is one now.
+
+Assisted-by: Claude
+---
+ applet/i18n/en/cosmic-ext-applet-flux.ftl |   2 +
+ applet/i18n/fr/cosmic-ext-applet-flux.ftl |   2 +
+ applet/src/app.rs                         |  35 +-
+ applet/src/config.rs                      |   5 +
+ applet/src/dbus_client.rs                 |   2 +
+ daemon/src/card.rs                        | 143 +++-
+ daemon/src/change.rs                      | 173 +++++
+ daemon/src/dbus.rs                        |  15 +
+ daemon/src/decoder.rs                     |  95 ++-
+ daemon/src/main.rs                        |   6 +
+ daemon/src/wayland.rs                     | 884 ++++++++++------------
+ 11 files changed, 795 insertions(+), 567 deletions(-)
+ create mode 100644 daemon/src/change.rs
+
+diff --git a/applet/i18n/en/cosmic-ext-applet-flux.ftl b/applet/i18n/en/cosmic-ext-applet-flux.ftl
+index 5165a5f..958d013 100644
+--- a/applet/i18n/en/cosmic-ext-applet-flux.ftl
++++ b/applet/i18n/en/cosmic-ext-applet-flux.ftl
+@@ -20,3 +20,5 @@ fps-auto = Auto FPS (match source)
+ error = Error
+ daemon-unavailable = Daemon not running
+ start-daemon = Start
++crossfade = Crossfade
++crossfade-length = Crossfade length
+diff --git a/applet/i18n/fr/cosmic-ext-applet-flux.ftl b/applet/i18n/fr/cosmic-ext-applet-flux.ftl
+index 49ff0bf..d3ac838 100644
+--- a/applet/i18n/fr/cosmic-ext-applet-flux.ftl
++++ b/applet/i18n/fr/cosmic-ext-applet-flux.ftl
+@@ -20,3 +20,5 @@ fps-auto = FPS auto (suivre la source)
+ error = Erreur
+ daemon-unavailable = Démon non exécuté
+ start-daemon = Démarrer
++crossfade = Fondu enchaîné
++crossfade-length = Durée du fondu
+diff --git a/applet/src/app.rs b/applet/src/app.rs
+index fae1264..503fc1e 100644
+--- a/applet/src/app.rs
++++ b/applet/src/app.rs
+@@ -12,6 +12,7 @@ use cosmic::widget;
+ use futures_util::SinkExt;
+ 
+ const APP_ID: &str = "io.github.franz_net.CosmicExtAppletFlux";
++const LONGEST_CROSSFADE_MS: u32 = 2000;
+ 
+ #[derive(Debug, Clone)]
+ pub enum Message {
+@@ -30,6 +31,8 @@ pub enum Message {
+     SetPauseOnMaximized(bool),
+     SetPauseOnSingleTile(bool),
+     SetPauseOnBattery(bool),
++    SetCrossfade(bool),
++    SetCrossfadeMs(u32),
+     UpdateConfig(Config),
+     DaemonState { playing: bool, error: Option<String>, cpu: f64, memory: f64, fps: f64, source_fps: f64 },
+     CommandSent,
+@@ -215,6 +218,19 @@ impl cosmic::Application for AppModel {
+             content = content.add(fps_row);
+         }
+ 
++        // Cross-fade from one video to the next, and right below it how long that takes
++        content = content.add(widget::settings::item(
++            fl!("crossfade"),
++            widget::toggler(self.config.crossfade).on_toggle(Message::SetCrossfade),
++        ));
++        if self.config.crossfade {
++            let ms = self.config.crossfade_ms.min(LONGEST_CROSSFADE_MS);
++            content = content.add(widget::settings::item(
++                format!("{} ({:.1} s)", fl!("crossfade-length"), f64::from(ms) / 1000.0),
++                widget::slider(0..=LONGEST_CROSSFADE_MS, ms, Message::SetCrossfadeMs).step(100u32),
++            ));
++        }
++
+         // Span mode toggle
+         let span_row = widget::settings::item(
+             fl!("span-mode"),
+@@ -369,7 +385,7 @@ impl cosmic::Application for AppModel {
+                                 // ceiling makes the popup overflow and the surface
+                                 // races on configure (xdg_surface
+                                 // unconfigured_buffer crash).
+-                                .max_height(900.0);
++                                .max_height(1000.0);
+                             popup_settings
+                         },
+                         Some(Box::new(|state: &AppModel| {
+@@ -526,6 +542,16 @@ impl cosmic::Application for AppModel {
+                     |_| cosmic::Action::App(Message::CommandSent),
+                 );
+             }
++            Message::SetCrossfade(enabled) => {
++                self.config.crossfade = enabled;
++                self.save_config();
++                return self.send_crossfade();
++            }
++            Message::SetCrossfadeMs(ms) => {
++                self.config.crossfade_ms = ms.min(LONGEST_CROSSFADE_MS);
++                self.save_config();
++                return self.send_crossfade();
++            }
+             Message::SetPauseOnFullscreen(enabled) => {
+                 self.config.pause_on_fullscreen = enabled;
+                 self.save_config();
+@@ -568,6 +594,11 @@ impl cosmic::Application for AppModel {
+ }
+ 
+ impl AppModel {
++    fn send_crossfade(&self) -> Task<cosmic::Action<Message>> {
++        let ms = if self.config.crossfade { self.config.crossfade_ms } else { 0 };
++        Task::perform(send_command(DaemonCommand::SetCrossfade(ms)), |_| cosmic::Action::App(Message::CommandSent))
++    }
++
+     fn save_config(&self) {
+         if let Ok(ctx) = cosmic_config::Config::new(APP_ID, Config::VERSION) {
+             if let Err(e) = self.config.write_entry(&ctx) {
+@@ -626,6 +657,7 @@ enum DaemonCommand {
+     SetPauseOnMaximized(bool),
+     SetPauseOnSingleTile(bool),
+     SetPauseOnBattery(bool),
++    SetCrossfade(u32),
+ }
+ 
+ async fn send_command(cmd: DaemonCommand) -> Result<(), anyhow::Error> {
+@@ -641,6 +673,7 @@ async fn send_command(cmd: DaemonCommand) -> Result<(), anyhow::Error> {
+         DaemonCommand::SetPauseOnFullscreen(e) => proxy.set_pause_on_fullscreen(e).await?,
+         DaemonCommand::SetPauseOnMaximized(e) => proxy.set_pause_on_maximized(e).await?,
+         DaemonCommand::SetPauseOnSingleTile(e) => proxy.set_pause_on_single_tile(e).await?,
++        DaemonCommand::SetCrossfade(ms) => proxy.set_crossfade(ms).await?,
+         DaemonCommand::SetPauseOnBattery(e) => proxy.set_pause_on_battery(e).await?,
+     }
+     Ok(())
+diff --git a/applet/src/config.rs b/applet/src/config.rs
+index 9261064..7535747 100644
+--- a/applet/src/config.rs
++++ b/applet/src/config.rs
+@@ -15,6 +15,9 @@ pub struct Config {
+     pub pause_on_maximized: bool,
+     pub pause_on_single_tile: bool,
+     pub pause_on_battery: bool,
++    pub crossfade: bool,
++    /// Length in milliseconds, kept while the cross-fade is off.
++    pub crossfade_ms: u32,
+ }
+ 
+ impl Default for Config {
+@@ -28,6 +31,8 @@ impl Default for Config {
+             pause_on_fullscreen: true, // pause when an app is fullscreen (issue #13)
+             pause_on_maximized: false, // also pause when an app is maximized (opt-in)
+             pause_on_single_tile: true, // with tiling on: pause while one window has the screen to itself
++            crossfade: true,
++            crossfade_ms: 500,
+             pause_on_battery: false, // pause on battery power (opt-in, issue #1)
+         }
+     }
+diff --git a/applet/src/dbus_client.rs b/applet/src/dbus_client.rs
+index 1d12fc9..58f5e4d 100644
+--- a/applet/src/dbus_client.rs
++++ b/applet/src/dbus_client.rs
+@@ -24,6 +24,8 @@ pub trait WallpaperDaemon {
+     async fn set_pause_on_maximized(&self, enabled: bool) -> zbus::Result<()>;
+     async fn set_pause_on_single_tile(&self, enabled: bool) -> zbus::Result<()>;
+     async fn set_pause_on_battery(&self, enabled: bool) -> zbus::Result<()>;
++    /// Milliseconds, 0: off.
++    async fn set_crossfade(&self, milliseconds: u32) -> zbus::Result<()>;
+     /// Returns (playing, error, cpu, memory, fps, source_fps) in a single D-Bus call.
+     async fn get_state(&self) -> zbus::Result<(bool, String, f64, f64, f64, f64)>;
+     // Properties are defined here for proxy generation but polling code uses
+diff --git a/daemon/src/card.rs b/daemon/src/card.rs
+index fa1d084..485a5c5 100644
+--- a/daemon/src/card.rs
++++ b/daemon/src/card.rs
+@@ -8,6 +8,7 @@ use gstreamer::prelude::*;
+ use gstreamer_allocators as gst_allocators;
+ use gstreamer_app as gst_app;
+ use gstreamer_video as gst_video;
++use gstreamer_video::prelude::*;
+ use smithay_client_toolkit::{
+     dmabuf::{DmabufFeedback, DmabufState},
+     reexports::protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+@@ -59,6 +60,23 @@ pub struct CardFrame {
+     connection: Option<gst::Context>,
+     pub width: u32,
+     pub height: u32,
++    /// Which decoder it comes from.
++    decoder: u64,
++}
++
++/// The picture in memory with its rows directly after each other. Where the rows are in the buffer is the converter's
++/// choice: the card puts a gap after each unless the width suits it (3840 does, 2743 does not).
++pub fn copy_pixels(sample: &gst::SampleRef, pixels: &mut Vec<u8>) -> Option<()> {
++    let info = gst_video::VideoInfo::from_caps(sample.caps()?).ok()?;
++    let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(sample.buffer()?, &info).ok()?;
++    let row = info.width() as usize * 4;
++    let stride = usize::try_from(*frame.plane_stride().first()?).ok()?;
++    pixels.clear();
++    pixels.reserve(row * info.height() as usize);
++    for line in frame.plane_data(0).ok()?.chunks(stride).take(info.height() as usize) {
++        pixels.extend_from_slice(line.get(..row)?);
++    }
++    (pixels.len() == row * info.height() as usize).then_some(())
+ }
+ 
+ /// `XR24:0x0200000000082305`, or `XR24` alone for rows that simply follow each other.
+@@ -75,14 +93,14 @@ fn drm_format_name(format: u32, modifier: u64) -> String {
+ 
+ impl CardFrame {
+     /// `None`: the sample is an ordinary picture in memory.
+-    pub fn new(sample: &gst::Sample, decoder: &gst::Element) -> Option<Self> {
++    pub fn new(sample: &gst::Sample, converter: &gst::Element, decoder: u64) -> Option<Self> {
+         let caps = sample.caps()?;
+         if !caps.features(0)?.contains("memory:DMABuf") {
+             return None;
+         }
+         let structure = caps.structure(0)?;
+         let size = |name| structure.get::<i32>(name).ok().and_then(|n| u32::try_from(n).ok());
+-        Some(CardFrame { width: size("width")?, height: size("height")?, connection: decoder.parent().and_downcast::<gst::Element>().and_then(|pipeline| pipeline.context("gst.va.display.handle")), sample: sample.clone() })
++        Some(CardFrame { width: size("width")?, height: size("height")?, decoder, connection: converter.parent().and_downcast::<gst::Element>().and_then(|pipeline| pipeline.context("gst.va.display.handle")), sample: sample.clone() })
+     }
+ 
+     fn format(&self) -> Option<(u32, u64)> {
+@@ -139,7 +157,9 @@ impl CardFrame {
+             pipeline.set_state(gst::State::Playing).ok()?;
+             source.push_buffer(self.sample.buffer_owned()?).ok()?;
+             let sample = sink.try_pull_sample(gst::ClockTime::from_mseconds(500))?;
+-            sample.buffer()?.map_readable().ok().map(|map| map.to_vec())
++            let mut pixels = Vec::new();
++            copy_pixels(&sample, &mut pixels)?;
++            Some(pixels)
+         })();
+         let _ = pipeline.set_state(gst::State::Null);
+         if pixels.is_none() {
+@@ -169,13 +189,26 @@ pub fn shared_caps(converter: &gst::Caps, compositor: &[(u32, u64)]) -> Option<g
+     })
+ }
+ 
++/// Format, layout and size.
++type Kind = (u32, u64, u32, u32);
++
++pub enum Handle {
++    Ready(WlBuffer),
++    /// The compositor is asked; `created` or `failed` follows.
++    Wait,
++    Refused,
++}
++
+ /// The compositor's side: its handles for the decoder's few pieces of memory, each made once.
+ pub struct CardBuffers {
+     pub state: DmabufState,
+     formats: Vec<(u32, u64)>,
+-    known: HashMap<u64, WlBuffer>,
+-    /// Being made: which request, for which memory.
+-    creating: Option<(ZwpLinuxBufferParamsV1, u64)>,
++    /// By memory: which decoder it belongs to, and the handle.
++    known: HashMap<u64, (u64, WlBuffer)>,
++    /// Being made: which request, for which memory of which decoder, and its kind.
++    creating: Option<(ZwpLinuxBufferParamsV1, u64, u64, Kind)>,
++    /// Kinds of picture the compositor has taken before. Handles for more of them need no waiting for its answer.
++    proven: Vec<Kind>,
+     /// What the compositor may still read, with the picture that must not be overwritten until it says so.
+     shown: Vec<(WlBuffer, CardFrame)>,
+     /// A handle could not be made: pictures go through memory from then on.
+@@ -184,7 +217,7 @@ pub struct CardBuffers {
+ 
+ impl CardBuffers {
+     pub fn new(state: DmabufState) -> Self {
+-        CardBuffers { state, formats: Vec::new(), known: HashMap::new(), creating: None, shown: Vec::new(), refused: false }
++        CardBuffers { state, formats: Vec::new(), known: HashMap::new(), creating: None, proven: Vec::new(), shown: Vec::new(), refused: false }
+     }
+ 
+     pub fn feedback(&mut self, feedback: &DmabufFeedback) {
+@@ -202,38 +235,56 @@ impl CardBuffers {
+         }
+     }
+ 
+-    pub fn is_creating(&self) -> bool {
+-        self.creating.is_some()
+-    }
+-
+-    pub fn get(&self, frame: &CardFrame) -> Option<WlBuffer> {
+-        self.known.get(&frame.id()?).cloned()
+-    }
+-
+-    /// Ask for a handle; the answer comes as `created` or `failed`. `false`: it cannot even be asked for.
+-    pub fn create<D>(&mut self, frame: &CardFrame, qh: &QueueHandle<D>) -> bool
++    /// The compositor's handle for this picture.
++    pub fn handle<D>(&mut self, frame: &CardFrame, qh: &QueueHandle<D>) -> Handle
+     where
+-        D: wayland_client::Dispatch<ZwpLinuxBufferParamsV1, smithay_client_toolkit::globals::GlobalData> + 'static,
++        D: wayland_client::Dispatch<ZwpLinuxBufferParamsV1, smithay_client_toolkit::globals::GlobalData>
++            + wayland_client::Dispatch<WlBuffer, smithay_client_toolkit::dmabuf::DmaBufferData>
++            + 'static,
+     {
++        let Some(id) = frame.id().filter(|_| !self.refused) else {
++            return Handle::Refused;
++        };
++        if let Some((_, buffer)) = self.known.get(&id).filter(|(decoder, _)| *decoder == frame.decoder) {
++            return Handle::Ready(buffer.clone());
++        }
++        if self.creating.is_some() {
++            return Handle::Wait;
++        }
+         let request = || {
+-            let ((format, modifier), planes, id) = (frame.format()?, frame.planes()?, frame.id()?);
++            let ((format, modifier), planes) = (frame.format()?, frame.planes()?);
+             let params = self.state.create_params(qh).ok()?;
+             for (index, plane) in planes.iter().enumerate() {
+                 params.add(frame.fd(plane.memory)?, index as u32, plane.offset, plane.stride, modifier);
+             }
+-            Some((params.create(frame.width as i32, frame.height as i32, format, Flags::empty()), id))
++            Some((params, (format, modifier, frame.width, frame.height)))
+         };
+-        self.creating = request();
+-        self.refused |= self.creating.is_none();
+-        self.creating.is_some()
++        let Some((params, kind)) = request() else {
++            self.refused = true;
++            return Handle::Refused;
++        };
++        let (width, height) = (frame.width as i32, frame.height as i32);
++        if self.proven.contains(&kind) {
++            let (buffer, params) = params.create_immed(width, height, kind.0, Flags::empty(), qh);
++            params.destroy();
++            self.remember(id, frame.decoder, buffer.clone());
++            return Handle::Ready(buffer);
++        }
++        self.creating = Some((params.create(width, height, kind.0, Flags::empty()), id, frame.decoder, kind));
++        Handle::Wait
++    }
++
++    fn remember(&mut self, id: u64, decoder: u64, buffer: WlBuffer) {
++        if let Some((_, old)) = self.known.insert(id, (decoder, buffer)) {
++            self.destroy_unless_shown(old);
++        }
+     }
+ 
+     pub fn created(&mut self, params: &ZwpLinuxBufferParamsV1, buffer: WlBuffer) {
+         match self.creating.take() {
+-            Some((ours, id)) if ours == *params => {
+-                if let Some(old) = self.known.insert(id, buffer) {
+-                    self.destroy_unless_shown(old);
+-                }
++            Some((ours, id, decoder, kind)) if ours == *params => {
++                self.proven.push(kind);
++                self.remember(id, decoder, buffer);
+             }
+             other => {
+                 self.creating = other;
+@@ -258,7 +309,7 @@ impl CardBuffers {
+ 
+     pub fn released(&mut self, buffer: &WlBuffer) {
+         self.shown.retain(|(b, _)| b != buffer);
+-        if !self.known.values().any(|b| b == buffer) {
++        if !self.known.values().any(|(_, b)| b == buffer) {
+             buffer.destroy();
+         }
+     }
+@@ -269,10 +320,16 @@ impl CardBuffers {
+         }
+     }
+ 
+-    /// The decoder is another one, or no longer keeps its pictures on the card: its memory will not come again.
+-    pub fn forget(&mut self) {
+-        for (_, buffer) in std::mem::take(&mut self.known) {
+-            self.destroy_unless_shown(buffer);
++    /// This decoder is gone, or no longer keeps its pictures on the card: its memory will not come again.
++    pub fn forget(&mut self, decoder: u64) {
++        let gone: Vec<u64> = self.known.iter().filter(|(_, (d, _))| *d == decoder).map(|(id, _)| *id).collect();
++        if self.creating.as_ref().is_some_and(|(_, _, d, _)| *d == decoder) {
++            self.creating = None; // `created` then throws the handle away
++        }
++        for id in gone {
++            if let Some((_, buffer)) = self.known.remove(&id) {
++                self.destroy_unless_shown(buffer);
++            }
+         }
+     }
+ }
+@@ -312,4 +369,26 @@ mod tests {
+         assert_eq!(chosen(&[(xr, 7), (ar, MODIFIER_INVALID)]), None);
+         assert_eq!(chosen(&[]), None);
+     }
++
++    /// What sheared the cross-fade at 2743 pixels: rows with a gap after them were read as if there was none.
++    #[test]
++    fn rows_with_a_gap_are_put_together() {
++        gst::init().unwrap();
++        let caps = gst::Caps::from_str("video/x-raw,format=BGRA,width=3,height=2,framerate=1/1").unwrap();
++        let mut buffer = gst::Buffer::from_slice((0..32u8).collect::<Vec<_>>());
++        gst_video::VideoMeta::add_full(
++            buffer.get_mut().unwrap(),
++            gst_video::VideoFrameFlags::empty(),
++            gst_video::VideoFormat::Bgra,
++            3,
++            2,
++            &[0],
++            &[16],
++        )
++        .unwrap();
++        let sample = gst::Sample::builder().buffer(&buffer).caps(&caps).build();
++        let mut pixels = vec![9; 100];
++        copy_pixels(&sample, &mut pixels).unwrap();
++        assert_eq!(pixels, (0..12).chain(16..28).collect::<Vec<u8>>());
++    }
+ }
+diff --git a/daemon/src/change.rs b/daemon/src/change.rs
+new file mode 100644
+index 0000000..baf0980
+--- /dev/null
++++ b/daemon/src/change.rs
+@@ -0,0 +1,173 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! From one video to the next. The next one is made ready beside the one that plays, on threads of its own, down to its
++//! first picture. Then both play, and the old one, on top, becomes transparent. The compositor mixes them.
++
++use crate::card::Frame;
++use crate::decoder::{DecoderPipeline, Request};
++use crate::wayland::DirtyFlag;
++use anyhow::Result;
++use std::sync::{atomic::Ordering, mpsc, Arc, Mutex};
++use std::time::{Duration, Instant};
++
++/// The longest cross-fade that can be set.
++pub const LONGEST_FADE_MS: u32 = 2000;
++pub const DEFAULT_FADE_MS: u32 = 500;
++/// A source that has not shown a picture after this time will not.
++const PATIENCE: Duration = Duration::from_secs(15);
++
++/// A video with the place its newest picture is put in.
++pub struct Track {
++    pub pipeline: Option<DecoderPipeline>,
++    pub frames: Arc<Mutex<Option<Frame>>>,
++    pub dirty: DirtyFlag,
++    pub software: bool,
++}
++
++/// Ending a video waits for its threads, some milliseconds: not on the thread that draws.
++pub fn retire<T: Send + 'static>(old: T) {
++    std::thread::spawn(move || drop(old));
++}
++
++/// The next video, getting ready.
++pub struct Incoming {
++    pub request: Request,
++    /// What played before, to be named again if this one cannot be played.
++    pub before: String,
++    made: mpsc::Receiver<Result<Track>>,
++    track: Option<Track>,
++    since: Instant,
++}
++
++pub enum Progress {
++    Waiting,
++    /// The first picture is there; the video stands still on it.
++    Ready,
++    Failed { message: String, on_card: bool },
++}
++
++impl Incoming {
++    pub fn new(mut request: Request, before: String) -> Self {
++        // A GIF says it can start somewhere, and then its position is wrong. It is just held at its beginning.
++        let gif = request.path.to_ascii_lowercase().ends_with(".gif");
++        request.start = (!gif).then_some(Duration::ZERO);
++        let (sender, made) = mpsc::channel();
++        let wanted = request.clone();
++        std::thread::spawn(move || {
++            let (frames, dirty) = (Arc::default(), DirtyFlag::default());
++            let track = DecoderPipeline::new(&wanted, Arc::clone(&frames), Arc::clone(&dirty)).map(|pipeline| {
++                if wanted.start.is_none() {
++                    pipeline.pause();
++                }
++                Track { pipeline: Some(pipeline), frames, dirty, software: wanted.software }
++            });
++            let _ = sender.send(track);
++        });
++        Incoming { request, before, made, track: None, since: Instant::now() }
++    }
++
++    pub fn progress(&mut self) -> Progress {
++        let failed = |message: String, on_card| Progress::Failed { message, on_card };
++        if self.track.is_none() {
++            match self.made.try_recv() {
++                Ok(Ok(track)) => self.track = Some(track),
++                Ok(Err(e)) => return failed(e.to_string(), false),
++                Err(mpsc::TryRecvError::Empty) => return Progress::Waiting,
++                Err(mpsc::TryRecvError::Disconnected) => return failed("The decoder could not be started".into(), false),
++            }
++        }
++        let Some((track, pipeline)) = self.track.as_ref().and_then(|t| Some((t, t.pipeline.as_ref()?))) else {
++            return Progress::Waiting;
++        };
++        if pipeline.has_error() {
++            return failed(pipeline.error_message().unwrap_or_default(), pipeline.uses_card());
++        }
++        if track.dirty.load(Ordering::Acquire) {
++            return Progress::Ready;
++        }
++        if self.since.elapsed() > PATIENCE {
++            return failed("The source shows no picture".into(), false);
++        }
++        Progress::Waiting
++    }
++
++    pub fn into_track(self) -> Option<Track> {
++        self.track
++    }
++}
++
++/// Two videos at once: the old one lies over the new one and fades away.
++pub struct Fade {
++    pub old: Track,
++    start: Instant,
++    length: Duration,
++    halted: Option<Instant>,
++}
++
++impl Fade {
++    pub fn new(old: Track, length_ms: u32) -> Self {
++        Fade { old, start: Instant::now(), length: Duration::from_millis(length_ms.into()), halted: None }
++    }
++
++    /// How much of the old video still covers the new one. `None`: nothing, the change is done.
++    pub fn cover(&self) -> Option<f64> {
++        let now = self.halted.unwrap_or_else(Instant::now);
++        cover_after(now.saturating_duration_since(self.start), self.length)
++    }
++
++    pub fn halt(&mut self, halt: bool) {
++        if halt {
++            self.halted.get_or_insert_with(Instant::now);
++        } else if let Some(at) = self.halted.take() {
++            self.start += at.elapsed();
++        }
++        if let Some(pipeline) = &self.old.pipeline {
++            if halt { pipeline.pause() } else { pipeline.play() }
++        }
++    }
++}
++
++/// Nearly all. Were the old video fully opaque, the new one would count as hidden, a hidden surface is not asked for
++/// pictures, and with a still desktop nothing would ever wake it: the fade stood still at its first step.
++const NEARLY_ALL: f64 = 0.998;
++
++/// Eased: it begins and ends gently.
++fn cover_after(elapsed: Duration, length: Duration) -> Option<f64> {
++    if elapsed >= length {
++        return None;
++    }
++    let t = elapsed.as_secs_f64() / length.as_secs_f64();
++    Some((1.0 - t * t * (3.0 - 2.0 * t)).min(NEARLY_ALL))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_old_video_goes_from_all_to_nothing() {
++        let length = Duration::from_millis(800);
++        let at = |ms| cover_after(Duration::from_millis(ms), length);
++        assert_eq!(at(0), Some(NEARLY_ALL));
++        assert!((NEARLY_ALL as f32) < 1.0 && (1.0 - NEARLY_ALL) * 255.0 < 0.6);
++        assert!((at(400).unwrap() - 0.5).abs() < 1e-9);
++        assert!(at(200).unwrap() > 0.75 && at(600).unwrap() < 0.25);
++        assert!((0..799).all(|ms| at(ms).unwrap() >= at(ms + 1).unwrap_or(0.0)));
++        assert_eq!(at(800), None);
++        assert_eq!(cover_after(Duration::ZERO, Duration::ZERO), None);
++    }
++
++    #[test]
++    fn a_paused_fade_goes_on_where_it_was() {
++        let old = Track { pipeline: None, frames: Arc::default(), dirty: DirtyFlag::default(), software: false };
++        let mut fade = Fade::new(old, 60);
++        fade.halt(true);
++        let before = fade.cover().unwrap();
++        std::thread::sleep(Duration::from_millis(90));
++        assert_eq!(fade.cover(), Some(before));
++        fade.halt(false);
++        assert!(fade.cover().is_some());
++        std::thread::sleep(Duration::from_millis(70));
++        assert_eq!(fade.cover(), None);
++    }
++}
+diff --git a/daemon/src/dbus.rs b/daemon/src/dbus.rs
+index cad64f9..66277a7 100644
+--- a/daemon/src/dbus.rs
++++ b/daemon/src/dbus.rs
+@@ -122,6 +122,15 @@ impl WallpaperInterface {
+             .map_err(|_| zbus::fdo::Error::Failed("Command queue full".to_string()))
+     }
+ 
++    /// Length of the cross-fade from one video to the next, in milliseconds, up to 2000. 0: off.
++    async fn set_crossfade(&self, milliseconds: u32) -> zbus::fdo::Result<()> {
++        if milliseconds > crate::change::LONGEST_FADE_MS {
++            return Err(zbus::fdo::Error::InvalidArgs("The cross-fade is 0 (off) to 2000 milliseconds long".to_string()));
++        }
++        self.command_tx
++            .try_send(Command::SetCrossfade(milliseconds))
++            .map_err(|_| zbus::fdo::Error::Failed("Command queue full".to_string()))
++    }
+ 
+     /// Returns all daemon state in a single D-Bus call: (playing, error, cpu, memory, fps, source_fps).
+     async fn get_state(&self) -> (bool, String, f64, f64, f64, f64) {
+@@ -200,6 +209,12 @@ impl WallpaperInterface {
+         self.state.lock().map(|s| s.fps_cap).unwrap_or(15)
+     }
+ 
++    /// What `SetCrossfade` set. A program that plays one video after the other gives the next one this much earlier.
++    #[zbus(property)]
++    async fn crossfade(&self) -> u32 {
++        self.state.lock().map(|s| s.crossfade_ms).unwrap_or(0)
++    }
++
+     #[zbus(property)]
+     async fn source_fps(&self) -> f64 {
+         self.state.lock().map(|s| s.source_fps as f64).unwrap_or(0.0)
+diff --git a/daemon/src/decoder.rs b/daemon/src/decoder.rs
+index d02e68d..1e3cf43 100644
+--- a/daemon/src/decoder.rs
++++ b/daemon/src/decoder.rs
+@@ -20,7 +20,25 @@ fn sized<F>(caps: gst::caps::Builder<F>, width: u32, height: u32) -> gst::caps::
+     caps.field("width", width as i32).field("height", height as i32)
+ }
+ 
++/// What to play, and how the pictures shall be.
++#[derive(Clone)]
++pub struct Request {
++    pub path: String,
++    pub width: u32,
++    pub height: u32,
++    /// 0: as many pictures as the source has.
++    pub fps_cap: u32,
++    /// Where to begin; the pipeline then waits on that picture until `play`.
++    pub start: Option<std::time::Duration>,
++    /// The graphics card is not asked to turn the frames into BGRA.
++    pub software: bool,
++    /// Layouts in which the compositor can read a picture on the card; none: the pictures come into memory.
++    pub formats: Vec<(u32, u64)>,
++}
++
+ pub struct DecoderPipeline {
++    /// No two have the same.
++    pub id: u64,
+     pipeline: gst::Pipeline,
+     /// The graphics card's converter, if it is used, the filter that says what comes out of it, and what that is.
+     on_card: Option<gst::Element>,
+@@ -36,21 +54,22 @@ pub struct DecoderPipeline {
+     position: Arc<AtomicU64>,
+ }
+ 
++fn caps_on_card(converter: &gst::Element, formats: &[(u32, u64)], (width, height): (u32, u32)) -> Option<gst::Caps> {
++    let mut caps = crate::card::shared_caps(&converter.pad_template("src")?.caps().clone(), formats)?;
++    caps.make_mut().set("width", width as i32);
++    caps.make_mut().set("height", height as i32);
++    Some(caps)
++}
++
+ impl DecoderPipeline {
+     /// Build a GStreamer pipeline that decodes `path` into BGRA frames
+     /// scaled to `width x height`, writing each frame into `frame_buffer`.
+     /// Audio tracks are ignored — a live wallpaper should not produce sound.
+-    /// `software`: the graphics card is not asked to turn the frames into BGRA.
+-    pub fn new(
+-        path: &str,
+-        frame_buffer: Arc<Mutex<Option<Frame>>>,
+-        frame_dirty: crate::wayland::DirtyFlag,
+-        width: u32,
+-        height: u32,
+-        fps_cap: u32,
+-        start: Option<std::time::Duration>,
+-        software: bool,
+-    ) -> Result<Self> {
++    pub fn new(request: &Request, frame_buffer: Arc<Mutex<Option<Frame>>>, frame_dirty: crate::wayland::DirtyFlag) -> Result<Self> {
++        static NEXT: AtomicU64 = AtomicU64::new(1);
++        let id = NEXT.fetch_add(1, Ordering::Relaxed);
++        let Request { path, width, height, fps_cap, start, software, formats } = request;
++        let (path, width, height, fps_cap, start) = (path.as_str(), *width, *height, *fps_cap, *start);
+         // Validate that path points to a regular file (not a FIFO, device, symlink to /proc, etc.)
+         let metadata = std::fs::metadata(path)
+             .map_err(|e| anyhow!("Cannot access source file '{path}': {e}"))?;
+@@ -97,7 +116,7 @@ impl DecoderPipeline {
+             .build()
+             .map_err(|e| anyhow!("Failed to create videoconvert: {e}"))?;
+ 
+-        let on_card = if software { None } else { gst::ElementFactory::make("vapostproc").build().ok() };
++        let on_card = if *software { None } else { gst::ElementFactory::make("vapostproc").build().ok() };
+         let mut converter = vec![videoconvert];
+         if let Some(vapostproc) = &on_card {
+             converter.push(vapostproc.clone());
+@@ -116,8 +135,10 @@ impl DecoderPipeline {
+         }
+ 
+         let in_memory = sized(gst::Caps::builder("video/x-raw").field("format", "BGRA"), width, height).build();
++        let shared = on_card.as_ref().filter(|_| !formats.is_empty()).and_then(|card| caps_on_card(card, formats, (width, height)));
++        let keeps_on_card = shared.is_some();
+         let picture_caps = gst::ElementFactory::make("capsfilter")
+-            .property("caps", &in_memory)
++            .property("caps", shared.as_ref().unwrap_or(&in_memory))
+             .build()
+             .map_err(|e| anyhow!("Failed to create format capsfilter: {e}"))?;
+ 
+@@ -197,19 +218,16 @@ impl DecoderPipeline {
+                     return Ok(gst::FlowSuccess::Ok);
+                 }
+                 let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
+-                if let Some(frame) = sample_source.as_ref().and_then(|card| CardFrame::new(&sample, card)) {
++                if let Some(frame) = sample_source.as_ref().and_then(|card| CardFrame::new(&sample, card, id)) {
+                     *frame_buffer.lock().map_err(|_| gst::FlowError::Error)? = Some(Frame::Card(frame));
+                 } else {
+-                    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
+                     let mut fb = frame_buffer.lock().map_err(|_| gst::FlowError::Error)?;
+-                    match fb.as_mut() {
+-                        Some(Frame::Memory(existing)) if existing.len() == map.len() => {
+-                            existing.copy_from_slice(&map);
+-                        }
+-                        _ => {
+-                            *fb = Some(Frame::Memory(map.to_vec()));
+-                        }
+-                    }
++                    let mut pixels = match fb.take() {
++                        Some(Frame::Memory(existing)) => existing,
++                        _ => Vec::new(),
++                    };
++                    crate::card::copy_pixels(&sample, &mut pixels).ok_or(gst::FlowError::Error)?;
++                    *fb = Some(Frame::Memory(pixels));
+                 }
+                 let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
+                 if let (Some(segment), Some(pts)) = (segment, buffer.pts())
+@@ -245,6 +263,7 @@ impl DecoderPipeline {
+ 
+         if let Some(start) = start {
+             let pipeline = pipeline.clone();
++            let shutdown = Arc::clone(&shutdown);
+             std::thread::spawn(move || {
+                 // paused, it decodes up to the first frame; from there it can be told where to go
+                 let ready = pipeline.set_state(gst::State::Paused).is_ok()
+@@ -252,10 +271,14 @@ impl DecoderPipeline {
+                 there.store(true, Ordering::Release);
+                 let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE | gst::SeekFlags::SEGMENT;
+                 let start = gst::ClockTime::from_nseconds(start.as_nanos() as u64);
+-                if !ready || pipeline.seek_simple(flags, start).is_err() {
++                if (!ready || pipeline.seek_simple(flags, start).is_err()) && !shutdown.load(Ordering::Acquire) {
+                     tracing::warn!("Cannot go on at {start}, playing from the beginning");
+                     let _ = pipeline.seek_simple(gst::SeekFlags::FLUSH, gst::ClockTime::ZERO);
+                 }
++                // no longer wanted, and stopped before it was ready: what was started here must not stay
++                if shutdown.load(Ordering::Acquire) {
++                    let _ = pipeline.set_state(gst::State::Null);
++                }
+             });
+         }
+ 
+@@ -321,12 +344,13 @@ impl DecoderPipeline {
+         });
+ 
+         Ok(Self {
++            id,
+             pipeline,
+             on_card,
+             picture_caps,
+             in_memory,
+             size: (width, height),
+-            keeps_on_card: false,
++            keeps_on_card,
+             has_error,
+             error_message,
+             source_fps,
+@@ -343,14 +367,10 @@ impl DecoderPipeline {
+     /// Leave the frames on the graphics card, in a layout that is in `formats`, or bring them into memory (`None`).
+     /// Returns whether that changed; a frame or two of the other kind may still come.
+     pub fn keep_on_card(&mut self, formats: Option<&[(u32, u64)]>) -> bool {
+-        let caps = formats.zip(self.on_card.as_ref()).and_then(|(formats, converter)| {
+-            let caps = crate::card::shared_caps(&converter.pad_template("src")?.caps().clone(), formats)?;
+-            let (width, height) = self.size;
+-            let mut caps = caps;
+-            caps.make_mut().set("width", width as i32);
+-            caps.make_mut().set("height", height as i32);
+-            Some(caps)
+-        });
++        if formats.is_some() == self.keeps_on_card {
++            return false;
++        }
++        let caps = formats.zip(self.on_card.as_ref()).and_then(|(formats, converter)| caps_on_card(converter, formats, self.size));
+         if caps.is_some() == self.keeps_on_card {
+             return false;
+         }
+@@ -400,7 +420,7 @@ impl DecoderPipeline {
+ 
+ impl Drop for DecoderPipeline {
+     fn drop(&mut self) {
+-        self.shutdown.store(true, Ordering::Relaxed);
++        self.shutdown.store(true, Ordering::Release);
+         let _ = self.pipeline.set_state(gst::State::Null);
+     }
+ }
+@@ -417,7 +437,12 @@ mod tests {
+         gst::init().unwrap();
+         let path = std::env::var("FLUX_TEST_VIDEO").expect("FLUX_TEST_VIDEO");
+         let dirty = Arc::new(AtomicBool::new(false));
+-        let p = DecoderPipeline::new(&path, Arc::default(), dirty.clone(), 640, 360, 0, None, false).unwrap();
++        let p = DecoderPipeline::new(
++            &Request { path, width: 640, height: 360, fps_cap: 0, start: None, software: false, formats: Vec::new() },
++            Arc::default(),
++            dirty.clone(),
++        )
++        .unwrap();
+         p.play();
+         let start = Instant::now();
+         let (mut last, mut at, mut turns, mut worst, mut worst_at_turn) =
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index cb48884..cd0bde0 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -2,6 +2,7 @@
+ 
+ mod battery;
+ mod card;
++mod change;
+ mod cover;
+ mod dbus;
+ mod decoder;
+@@ -52,6 +53,7 @@ fn main() -> Result<()> {
+         fps: 0.0,
+         fps_cap: 0,
+         source_fps: 0.0,
++        crossfade_ms: change::DEFAULT_FADE_MS,
+     }));
+ 
+     // Bounded channel prevents D-Bus flood from exhausting memory
+@@ -117,6 +119,10 @@ fn restore_from_config(tx: &std::sync::mpsc::SyncSender<Command>, has_source: bo
+     let pause_on_battery = read_config_bool(&config_dir, "pause_on_battery").unwrap_or(false);
+     let _ = tx.send(Command::SetPauseOnBattery(pause_on_battery));
+ 
++    let crossfade = read_config_bool(&config_dir, "crossfade").unwrap_or(true);
++    let length = read_config_u32(&config_dir, "crossfade_ms").unwrap_or(change::DEFAULT_FADE_MS);
++    let _ = tx.send(Command::SetCrossfade(if crossfade { length } else { 0 }));
++
+     if has_source {
+         return;
+     }
+diff --git a/daemon/src/wayland.rs b/daemon/src/wayland.rs
+index 3a44f9c..7edef60 100644
+--- a/daemon/src/wayland.rs
++++ b/daemon/src/wayland.rs
+@@ -7,16 +7,22 @@ use anyhow::Result;
+ use smithay_client_toolkit::{
+     compositor::{CompositorHandler, CompositorState},
+     delegate_compositor, delegate_dmabuf, delegate_layer, delegate_output, delegate_registry,
+-    delegate_seat, delegate_shm,
++    delegate_seat, delegate_shm, delegate_subcompositor,
+     dmabuf::{DmabufFeedback, DmabufHandler, DmabufState},
+     output::{OutputHandler, OutputState},
+-    reexports::protocols::wp::linux_dmabuf::zv1::client::{
+-        zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+-        zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
++    reexports::protocols::wp::{
++        alpha_modifier::v1::client::{
++            wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
++        },
++        linux_dmabuf::zv1::client::{
++            zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
++            zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
++        },
+     },
+     registry::{ProvidesRegistryState, RegistryState},
+     registry_handlers,
+     seat::{Capability, SeatHandler, SeatState},
++    subcompositor::SubcompositorState,
+     shell::{
+         wlr_layer::{
+             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+@@ -37,7 +43,9 @@ use cosmic_client_toolkit::{
+     },
+     workspace::{WorkspaceHandler, WorkspaceState},
+ };
+-use crate::card::{CardBuffers, CardFrame, Frame};
++use crate::card::{CardBuffers, Frame, Handle};
++use crate::change::{retire, Fade, Incoming, Progress, Track};
++use crate::decoder::{DecoderPipeline, Request};
+ use crate::cover::{cover, Cover, Place, Switches, Window};
+ use std::sync::{
+     atomic::{AtomicBool, Ordering},
+@@ -45,7 +53,7 @@ use std::sync::{
+ };
+ use wayland_client::{
+     globals::registry_queue_init,
+-    protocol::{wl_buffer, wl_output, wl_seat, wl_shm, wl_surface},
++    protocol::{wl_buffer, wl_output, wl_seat, wl_shm, wl_subsurface, wl_surface},
+     Connection, QueueHandle, WEnum,
+ };
+ 
+@@ -89,6 +97,8 @@ pub enum Command {
+     SetPauseOnMaximized(bool),
+     SetPauseOnSingleTile(bool),
+     SetPauseOnBattery(bool),
++    /// Length of the cross-fade in milliseconds; 0: the next video is there at once.
++    SetCrossfade(u32),
+     /// Raw on-battery state from the UPower monitor (not a user setting).
+     SetOnBattery(bool),
+ }
+@@ -138,6 +148,7 @@ pub struct DaemonState {
+     pub fps: f32,
+     pub fps_cap: u32,
+     pub source_fps: f32,
++    pub crossfade_ms: u32,
+ }
+ 
+ /// Shared flag set by GStreamer when a new frame is available.
+@@ -154,17 +165,38 @@ struct OutputSurface {
+     logical_size: (i32, i32),
+     first_configure: bool,
+     configured: bool,
++    /// The compositor has been asked to say when the next picture is due. Asked twice, it answers twice, and each answer asks
++    /// again: every change of video used to add one more round per picture.
++    asked: bool,
++    over: Option<Over>,
++}
++
++impl OutputSurface {
++    /// Takes effect with the next commit.
++    fn ask(&mut self, qh: &QueueHandle<WallpaperRenderer>) {
++        if !std::mem::replace(&mut self.asked, true) {
++            let surface = self.layer.wl_surface();
++            surface.frame(qh, surface.clone());
++        }
++    }
+ }
+ 
+-/// Duration of the cross-fade transition in milliseconds.
+-const FADE_DURATION_MS: u128 = 500;
+-/// How long the previous picture is held while the new source has not delivered a frame yet.
+-const FADE_WAIT_MS: u128 = 5000;
+-/// During a cross-fade the picture is redrawn for every new video frame, and otherwise at most this
+-/// often. Without the limit every display refresh (120 a second) blended and uploaded a full picture.
+-const FADE_REDRAW_MS: u128 = 16;
+-/// Threads that share one blend.
+-const BLEND_THREADS: usize = 4;
++/// The old video over the new one, for as long as a cross-fade takes. What is done to it shows with the next commit of the
++/// wallpaper itself, so that both change together.
++struct Over {
++    surface: wl_surface::WlSurface,
++    subsurface: wl_subsurface::WlSubsurface,
++    opacity: WpAlphaModifierSurfaceV1,
++    pool: SlotPool,
++}
++
++impl Drop for Over {
++    fn drop(&mut self) {
++        self.opacity.destroy();
++        self.subsurface.destroy();
++        self.surface.destroy();
++    }
++}
+ 
+ /// A BGRA frame can only be read with the size it was decoded at. Every reader checks this first:
+ /// the decode size, the frame in the shared buffer and the frame kept for a cross-fade change at
+@@ -175,12 +207,6 @@ fn frame_fits(frame: &[u8], w: u32, h: u32) -> bool {
+         && (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) == Some(frame.len())
+ }
+ 
+-/// Cross-fade progress for the time since the first frame of the new source: eased, 0.0 to 1.0.
+-fn fade_alpha(elapsed_ms: u128) -> f32 {
+-    let t = (elapsed_ms as f32 / FADE_DURATION_MS as f32).clamp(0.0, 1.0);
+-    t * t * (3.0 - 2.0 * t)
+-}
+-
+ struct WallpaperRenderer {
+     registry_state: RegistryState,
+     seat_state: SeatState,
+@@ -199,9 +225,19 @@ struct WallpaperRenderer {
+     daemon_state: Arc<Mutex<DaemonState>>,
+     command_rx: std::sync::mpsc::Receiver<Command>,
+ 
+-    pipeline: Option<crate::decoder::DecoderPipeline>,
++    pipeline: Option<DecoderPipeline>,
++    /// The next video, until its first picture is there. The one before plays on.
++    incoming: Option<Incoming>,
++    /// The video before, still playing over the new one.
++    fade: Option<Fade>,
++    /// 0: off.
++    crossfade_ms: u32,
++    subcompositor: Option<SubcompositorState>,
++    alpha_modifier: Option<WpAlphaModifierV1>,
+     /// Pictures that go from the decoder to the compositor without leaving the graphics card.
+     cards: CardBuffers,
++    /// A picture could not be drawn when it came.
++    redraw: bool,
+     /// The card failed to turn a source into pictures: the processor does it from then on.
+     software: bool,
+     /// Effective playback state: pipeline is PLAYING and the frame-callback
+@@ -225,17 +261,6 @@ struct WallpaperRenderer {
+     workspaces: Option<WorkspaceState>,
+     workspaces_changed: bool,
+ 
+-    // Cross-fade state
+-    prev_frame: Option<Vec<u8>>,
+-    prev_decode_w: u32,
+-    prev_decode_h: u32,
+-    /// When the first frame of the new source arrived: the fade runs from here.
+-    fade_start: Option<std::time::Instant>,
+-    /// When the source was changed: the previous picture is held from here until `fade_start`.
+-    fade_requested: Option<std::time::Instant>,
+-    /// When a cross-fade picture was last drawn.
+-    fade_drawn: Option<std::time::Instant>,
+-
+     // Frame cache for static fallback
+     last_cache_save: Option<std::time::Instant>,
+ 
+@@ -256,10 +281,6 @@ struct WallpaperRenderer {
+     fps_cap: u32,
+     fit_mode: FitMode,
+ 
+-    // Reusable buffers for cross-fade blending (avoid per-frame allocation)
+-    blend_buffer: Vec<u8>,
+-    scaled_prev_buffer: Vec<u8>,
+-
+     // Cached bounding box (invalidated on output add/remove/configure)
+     cached_bb: ((i32, i32), (i32, i32)),
+     bb_dirty: bool,
+@@ -278,15 +299,18 @@ pub fn run(
+     let resume_at = position.map(|p| p.time).unwrap_or_default();
+     let pipeline = position.zip(source.as_ref()).and_then(|(p, source)| {
+         tracing::info!("Going on with {source} at {:.3?}, {}x{}", p.time, p.width, p.height);
+-        crate::decoder::DecoderPipeline::new(
+-            source,
++        DecoderPipeline::new(
++            &Request {
++                path: source.clone(),
++                width: p.width,
++                height: p.height,
++                fps_cap: 0,
++                start: Some(p.time),
++                software: false,
++                formats: Vec::new(),
++            },
+             Arc::clone(&frame_buffer),
+             Arc::clone(&frame_dirty),
+-            p.width,
+-            p.height,
+-            0,
+-            Some(p.time),
+-            false,
+         )
+         .inspect_err(|e| tracing::warn!("Cannot start decoding early: {e}"))
+         .ok()
+@@ -305,6 +329,12 @@ pub fn run(
+     let cards = CardBuffers::new(DmabufState::new(&globals, &qh));
+     let _ = cards.state.get_default_feedback(&qh); // the answer comes as `dmabuf_feedback`
+ 
++    let subcompositor = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh).ok();
++    let alpha_modifier = globals.bind(&qh, 1..=1, ()).ok();
++    if subcompositor.is_none() || alpha_modifier.is_none() {
++        tracing::warn!("The compositor cannot make a video transparent; the next one appears without a cross-fade");
++    }
++
+     let mut renderer = WallpaperRenderer {
+         registry_state: RegistryState::new(&globals),
+         seat_state: SeatState::new(&globals, &qh),
+@@ -321,8 +351,14 @@ pub fn run(
+         daemon_state,
+         command_rx,
+         pipeline,
++        incoming: None,
++        fade: None,
++        crossfade_ms: crate::change::DEFAULT_FADE_MS,
++        subcompositor,
++        alpha_modifier,
+         cards,
+         software: false,
++        redraw: false,
+         is_playing: false,
+         exit: false,
+         user_intent: UserIntent::Playing,
+@@ -335,12 +371,6 @@ pub fn run(
+         toplevel_info: None,
+         workspaces: None,
+         workspaces_changed: false,
+-        prev_frame: None,
+-        prev_decode_w: 0,
+-        prev_decode_h: 0,
+-        fade_start: None,
+-        fade_requested: None,
+-        fade_drawn: None,
+         last_cache_save: None,
+         resume_pending: source.is_some().then(std::time::Instant::now),
+         resume_at,
+@@ -351,8 +381,6 @@ pub fn run(
+         last_proc_stat: None,
+         fps_cap: 0, // 0 = follow source framerate
+         fit_mode: FitMode::Zoom,
+-        blend_buffer: Vec::new(),
+-        scaled_prev_buffer: Vec::new(),
+         cached_bb: ((0, 0), (0, 0)),
+         bb_dirty: true,
+     };
+@@ -389,7 +417,7 @@ pub fn run(
+                 revents: 0,
+             };
+             // Safety: calling poll on a valid fd with proper pollfd struct
+-            let wait = if renderer.resume_pending.is_some() { 4 } else { 100 };
++            let wait = if renderer.resume_pending.is_some() || renderer.incoming.is_some() { 4 } else { 100 };
+             let poll_ret = unsafe { libc::poll(&mut pollfd, 1, wait) };
+             if poll_ret > 0 && pollfd.revents & libc::POLLIN != 0 {
+                 match guard.read() {
+@@ -416,6 +444,7 @@ pub fn run(
+         renderer.try_deferred_start(&qh);
+         renderer.do_without_the_card(&qh);
+         renderer.try_resume(&qh);
++        renderer.try_change(&qh);
+ 
+         if renderer.exit {
+             break;
+@@ -632,73 +661,61 @@ fn blit_viewport(
+     }
+ }
+ 
+-/// Alpha-blend two BGRA frames. alpha: 0.0 = fully old, 1.0 = fully new.
+-/// Processes pixels as u32 with channel extraction for better auto-vectorization.
+-fn blend_frames(old: &[u8], new: &[u8], dst: &mut Vec<u8>, alpha: f32) {
+-    if old.len() != new.len() {
+-        // Not the same size: there is nothing to blend. Show the new frame.
+-        dst.clear();
+-        dst.extend_from_slice(new);
+-        return;
+-    }
+-    let len = old.len() & !3;
+-    dst.resize(len, 0);
+-    // Plain byte streams in 16-bit arithmetic (255 * 256 fits), so the compiler vectorises it, on a few
+-    // threads: a 4K blend takes a few milliseconds instead of most of a frame.
+-    let a = ((alpha.clamp(0.0, 1.0) * 256.0) as u16).min(256);
+-    let inv = 256 - a;
+-    let part = (len / BLEND_THREADS).max(4) & !3;
+-    std::thread::scope(|scope| {
+-        for ((d, o), n) in dst.chunks_mut(part).zip(old[..len].chunks(part)).zip(new[..len].chunks(part)) {
+-            scope.spawn(move || {
+-                for ((d, o), n) in d.iter_mut().zip(o).zip(n) {
+-                    *d = ((u16::from(*o) * inv + u16::from(*n) * a) >> 8) as u8;
+-                }
+-                for pixel in d.chunks_exact_mut(4) {
+-                    pixel[3] = 0xFF;
+-                }
+-            });
+-        }
+-    });
++fn make_over(
++    subcompositor: &Option<SubcompositorState>,
++    alpha_modifier: &Option<WpAlphaModifierV1>,
++    shm: &Shm,
++    os: &OutputSurface,
++    qh: &QueueHandle<WallpaperRenderer>,
++) -> Option<Over> {
++    let pool = SlotPool::new(256, shm).ok()?;
++    let (subsurface, surface) = subcompositor.as_ref()?.create_subsurface(os.layer.wl_surface().clone(), qh);
++    let opacity = alpha_modifier.as_ref()?.get_surface(&surface, qh, ());
++    Some(Over { surface, subsurface, opacity, pool })
+ }
+ 
+-/// Draw a single output surface. Free function to avoid borrow conflicts with WallpaperRenderer.
+-fn draw_single_output(
+-    os: &mut OutputSurface,
+-    frame: Option<&[u8]>,
+-    src_w: u32,
+-    src_h: u32,
+-    span_mode: bool,
+-    is_playing: bool,
+-    fit_mode: FitMode,
++/// What a surface shall show.
++enum Picture<'a> {
++    /// What it shows already.
++    Same,
++    OnCard(&'a wl_buffer::WlBuffer, u32, u32),
++    /// `None`: black.
++    InMemory(Option<&'a [u8]>),
++}
++
++/// How a picture in memory is laid on the displays.
++#[derive(Clone, Copy)]
++struct Layout {
++    src: (u32, u32),
++    span: bool,
++    fit: FitMode,
+     bb_origin: (i32, i32),
+     bb_size: (i32, i32),
+-    qh: &QueueHandle<WallpaperRenderer>,
+-) {
+-    let dst_w = os.width;
+-    let dst_h = os.height;
+-    if dst_w == 0 || dst_h == 0 || !os.configured {
+-        return;
+-    }
+-    let stride = dst_w as i32 * 4;
++}
+ 
+-    let (buffer, canvas) = match os.pool.create_buffer(
+-        dst_w as i32,
+-        dst_h as i32,
+-        stride,
+-        wl_shm::Format::Argb8888,
+-    ) {
+-        Ok(pair) => pair,
+-        Err(e) => {
+-            tracing::error!("Failed to create SHM buffer: {e}");
+-            return;
+-        }
++/// Attach `picture` to one display's wallpaper, or to the old video over it. The caller commits.
++fn show(os: &mut OutputSurface, on_top: bool, picture: Picture, layout: Layout) {
++    let (dst_w, dst_h) = (os.width, os.height);
++    let (surface, pool) = match &mut os.over {
++        Some(over) if on_top => (&over.surface, &mut over.pool),
++        _ if on_top => return,
++        _ => (os.layer.wl_surface(), &mut os.pool),
+     };
+-
+-    match frame {
+-        Some(frame) if src_w > 0 && src_h > 0 => {
+-            if span_mode {
+-                blit_viewport(
++    match picture {
++        Picture::Same => {}
++        Picture::OnCard(buffer, width, height) => {
++            surface.attach(Some(buffer), 0, 0);
++            surface.damage_buffer(0, 0, width as i32, height as i32);
++        }
++        Picture::InMemory(frame) => {
++            let format = wl_shm::Format::Argb8888;
++            let (buffer, canvas) = match pool.create_buffer(dst_w as i32, dst_h as i32, dst_w as i32 * 4, format) {
++                Ok(pair) => pair,
++                Err(e) => return tracing::error!("Failed to create SHM buffer: {e}"),
++            };
++            let (src_w, src_h) = layout.src;
++            match frame {
++                Some(frame) if src_w > 0 && src_h > 0 && layout.span => blit_viewport(
+                     frame,
+                     src_w,
+                     src_h,
+@@ -707,34 +724,42 @@ fn draw_single_output(
+                     dst_h,
+                     os.logical_position,
+                     os.logical_size,
+-                    bb_origin,
+-                    bb_size,
+-                );
+-            } else {
+-                blit_scaled(frame, src_w, src_h, canvas, dst_w, dst_h, fit_mode);
++                    layout.bb_origin,
++                    layout.bb_size,
++                ),
++                Some(frame) if src_w > 0 && src_h > 0 => blit_scaled(frame, src_w, src_h, canvas, dst_w, dst_h, layout.fit),
++                _ => canvas[..dst_w as usize * dst_h as usize * 4].fill(0),
+             }
+-        }
+-        _ => {
+-            let n = (dst_w as usize) * (dst_h as usize) * 4;
+-            canvas[..n].fill(0);
++            if let Err(e) = buffer.attach_to(surface) {
++                return tracing::error!("Failed to attach buffer: {e}");
++            }
++            surface.damage_buffer(0, 0, dst_w as i32, dst_h as i32);
+         }
+     }
++}
+ 
+-    os.layer
+-        .wl_surface()
+-        .damage_buffer(0, 0, dst_w as i32, dst_h as i32);
+-
+-    if is_playing {
+-        os.layer
+-            .wl_surface()
+-            .frame(qh, os.layer.wl_surface().clone());
++/// The frame that waits in `frames`, if it has this size. `Err`: one of another size was there and was dropped.
++fn take_frame(frames: &Mutex<Option<Frame>>, (w, h): (u32, u32), direct: bool) -> Result<Option<Frame>, ()> {
++    let frame = match frames.lock().ok().and_then(|mut f| f.take()) {
++        Some(Frame::Card(frame)) if (frame.width, frame.height) != (w, h) => return Err(()),
++        // left over from before the wallpaper had to be put together in memory
++        Some(Frame::Card(frame)) if !direct => Some(Frame::Memory(frame.to_memory().ok_or(())?)),
++        frame => frame,
++    };
++    match frame {
++        Some(Frame::Memory(frame)) if !frame_fits(&frame, w, h) => Err(()),
++        frame => Ok(frame),
+     }
++}
+ 
+-    if let Err(e) = buffer.attach_to(os.layer.wl_surface()) {
+-        tracing::error!("Failed to attach buffer: {e}");
+-        return;
++/// Give a frame back, unless the decoder has delivered a newer one meanwhile.
++fn return_frame(frames: &Mutex<Option<Frame>>, frame: Option<Frame>) {
++    if let Some(frame) = frame
++        && let Ok(mut fb) = frames.lock()
++        && fb.is_none()
++    {
++        *fb = Some(frame);
+     }
+-    os.layer.commit();
+ }
+ 
+ impl WallpaperRenderer {
+@@ -796,6 +821,12 @@ impl WallpaperRenderer {
+     }
+ 
+     fn draw_all_outputs(&mut self, qh: &QueueHandle<Self>) {
++        self.draw(None, true, true, qh);
++    }
++
++    /// Draw every display, or `only` one. `new`, `old`: the video, and the one before it that is fading away, have another
++    /// picture than the one on the screen.
++    fn draw(&mut self, only: Option<&wl_surface::WlSurface>, new: bool, old: bool, qh: &QueueHandle<Self>) {
+         if self.resume_pending.is_some() {
+             return;
+         }
+@@ -806,73 +837,86 @@ impl WallpaperRenderer {
+                 height: self.decode_height,
+             });
+         }
+-        self.update_stats();
+-        self.choose_memory();
+-        let src_w = self.decode_width;
+-        let src_h = self.decode_height;
+-        let span = self.span_mode;
+-        let playing = self.is_playing || self.prev_frame.is_some();
+-        let fit_mode = self.fit_mode;
+-        let (bb_origin, bb_size) = self.bounding_box();
+-
+-        // Cross-fade path: the picture is prepared in self.blend_buffer, at the current decode size.
+-        if let Some(frame_data) = self.fade_step(src_w, src_h) {
+-            self.fade_drawn = Some(std::time::Instant::now());
+-            for os in &mut self.outputs {
+-                draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+-            }
+-            self.return_frame(frame_data.map(Frame::Memory));
+-            return;
++        let cover = self.fade.as_ref().and_then(Fade::cover);
++        if cover.is_none() {
++            self.end_fade();
+         }
+-
+-        // Swap frame out of the mutex quickly to minimize lock contention with GStreamer.
+-        // The frame is put back after blitting so the next callback can reuse the allocation.
+-        let Ok(frame_data) = self.take_frame(src_w, src_h) else {
++        self.choose_memory();
++        let size = (self.decode_width, self.decode_height);
++        let direct = self.can_show_directly();
++        let Ok(frame) = take_frame(&self.frame_buffer, size, direct) else {
+             // A frame of another size was waiting (the decode size changed): not drawn.
+             self.request_frame(qh);
+             return;
+         };
+-
+-        if self.is_playing {
+-            if let Some(ref frame) = frame_data {
+-                self.maybe_save_cache(frame, src_w, src_h);
++        let old_frames = self.fade.as_ref().map(|fade| Arc::clone(&fade.old.frames));
++        let old_frame = old_frames.as_ref().and_then(|frames| take_frame(frames, size, direct).ok().flatten());
++        if new && self.is_playing && let Some(frame) = &frame {
++            self.maybe_save_cache(frame, size.0, size.1);
++        }
++
++        let handle = |cards: &mut CardBuffers, frame: &Option<Frame>| match frame {
++            Some(Frame::Card(frame)) => match cards.handle(frame, qh) {
++                Handle::Ready(buffer) => Some(Some((buffer, frame.clone()))),
++                Handle::Wait | Handle::Refused => None,
++            },
++            _ => Some(None),
++        };
++        let handles = handle(&mut self.cards, &frame).zip(handle(&mut self.cards, &old_frame));
++        let drawn = handles.is_some();
++        if let Some((on_card, old_on_card)) = handles {
++            let (bb_origin, bb_size) = self.bounding_box();
++            let layout = Layout { src: size, span: self.span_mode, fit: self.fit_mode, bb_origin, bb_size };
++            fn picture<'a>(on_card: &'a Option<(wl_buffer::WlBuffer, crate::card::CardFrame)>, frame: &'a Option<Frame>) -> Picture<'a> {
++                match (on_card, frame) {
++                    (Some((buffer, frame)), _) => Picture::OnCard(buffer, frame.width, frame.height),
++                    (None, Some(Frame::Memory(pixels))) => Picture::InMemory(Some(pixels)),
++                    _ => Picture::InMemory(None),
++                }
++            }
++            let playing = self.is_playing;
++            for os in &mut self.outputs {
++                if !os.configured || os.width == 0 || os.height == 0 || only.is_some_and(|only| only != os.layer.wl_surface()) {
++                    continue;
++                }
++                if let Some(cover) = cover {
++                    let first = os.over.is_none();
++                    if first {
++                        os.over = make_over(&self.subcompositor, &self.alpha_modifier, &self.shm, os, qh);
++                    }
++                    if (first || old) && old_frame.is_some() {
++                        show(os, true, picture(&old_on_card, &old_frame), layout);
++                    }
++                    if let Some(over) = &os.over {
++                        over.opacity.set_multiplier((cover * f64::from(u32::MAX)) as u32);
++                        over.surface.commit();
++                    }
++                }
++                show(os, false, if new { picture(&on_card, &frame) } else { Picture::Same }, layout);
++                if playing {
++                    os.ask(qh);
++                }
++                os.layer.commit();
++            }
++            for (buffer, frame) in [on_card, old_on_card].into_iter().flatten() {
++                self.cards.show(&buffer, frame);
+             }
+         }
+-
+-        let frame_data = match frame_data {
+-            Some(Frame::Card(frame)) => return self.show_card_frame(frame, None, qh),
+-            Some(Frame::Memory(frame)) => Some(frame),
+-            None => None,
+-        };
+-        for os in &mut self.outputs {
+-            draw_single_output(os, frame_data.as_deref(), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
++        return_frame(&self.frame_buffer, frame);
++        if let Some(frames) = old_frames {
++            return_frame(&frames, old_frame);
+         }
+-
+-        // Put the buffer back so GStreamer can reuse the allocation
+-        self.return_frame(frame_data.map(Frame::Memory));
+-    }
+-
+-    /// The frame waiting in the shared buffer, if it has the current decode size. `Err`: a frame of
+-    /// another size was there and was dropped.
+-    fn take_frame(&mut self, w: u32, h: u32) -> Result<Option<Frame>, ()> {
+-        let direct = self.can_show_directly();
+-        let frame = match self.frame_buffer.lock().ok().and_then(|mut f| f.take()) {
+-            Some(Frame::Card(frame)) if (frame.width, frame.height) != (w, h) => return Err(()),
+-            // left over from before the wallpaper had to be put together in memory
+-            Some(Frame::Card(frame)) if !direct => return frame.to_memory().map(|m| Some(Frame::Memory(m))).ok_or(()),
+-            frame => frame,
+-        };
+-        match frame {
+-            Some(Frame::Memory(frame)) if !frame_fits(&frame, w, h) => Err(()),
+-            frame => Ok(frame),
++        if !drawn {
++            // The compositor has not seen this kind of picture yet: its answer draws it. Or it does not want it, and the
++            // next one comes through memory.
++            self.redraw = true;
++            self.request_frame(qh);
+         }
+     }
+ 
+-    /// The compositor can read the decoder's pictures from the card as they are: every display has their size, and nothing
+-    /// is mixed into them.
++    /// The compositor can read the decoder's pictures from the card as they are: every display has their size.
+     fn can_show_directly(&self) -> bool {
+         !self.span_mode
+-            && self.fade_requested.is_none()
+             && self
+                 .outputs
+                 .iter()
+@@ -880,43 +924,33 @@ impl WallpaperRenderer {
+                 .all(|os| (os.width, os.height) == (self.decode_width, self.decode_height))
+     }
+ 
+-    /// Tell the decoder where the next pictures are wanted.
++    /// Layouts for pictures that stay on the card; empty when they have to come into memory.
++    fn wanted_formats(&self) -> Vec<(u32, u64)> {
++        if self.can_show_directly() { self.cards.formats() } else { Vec::new() }
++    }
++
++    /// Tell the decoders where the next pictures are wanted.
+     fn choose_memory(&mut self) {
+-        let formats = if self.can_show_directly() { self.cards.formats() } else { Vec::new() };
+-        if let Some(pipeline) = &mut self.pipeline
+-            && pipeline.keep_on_card((!formats.is_empty()).then_some(&formats[..]))
+-        {
+-            self.cards.forget();
+-            tracing::debug!("Pictures stay on the graphics card: {}", !formats.is_empty() && pipeline.uses_card());
++        let formats = self.wanted_formats();
++        let old = self.fade.as_mut().and_then(|fade| fade.old.pipeline.as_mut());
++        for pipeline in self.pipeline.iter_mut().chain(old) {
++            if pipeline.keep_on_card((!formats.is_empty()).then_some(&formats[..])) {
++                self.cards.forget(pipeline.id);
++                tracing::debug!("Pictures stay on the graphics card: {}", !formats.is_empty() && pipeline.uses_card());
++            }
+         }
+     }
+ 
+-    /// Show a picture that is on the card, on one display or on all.
+-    fn show_card_frame(&mut self, frame: CardFrame, only: Option<&wl_surface::WlSurface>, qh: &QueueHandle<Self>) {
+-        let Some(buffer) = self.cards.get(&frame) else {
+-            // The compositor has not seen this piece of memory yet. Its answer (`created`) draws the picture; until then
+-            // nothing is asked for, so that there is one chain of frame callbacks.
+-            let asked = self.cards.is_creating() || self.cards.create(&frame, qh);
+-            self.return_frame(Some(Frame::Card(frame)));
+-            if !asked {
+-                self.request_frame(qh);
+-            }
+-            return;
+-        };
+-        for os in self.outputs.iter().filter(|os| os.configured) {
+-            let surface = os.layer.wl_surface();
+-            if only.is_some_and(|only| only != surface) {
+-                continue;
+-            }
+-            surface.damage_buffer(0, 0, frame.width as i32, frame.height as i32);
+-            if self.is_playing {
+-                surface.frame(qh, surface.clone());
+-            }
+-            surface.attach(Some(&buffer), 0, 0);
+-            os.layer.commit();
++    fn request(&self, path: String) -> Request {
++        Request {
++            path,
++            width: self.decode_width,
++            height: self.decode_height,
++            fps_cap: self.fps_cap,
++            start: self.resume_pending.map(|_| self.resume_at),
++            software: self.software,
++            formats: self.wanted_formats(),
+         }
+-        self.cards.show(&buffer, frame.clone());
+-        self.return_frame(Some(Frame::Card(frame)));
+     }
+ 
+     /// A source the graphics card cannot turn into pictures is started again without it.
+@@ -934,140 +968,95 @@ impl WallpaperRenderer {
+         self.reconcile_playback(qh);
+     }
+ 
+-    /// Give a frame back to the shared buffer, unless the decoder has delivered a newer one meanwhile.
+-    fn return_frame(&mut self, frame: Option<Frame>) {
+-        if let Some(frame) = frame
+-            && let Ok(mut fb) = self.frame_buffer.lock()
+-            && fb.is_none()
+-        {
+-            *fb = Some(frame);
+-        }
+-    }
+-
++    /// The old video is gone.
+     fn end_fade(&mut self) {
+-        self.prev_frame = None;
+-        self.fade_start = None;
+-        self.fade_requested = None;
+-        self.fade_drawn = None;
++        if let Some(fade) = self.fade.take() {
++            self.discard(fade.old);
++        }
++        for os in &mut self.outputs {
++            os.over = None;
++        }
+     }
+ 
+-    /// Between video frames of a running cross-fade: is it time to draw the next step? While the new
+-    /// source has not shown its first frame the old picture is already on screen and nothing is drawn,
+-    /// except to give up after `FADE_WAIT_MS`.
+-    fn fade_redraw_due(&self) -> bool {
+-        match (self.fade_start, self.fade_requested) {
+-            (Some(_), _) => self.fade_drawn.is_none_or(|at| at.elapsed().as_millis() >= FADE_REDRAW_MS),
+-            (None, Some(requested)) => requested.elapsed().as_millis() >= FADE_WAIT_MS,
+-            (None, None) => true,
++    fn discard(&mut self, track: Track) {
++        if let Some(pipeline) = &track.pipeline {
++            self.cards.forget(pipeline.id);
+         }
++        retire(track);
+     }
+ 
+-    /// One step of the cross-fade. `None`: no fade is running, draw normally. `Some(frame)`: the
+-    /// picture to show is in `self.blend_buffer` (exactly `src_w` x `src_h`), and `frame` goes back
+-    /// with `return_frame`.
+-    ///
+-    /// The previous picture is held until the new source delivers its first frame; the fade runs from
+-    /// that moment. A frame that does not have the size it is labelled with is never read.
+-    fn fade_step(&mut self, src_w: u32, src_h: u32) -> Option<Option<Vec<u8>>> {
+-        let requested = self.fade_requested?;
+-        let (prev_w, prev_h) = (self.prev_decode_w, self.prev_decode_h);
+-        let prev_fits = self.prev_frame.as_deref().is_some_and(|prev| frame_fits(prev, prev_w, prev_h));
+-        if !prev_fits || src_w == 0 || src_h == 0 {
+-            self.end_fade();
+-            return None;
++    /// The next video takes over as soon as it has its first picture, and not while another change is still going on.
++    fn try_change(&mut self, qh: &QueueHandle<Self>) {
++        let Some(mut incoming) = self.incoming.take() else { return };
++        let wanted = &incoming.request;
++        if (wanted.width, wanted.height, wanted.fps_cap) != (self.decode_width, self.decode_height, self.fps_cap) {
++            let request = Request { software: wanted.software, ..self.request(wanted.path.clone()) };
++            self.incoming = Some(Incoming::new(request, std::mem::take(&mut incoming.before)));
++            return retire(incoming);
+         }
+-        let frame_data = self
+-            .frame_buffer
+-            .lock()
+-            .ok()
+-            .and_then(|mut f| f.take())
+-            .and_then(Frame::into_memory)
+-            .filter(|frame| frame_fits(frame, src_w, src_h));
+-        if self.fade_start.is_none() {
+-            if frame_data.is_some() {
+-                self.fade_start = Some(std::time::Instant::now());
+-            } else if requested.elapsed().as_millis() >= FADE_WAIT_MS {
+-                // The new source shows nothing: keep the previous picture as the still image.
+-                if (prev_w, prev_h) == (src_w, src_h) {
+-                    let prev = self.prev_frame.take();
+-                    self.return_frame(prev.map(Frame::Memory));
++        match incoming.progress() {
++            Progress::Waiting => self.incoming = Some(incoming),
++            Progress::Ready if self.fade.is_some() && self.is_playing => self.incoming = Some(incoming),
++            Progress::Ready => {
++                if let Some(track) = incoming.into_track() {
++                    self.change_to(track, qh);
+                 }
+-                self.end_fade();
+-                return None;
+             }
+-        }
+-        let elapsed = self.fade_start.map_or(0, |start| start.elapsed().as_millis());
+-        if elapsed >= FADE_DURATION_MS {
+-            self.end_fade();
+-            self.return_frame(frame_data.map(Frame::Memory));
+-            return None;
+-        }
+-        let prev = self.prev_frame.as_deref()?;
+-        let prev: &[u8] = if (prev_w, prev_h) == (src_w, src_h) {
+-            prev
+-        } else {
+-            self.scaled_prev_buffer.resize(src_w as usize * src_h as usize * 4, 0);
+-            blit_stretch(prev, prev_w, prev_h, &mut self.scaled_prev_buffer, src_w, src_h);
+-            &self.scaled_prev_buffer
+-        };
+-        match frame_data.as_deref() {
+-            Some(new) => blend_frames(prev, new, &mut self.blend_buffer, fade_alpha(elapsed)),
+-            None => {
+-                self.blend_buffer.clear();
+-                self.blend_buffer.extend_from_slice(prev);
++            Progress::Failed { on_card: true, .. } => {
++                tracing::warn!("The graphics card cannot convert this video, the processor does it");
++                let request = Request { software: true, ..incoming.request.clone() };
++                self.incoming = Some(Incoming::new(request, std::mem::take(&mut incoming.before)));
++                retire(incoming);
++            }
++            Progress::Failed { message, .. } => {
++                // what is playing plays on
++                tracing::error!("Cannot play {}: {message}", incoming.request.path);
++                if let Ok(mut state) = self.daemon_state.lock() {
++                    state.error = Some(message);
++                    state.source_path = std::mem::take(&mut incoming.before);
++                }
++                retire(incoming);
+             }
+         }
+-        Some(frame_data)
+     }
+ 
+-    fn draw_output_by_surface(
+-        &mut self,
+-        surface: &wl_surface::WlSurface,
+-        qh: &QueueHandle<Self>,
+-    ) {
+-        if self.resume_pending.is_some() {
+-            return;
++    fn change_to(&mut self, next: Track, qh: &QueueHandle<Self>) {
++        self.end_fade();
++        let old = Track {
++            pipeline: self.pipeline.take(),
++            frames: std::mem::replace(&mut self.frame_buffer, next.frames),
++            dirty: std::mem::replace(&mut self.frame_dirty, next.dirty),
++            software: std::mem::replace(&mut self.software, next.software),
++        };
++        self.pipeline = next.pipeline;
++        self.frame_dirty.store(false, Ordering::Relaxed);
++        let playing = self.desired_playing();
++        let size = (self.decode_width, self.decode_height);
++        let has_picture = old.frames.lock().is_ok_and(|frame| match &*frame {
++            Some(Frame::Card(frame)) => (frame.width, frame.height) == size,
++            Some(Frame::Memory(frame)) => frame_fits(frame, size.0, size.1),
++            None => false,
++        });
++        if playing && has_picture && self.crossfade_ms > 0 && self.subcompositor.is_some() && self.alpha_modifier.is_some() {
++            self.fade = Some(Fade::new(old, self.crossfade_ms));
++        } else {
++            self.discard(old);
+         }
+-        let src_w = self.decode_width;
+-        let src_h = self.decode_height;
+-        let span = self.span_mode;
+-        let playing = self.is_playing || self.prev_frame.is_some();
+-        let fit_mode = self.fit_mode;
+-        let (bb_origin, bb_size) = self.bounding_box();
+-
+-        // Cross-fade path: the picture is prepared in self.blend_buffer, at the current decode size.
+-        if let Some(frame_data) = self.fade_step(src_w, src_h) {
+-            if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
+-                draw_single_output(os, Some(&self.blend_buffer), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
+-            }
+-            self.return_frame(frame_data.map(Frame::Memory));
+-            return;
++        if playing && let Some(pipeline) = &self.pipeline {
++            pipeline.play();
+         }
+-
+-        // Swap frame out quickly to minimize lock contention
+-        let Ok(frame_data) = self.take_frame(src_w, src_h) else {
+-            self.request_frame(qh);
+-            return;
+-        };
+-
+-        let frame_data = match frame_data {
+-            Some(Frame::Card(frame)) => return self.show_card_frame(frame, Some(surface), qh),
+-            Some(Frame::Memory(frame)) => Some(frame),
+-            None => None,
+-        };
+-        if let Some(os) = self.outputs.iter_mut().find(|o| o.layer.wl_surface() == surface) {
+-            draw_single_output(os, frame_data.as_deref(), src_w, src_h, span, playing, fit_mode, bb_origin, bb_size, qh);
++        self.is_playing = playing;
++        if let Ok(mut state) = self.daemon_state.lock() {
++            state.playing = playing;
++            state.error = None;
+         }
+-
+-        self.return_frame(frame_data.map(Frame::Memory));
++        self.draw_all_outputs(qh);
+     }
+ 
+     /// Start the frame callback loop on all outputs.
+-    fn request_frame(&self, qh: &QueueHandle<Self>) {
+-        for os in &self.outputs {
+-            os.layer
+-                .wl_surface()
+-                .frame(qh, os.layer.wl_surface().clone());
++    fn request_frame(&mut self, qh: &QueueHandle<Self>) {
++        for os in self.outputs.iter_mut().filter(|os| os.configured) {
++            os.ask(qh);
+             os.layer.commit();
+         }
+     }
+@@ -1079,75 +1068,29 @@ impl WallpaperRenderer {
+                 if let Some(file) = &self.remember {
+                     crate::resume::remember(file, &path);
+                 }
+-                // The old source stops first, so that the next frame in the shared buffer can only
+-                // come from the new one.
+-                if let Some(p) = self.pipeline.take() {
+-                    p.stop();
+-                }
+-                self.cards.forget();
+-                // Keep the current picture for the cross-fade, if it is what its size says it is.
+-                let taken = self.frame_buffer.lock().ok().and_then(|mut fb| fb.take()).and_then(Frame::into_memory);
+-                match taken {
+-                    Some(frame) if frame_fits(&frame, self.decode_width, self.decode_height) => {
+-                        self.prev_frame = Some(frame);
+-                        self.prev_decode_w = self.decode_width;
+-                        self.prev_decode_h = self.decode_height;
+-                        self.fade_start = None;
+-                        self.fade_requested = Some(std::time::Instant::now());
+-                    }
+-                    _ => self.end_fade(),
+-                }
+                 // Selecting a source implies the user wants it playing.
+                 self.user_intent = UserIntent::Playing;
++                let before = self.incoming.take().map(|incoming| {
++                    let before = incoming.before.clone();
++                    retire(incoming);
++                    before
++                });
++                let playing_now = match self.daemon_state.lock() {
++                    Ok(mut state) => std::mem::replace(&mut state.source_path, path.clone()),
++                    Err(_) => String::new(),
++                };
+                 if self.decode_width == 0 || self.decode_height == 0 {
+-                    tracing::warn!("Cannot set source before any output is configured");
+-                    // Store the path so it starts when outputs configure
+-                    if let Ok(mut state) = self.daemon_state.lock() {
+-                        state.source_path = path;
+-                    }
++                    tracing::info!("No display yet, {path} starts with the first one");
+                     return;
+                 }
+-                let fb = Arc::clone(&self.frame_buffer);
+-                let dirty = Arc::clone(&self.frame_dirty);
+-                match crate::decoder::DecoderPipeline::new(
+-                    &path,
+-                    fb,
+-                    dirty,
+-                    self.decode_width,
+-                    self.decode_height,
+-                    self.fps_cap,
+-                    None,
+-                    self.software,
+-                ) {
+-                    Ok(pipeline) => {
+-                        let desired = self.desired_playing();
+-                        if desired {
+-                            pipeline.play();
+-                        } else {
+-                            pipeline.pause();
+-                        }
+-                        self.is_playing = desired;
+-                        if let Ok(mut state) = self.daemon_state.lock() {
+-                            state.source_path = path;
+-                            state.playing = desired;
+-                            state.error = None;
+-                        }
+-                        self.pipeline = Some(pipeline);
+-                        if desired {
+-                            self.request_frame(qh);
+-                        }
+-                    }
+-                    Err(e) => {
+-                        tracing::error!("Failed to create decoder pipeline: {e}");
+-                        if let Ok(mut state) = self.daemon_state.lock() {
+-                            state.error = Some(format!("{e}"));
+-                        }
+-                    }
+-                }
++                // The one that plays goes on until the next has its first picture.
++                let before = before.unwrap_or_else(|| if self.pipeline.is_some() { playing_now } else { String::new() });
++                self.incoming = Some(Incoming::new(self.request(path), before));
++                self.reconcile_playback(qh);
+             }
+             Command::Play => {
+                 self.user_intent = UserIntent::Playing;
+-                if self.pipeline.is_some() {
++                if self.pipeline.is_some() || self.incoming.is_some() {
+                     // Resume existing pipeline (subject to auto-pause reasons)
+                     self.reconcile_playback(qh);
+                 } else {
+@@ -1169,8 +1112,13 @@ impl WallpaperRenderer {
+             }
+             Command::Stop => {
+                 self.user_intent = UserIntent::Stopped;
++                if let Some(incoming) = self.incoming.take() {
++                    retire(incoming);
++                }
++                self.end_fade();
+                 if let Some(p) = self.pipeline.take() {
+                     p.stop();
++                    self.cards.forget(p.id);
+                 }
+                 self.is_playing = false;
+                 if let Ok(mut fb) = self.frame_buffer.lock() {
+@@ -1206,6 +1154,12 @@ impl WallpaperRenderer {
+                 }
+                 self.recreate_pipeline_if_active();
+             }
++            Command::SetCrossfade(ms) => {
++                self.crossfade_ms = ms.min(crate::change::LONGEST_FADE_MS);
++                if let Ok(mut state) = self.daemon_state.lock() {
++                    state.crossfade_ms = self.crossfade_ms;
++                }
++            }
+             Command::SetPauseOnFullscreen(enabled) => {
+                 self.pause_on_fullscreen = enabled;
+                 // Recompute against current toplevels (handles enable and disable).
+@@ -1256,6 +1210,9 @@ impl WallpaperRenderer {
+                 p.pause();
+             }
+         }
++        if let Some(fade) = &mut self.fade {
++            fade.halt(!desired);
++        }
+         self.is_playing = desired;
+         if let Ok(mut state) = self.daemon_state.lock() {
+             state.playing = desired;
+@@ -1371,6 +1328,7 @@ impl WallpaperRenderer {
+             let (old_w, old_h) = (self.decode_width, self.decode_height);
+             self.decode_width = new_w;
+             self.decode_height = new_h;
++            self.end_fade();
+             self.recreate_pipeline_if_active();
+             // The frame still waiting has the old size: bring it to the new one, so that the
+             // picture stays up until the new pipeline delivers, and nothing reads it with the wrong size.
+@@ -1444,7 +1402,7 @@ impl WallpaperRenderer {
+             None => return,
+         };
+         old.stop();
+-        self.cards.forget();
++        self.cards.forget(old.id);
+ 
+         let source = self
+             .daemon_state
+@@ -1457,18 +1415,7 @@ impl WallpaperRenderer {
+             return;
+         }
+ 
+-        let fb = Arc::clone(&self.frame_buffer);
+-        let dirty = Arc::clone(&self.frame_dirty);
+-        match crate::decoder::DecoderPipeline::new(
+-            &source,
+-            fb,
+-            dirty,
+-            self.decode_width,
+-            self.decode_height,
+-            self.fps_cap,
+-            self.resume_pending.map(|_| self.resume_at),
+-            self.software,
+-        ) {
++        match DecoderPipeline::new(&self.request(source), Arc::clone(&self.frame_buffer), Arc::clone(&self.frame_dirty)) {
+             Ok(pipeline) => {
+                 if self.resume_pending.is_some() {
+                     // it gets itself ready, and plays from the first picture that is drawn
+@@ -1485,7 +1432,7 @@ impl WallpaperRenderer {
+ 
+     /// Try to start a deferred pipeline after first output configures.
+     fn try_deferred_start(&mut self, qh: &QueueHandle<Self>) {
+-        if self.pipeline.is_some() {
++        if self.pipeline.is_some() || self.incoming.is_some() {
+             return;
+         }
+         if self.decode_width == 0 || self.decode_height == 0 {
+@@ -1501,18 +1448,7 @@ impl WallpaperRenderer {
+             return;
+         }
+         tracing::info!("Starting deferred pipeline for: {source}");
+-        let fb = Arc::clone(&self.frame_buffer);
+-        let dirty = Arc::clone(&self.frame_dirty);
+-        match crate::decoder::DecoderPipeline::new(
+-            &source,
+-            fb,
+-            dirty,
+-            self.decode_width,
+-            self.decode_height,
+-            self.fps_cap,
+-            self.resume_pending.map(|_| self.resume_at),
+-            self.software,
+-        ) {
++        match DecoderPipeline::new(&self.request(source), Arc::clone(&self.frame_buffer), Arc::clone(&self.frame_dirty)) {
+             Ok(pipeline) => {
+                 if self.resume_pending.is_some() {
+                     self.pipeline = Some(pipeline);
+@@ -1726,27 +1662,27 @@ impl CompositorHandler for WallpaperRenderer {
+             }
+         }
+ 
+-        let new_frame = self.frame_dirty.swap(false, Ordering::Relaxed);
+-
+-        if new_frame {
+-            // New GStreamer frame — draw ALL outputs to keep them in sync.
+-            // swap(false) ensures only the first callback per vsync does this.
+-            self.draw_all_outputs(qh);
+-        } else if self.prev_frame.is_some() && self.fade_redraw_due() {
+-            // Cross-fade in progress, and its next step is due: one blend, drawn on every output.
+-            self.draw_all_outputs(qh);
+-        } else if self.is_playing || self.prev_frame.is_some() {
++        if let Some(os) = self.outputs.iter_mut().find(|os| os.layer.wl_surface() == surface) {
++            os.asked = false;
++        }
++        let redraw = std::mem::take(&mut self.redraw);
++        let new = self.frame_dirty.swap(false, Ordering::Acquire) || redraw;
++        let old = self.fade.as_ref().is_some_and(|fade| fade.old.dirty.swap(false, Ordering::Acquire)) || redraw;
++        if new {
++            self.update_stats();
++        }
++        if new || old {
++            // Another picture: on all displays, to keep them in step. Only the first callback of a round gets here.
++            self.draw(None, new, old, qh);
++        } else if self.fade.is_some() && self.is_playing {
++            // The next step of the fade: on this display, as often as it can show one.
++            self.draw(Some(surface), false, false, qh);
++        } else if self.is_playing
++            && let Some(os) = self.outputs.iter_mut().find(|os| os.layer.wl_surface() == surface)
++        {
+             // No new frame yet — keep the callback chain alive for this output only
+-            if let Some(os) = self
+-                .outputs
+-                .iter()
+-                .find(|o| o.layer.wl_surface() == surface)
+-            {
+-                os.layer
+-                    .wl_surface()
+-                    .frame(qh, os.layer.wl_surface().clone());
+-                os.layer.commit();
+-            }
++            os.ask(qh);
++            os.layer.commit();
+         }
+     }
+ 
+@@ -1828,6 +1764,8 @@ impl OutputHandler for WallpaperRenderer {
+             logical_size: logical_sz,
+             first_configure: true,
+             configured: false,
++            asked: false,
++            over: None,
+         });
+         self.invalidate_bounding_box();
+     }
+@@ -1922,7 +1860,7 @@ impl LayerShellHandler for WallpaperRenderer {
+             self.try_deferred_start(qh);
+             // Draw this output (black frame or first decoded frame)
+             let surface = layer.wl_surface().clone();
+-            self.draw_output_by_surface(&surface, qh);
++            self.draw(Some(&surface), true, true, qh);
+         }
+     }
+ }
+@@ -2035,6 +1973,9 @@ impl WorkspaceHandler for WallpaperRenderer {
+ delegate_compositor!(WallpaperRenderer);
+ delegate_output!(WallpaperRenderer);
+ delegate_shm!(WallpaperRenderer);
++delegate_subcompositor!(WallpaperRenderer);
++wayland_client::delegate_noop!(WallpaperRenderer: WpAlphaModifierV1);
++wayland_client::delegate_noop!(WallpaperRenderer: WpAlphaModifierSurfaceV1);
+ delegate_dmabuf!(WallpaperRenderer);
+ delegate_seat!(WallpaperRenderer);
+ delegate_layer!(WallpaperRenderer);
+@@ -2138,59 +2079,4 @@ mod frame_gate_tests {
+         });
+         assert!(result.is_err(), "the stretch itself does not check: callers must use frame_fits");
+     }
+-
+-    #[test]
+-    fn blending_two_sizes_shows_the_new_frame() {
+-        let old = vec![10u8; 16];
+-        let new = vec![200u8; 32];
+-        let mut dst = Vec::new();
+-        blend_frames(&old, &new, &mut dst, 0.5);
+-        assert_eq!(dst, new);
+-    }
+-
+-    #[test]
+-    fn blending_runs_from_the_old_frame_to_the_new_one() {
+-        let old = vec![0u8; 8];
+-        let new = vec![255u8; 8];
+-        let mut dst = Vec::new();
+-        blend_frames(&old, &new, &mut dst, fade_alpha(0));
+-        assert_eq!(&dst[..3], &[0, 0, 0]);
+-        blend_frames(&old, &new, &mut dst, fade_alpha(FADE_DURATION_MS / 2));
+-        assert!((120..=135).contains(&dst[0]));
+-        blend_frames(&old, &new, &mut dst, fade_alpha(FADE_DURATION_MS));
+-        assert!(dst[0] >= 254);
+-    }
+-
+-    #[test]
+-    fn the_fade_is_eased_and_stays_in_range() {
+-        assert_eq!(fade_alpha(0), 0.0);
+-        assert_eq!(fade_alpha(FADE_DURATION_MS), 1.0);
+-        assert_eq!(fade_alpha(FADE_DURATION_MS * 3), 1.0);
+-        assert!(fade_alpha(FADE_DURATION_MS / 4) < 0.25);
+-        assert!(fade_alpha(FADE_DURATION_MS * 3 / 4) > 0.75);
+-        let mut last = 0.0;
+-        for ms in (0..=FADE_DURATION_MS).step_by(50) {
+-            let a = fade_alpha(ms);
+-            assert!(a >= last);
+-            last = a;
+-        }
+-    }
+-
+-    #[test]
+-    fn a_4k_blend_is_quick_and_exact_at_the_ends() {
+-        let n = 3840 * 2160 * 4;
+-        let old = vec![200u8; n];
+-        let new = vec![40u8; n];
+-        let mut dst = Vec::new();
+-        blend_frames(&old, &new, &mut dst, 0.0);
+-        assert_eq!(&dst[..4], &[200, 200, 200, 255]);
+-        blend_frames(&old, &new, &mut dst, 1.0);
+-        assert_eq!(&dst[..4], &[40, 40, 40, 255]);
+-        let start = std::time::Instant::now();
+-        for step in 0..10 {
+-            blend_frames(&old, &new, &mut dst, step as f32 / 10.0);
+-        }
+-        let each = start.elapsed() / 10;
+-        eprintln!("4K blend: {each:?}");
+-    }
+ }
+-- 
+2.98.0
+

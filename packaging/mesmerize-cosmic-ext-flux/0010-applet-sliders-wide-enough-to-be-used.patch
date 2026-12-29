@@ -1,0 +1,47 @@
+From b345848d09b1f820425d689601fc1def13506454 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:52:10 -0500
+Subject: [PATCH] applet: sliders wide enough to be used
+
+Assisted-by: Claude
+---
+ applet/src/app.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/applet/src/app.rs b/applet/src/app.rs
+index 503fc1e..7f37711 100644
+--- a/applet/src/app.rs
++++ b/applet/src/app.rs
+@@ -13,6 +13,8 @@ use futures_util::SinkExt;
+ 
+ const APP_ID: &str = "io.github.franz_net.CosmicExtAppletFlux";
+ const LONGEST_CROSSFADE_MS: u32 = 2000;
++/// Left to itself a slider beside a long label is as short as its handle.
++const SLIDER_WIDTH: f32 = 130.0;
+ 
+ #[derive(Debug, Clone)]
+ pub enum Message {
+@@ -213,7 +215,8 @@ impl cosmic::Application for AppModel {
+                 widget::slider(5.0..=60.0, self.config.fps_cap as f64, |v| {
+                     Message::SetFpsCap(v as u32)
+                 })
+-                .step(1.0),
++                .step(1.0)
++                .width(Length::Fixed(SLIDER_WIDTH)),
+             );
+             content = content.add(fps_row);
+         }
+@@ -227,7 +230,9 @@ impl cosmic::Application for AppModel {
+             let ms = self.config.crossfade_ms.min(LONGEST_CROSSFADE_MS);
+             content = content.add(widget::settings::item(
+                 format!("{} ({:.1} s)", fl!("crossfade-length"), f64::from(ms) / 1000.0),
+-                widget::slider(0..=LONGEST_CROSSFADE_MS, ms, Message::SetCrossfadeMs).step(100u32),
++                widget::slider(0..=LONGEST_CROSSFADE_MS, ms, Message::SetCrossfadeMs)
++                    .step(100u32)
++                    .width(Length::Fixed(SLIDER_WIDTH)),
+             ));
+         }
+ 
+-- 
+2.98.0
+
