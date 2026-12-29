@@ -4,8 +4,11 @@
   OUT/mesmerize-desktop-VERSION-arch-x86_64.tar    the built packages + SHA256SUMS: the file for the GitHub release
   packaging/aur/mesmerize-desktop-bin/             PKGBUILD + install files for the AUR: one package made of all of them,
                                                    and mesmerize-login-bin, the login screen, as a package of its own (an offer)
-    python3 scripts/release-arch.py dist-local/release/2026.12.29 2026.12.29"""
-import json, re, subprocess, sys, tarfile
+    python3 scripts/release-arch.py dist-local/release/2026.12.29 2026.12.29
+
+For this computer alone (scripts/desktop-local.sh): MZ_RECIPE_DIR=FOLDER puts the recipe there instead, MZ_PKGREL=1.2 is
+its release number, MZ_LOCAL=1 makes it take the archive from the recipe's own folder instead of GitHub."""
+import json, os, re, subprocess, sys, tarfile
 from pathlib import Path
 M = Path(__file__).resolve().parents[1]; OUT = Path(sys.argv[1]); VER = sys.argv[2]
 man = json.loads((OUT / 'manifest.json').read_text())
@@ -50,7 +53,8 @@ sha = subprocess.run(['sha256sum', str(OUT / tar_name)], capture_output=True, te
 dep, prov, conf, lic = meta(main)
 ldep, lprov, lconf, llic = meta(login, also=set(main) | {base(p) for p in prov})
 ldep = sorted(set(ldep) | {f'mesmerize-desktop-bin={VER}'})
-A = M / 'packaging/aur/mesmerize-desktop-bin'; A.mkdir(parents=True, exist_ok=True)
+A = Path(os.environ.get('MZ_RECIPE_DIR') or M / 'packaging/aur/mesmerize-desktop-bin'); A.mkdir(parents=True, exist_ok=True)
+REL = os.environ.get('MZ_PKGREL', '1'); LOCAL = bool(os.environ.get('MZ_LOCAL'))
 unpack = lambda group: '\n'.join(f"  _unpack '{m['file']}'" for _, m in sorted(group.items()))
 (A / 'PKGBUILD').write_text(f'''# Maintainer: TheAssFoundation <https://github.com/TheAssFoundation/Mesmerize/issues>
 # The Mesmerize desktop, built: COSMIC with HDR, glass, Auto FSR 4 and frame generation for games and video, desktop
@@ -64,12 +68,12 @@ unpack = lambda group: '\n'.join(f"  _unpack '{m['file']}'" for _, m in sorted(g
 pkgbase=mesmerize-desktop-bin
 pkgname=(mesmerize-desktop-bin mesmerize-login-bin)
 pkgver={VER}
-pkgrel=1
+pkgrel={REL}
 arch=('x86_64')
 url='https://github.com/TheAssFoundation/Mesmerize'
 license=({' '.join("'" + l + "'" for l in sorted(set(lic) | set(llic)))})
 options=('!strip' '!debug')
-source=("$url/releases/download/mesmerize-$pkgver/{tar_name.replace(VER, '$pkgver')}")
+source=("{'' if LOCAL else '$url/releases/download/mesmerize-$pkgver/'}{tar_name.replace(VER, '$pkgver')}")
 sha256sums=('{sha}')
 
 prepare() {{

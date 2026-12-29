@@ -5,7 +5,10 @@ For every name the file of the version that is INSTALLED on this machine is take
 from /srv/mesmerize or dist-local; a few names are replaced by their plain-x86-64 rebuilds (SWAP). Nothing is built here.
 Writes OUT/pkgs/*.pkg.tar.zst (links), OUT/manifest.json and prints what stands in the way of publishing:
 files that are missing, AMD's library, the owner's name or home folder inside a file, packages built before plain flags.
-    python3 scripts/release-collect.py dist-local/release/2026.12.29"""
+    python3 scripts/release-collect.py dist-local/release/2026.12.29
+
+MZ_PARTS=FOLDER: take every part from the package files in that folder instead (by the name inside each file, or a
+name it provides). For a computer that has the one package installed and none of the separate ones (scripts/desktop-local.sh)."""
 import collections, glob, json, os, re, subprocess, sys, time
 from pathlib import Path
 M = Path(__file__).resolve().parents[1]; OUT = Path(sys.argv[1]); (OUT / 'pkgs').mkdir(parents=True, exist_ok=True)
@@ -25,7 +28,17 @@ def sh(*a, **k):
     return subprocess.run(a, capture_output=True, text=True, **k)
 
 
+PARTS = {}
+if os.environ.get('MZ_PARTS'):
+    for f in sorted(Path(os.environ['MZ_PARTS']).iterdir()):
+        info = sh('bsdtar', '-xOf', str(f), '.PKGINFO').stdout
+        for k in re.findall(r'^pkgname = (.+)$', info, re.M) + [re.split('[<>=]', x)[0] for x in re.findall(r'^provides = (.+)$', info, re.M)]:
+            PARTS.setdefault(k, f)
+
+
 def find(n):
+    if PARTS:
+        return PARTS.get(n) or PARTS.get({'gtk-nocsd-git': 'mesmerize-gtk-nocsd', 'eww': 'mesmerize-eww'}.get(n))
     if n in SWAP:
         return M / SWAP[n] if (M / SWAP[n]).exists() else None
     v = sh('pacman', '-Q', n).stdout.split()[1]
