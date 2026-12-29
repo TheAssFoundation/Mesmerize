@@ -1,6 +1,6 @@
 # System76 COSMIC Notifications, with Mesmerize's applet disconnect fix.
 pkgname=mesmerize-cosmic-notifications
-pkgver=1.12.0.mz3
+pkgver=1.12.0.mz4
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC notification daemon with disconnected applet cleanup'
@@ -8,19 +8,22 @@ arch=(x86_64)
 url=https://github.com/pop-os/cosmic-notifications
 license=(GPL-3.0-only)
 groups=(cosmic)
-depends=(cosmic-icon-theme libgcc glibc libxkbcommon wayland)
+depends=(cosmic-icon-theme libgcc glibc libxkbcommon wayland wl-clipboard)
 makedepends=(cargo git)
 provides=('cosmic-notifications=1:1.12.0')
 conflicts=(cosmic-notifications)
 options=(!lto)
 _commit=ec04a74d4f68be668d4b4b1e8f6a78ea413e167c
-source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch text-outline.py)
-b2sums=('SKIP' '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085' 'SKIP')
+source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch 0002-notification-copy-and-select.patch text-outline.py)
+b2sums=('SKIP' '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085' 'a5fbb99abdb6e4642d0e759c4b938c4fa5473fe2390fb403c77baaf407f78b7d06234dc84f4d861671ef2401e07b9c8238d1c30970b1dc5343b223fd3c008c99' 'SKIP')
 prepare() {
   cd cosmic-notifications
   [[ $(git rev-parse HEAD) == "$_commit" ]] || return 1
   git apply --check ../0001-prune-disconnected-applets.patch
   git apply ../0001-prune-disconnected-applets.patch
+  # notification cards: right-click copies the text, the text can be highlighted (NOTIF29)
+  git apply --check ../0002-notification-copy-and-select.patch
+  git apply ../0002-notification-copy-and-select.patch
   cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
