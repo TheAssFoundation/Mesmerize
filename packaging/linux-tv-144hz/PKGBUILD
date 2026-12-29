@@ -1,0 +1,77 @@
+# Maintainer: Mesmerize (unofficial)
+# linux-tv-144hz: Linux 7.4 from kernel.org, unchanged except for one fix: drm/edid reads the CTA-861
+# Type VII video timing block (extended tag 34). A TV that offers 3840x2160 at 144 Hz only there gets
+# that mode. Without the patch the highest mode on such a TV is 120 Hz.
+#
+# Unofficial: not from Arch Linux or kernel.org maintainers. Installs beside the other kernels; the
+# stock kernel of Arch stays as it is. The patch is the upstream draft in dist-local/frl-check/upstream/
+# (not yet sent to the mailing list). The config is the running kernel's config (kernel.org 7.4 build of
+# 28 Dec 2026), with the local version set to -tv-144hz.
+#
+# Kernel source: GPL-2.0-only, https://www.kernel.org . Patch: GPL-2.0-only, written by the Mesmerize owner
+# with AI assistance (disclosed in the cover letter).
+pkgbase=linux-tv-144hz
+pkgname=linux-tv-144hz
+pkgver=7.4
+pkgrel=1
+pkgdesc='Linux 7.4 with the CTA-861 Type VII timing fix for 144 Hz HDMI TVs (unofficial, Mesmerize)'
+arch=(x86_64)
+url=https://www.kernel.org
+license=(GPL-2.0-only)
+makedepends=(bc cpio gettext libelf openssl pahole perl python rust rust-bindgen rust-src tar xz zstd clang llvm)
+options=('!strip' '!debug' '!lto')
+_srcname=linux-7.4
+_patch=0001-drm-edid-parse-the-CTA-861-Type-VII-video-timing-block.patch
+source=("https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$pkgver.tar.xz"
+        "$_patch"
+        config
+        linux-tv-144hz.preset)
+sha256sums=('59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6'
+            '4f7111cc7685fabec14d157e343f29e51869033042902fb1955ffd1fa54a3fd8'
+            '6cb827531d7d5c3bc6518da2a351c307444eab779cbd69e670f43ebfb7ace34f'
+            'e6be8b739a1a948e21c6040aa3daa7965342e3c377a03762e3e98f0c9279f9fc')
+export KBUILD_BUILD_HOST=mesmerize KBUILD_BUILD_USER=$pkgbase KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
+
+prepare() {
+    cd "$_srcname"
+    # the one change: the EDID reader takes the Type VII timings (see the patch's commit message)
+    patch -Np1 < "$srcdir/$_patch"
+    cp "$srcdir/config" .config
+    # the local version becomes -tv-144hz: the release is 7.4.0-tv-144hz
+    scripts/config --set-str LOCALVERSION "-tv-144hz" -d LOCALVERSION_AUTO
+    make olddefconfig
+    # the kernel must still be the one that was built and tested
+    grep -q '^CONFIG_LOCALVERSION="-tv-144hz"' .config
+    make -s kernelrelease > version
+    [ "$(<version)" = "7.4.0-tv-144hz" ]
+}
+
+build() {
+    cd "$_srcname"
+    make -j"${MZ_JOBS:-8}" bzImage
+    make -j"${MZ_JOBS:-8}" modules
+}
+
+package() {
+    depends=(coreutils initramfs kmod)
+    optdepends=('linux-firmware: firmware images needed for some devices')
+    pkgdesc="$pkgdesc"
+    cd "$_srcname"
+
+    local modulesdir="$pkgdir/usr/lib/modules/$(<version)"
+
+    echo "Installing boot image..."
+    install -Dm644 "$(make -s image_name)" "$modulesdir/vmlinuz"
+
+    # Used by mkinitcpio and the boot menu to name the kernel
+    echo "$pkgbase" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
+
+    echo "Installing modules..."
+    ZSTD_CLEVEL=19 make INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 \
+        DEPMOD=/doesnt/exist modules_install  # Suppress depmod
+
+    # remove build links
+    rm "$modulesdir/build"
+
+    install -Dm644 "$srcdir/linux-tv-144hz.preset" "$pkgdir/etc/mkinitcpio.d/linux-tv-144hz.preset"
+}

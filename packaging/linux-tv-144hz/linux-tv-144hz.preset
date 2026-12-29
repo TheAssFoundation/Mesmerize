@@ -1,0 +1,5 @@
+# mkinitcpio preset for the linux-tv-144hz kernel (Mesmerize). Ships in /etc/mkinitcpio.d/.
+ALL_config="/etc/mkinitcpio.conf"
+ALL_kver="/usr/lib/modules/7.4.0-tv-144hz/vmlinuz"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-tv-144hz.img"

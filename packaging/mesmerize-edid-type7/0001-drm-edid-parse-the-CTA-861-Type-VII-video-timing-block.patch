@@ -1,0 +1,86 @@
+Subject: [PATCH] drm/edid: parse the CTA-861 Type VII video timing block
+
+Some HDMI 2.1 TVs list their highest refresh modes only in a CTA-861
+Type VII Video Timing Data Block (CTA extended tag 34). drm_edid skips
+this block, so the mode never reaches user space. Seen on a TCL 65T7
+whose EDID (manufacturer TCL, model 38483) offers 3840x2160 at 144 Hz
+(1306.21 MHz pixel clock). On
+Linux 7.4 the connector mode list for that TV stops at 120 Hz.
+
+Parse the block with the existing DisplayID Type VII detailed timing
+helper, which reads the same 20-byte timing layout. The result is never
+marked preferred: Type VII block revision 2 and later use bit 7 of the
+timing flags for YCbCr 4:2:0.
+
+Tested on Linux 7.4 (kernel.org tarball) with this patch and the TV
+above: the mode list contains 3840x2160 @ 144.00 Hz, and that mode is
+active on the CRTC with VRR enabled and HDR output on. Without the
+patch the mode is absent and the highest mode is 120 Hz.
+
+Reproduction data (EDID and mode lists, serial number removed) is in
+the cover letter.
+Jesse Laverdure bluedinosaur139@gmail.com
+---
+--- a/drivers/gpu/drm/drm_edid.c	2026-12-27 10:54:53.629885286 -0500
++++ b/drivers/gpu/drm/drm_edid.c	2026-12-27 10:54:53.683569531 -0500
+@@ -4215,6 +4215,7 @@
+ #define CTA_EXT_DB_HDR_STATIC_METADATA	6
+ #define CTA_EXT_DB_420_VIDEO_DATA	14
+ #define CTA_EXT_DB_420_VIDEO_CAP_MAP	15
++#define CTA_EXT_DB_T7VTDB		34
+ #define CTA_EXT_DB_HF_EEODB		0x78
+ #define CTA_EXT_DB_HF_SCDB		0x79
+ 
+@@ -5286,6 +5287,13 @@
+ 	return cea_db_is_extended_tag(db, CTA_EXT_DB_420_VIDEO_DATA);
+ }
+ 
++/* Extended tag, block revision, then at least one 20 byte type VII timing */
++static bool cea_db_is_t7vtdb(const struct cea_db *db)
++{
++	return cea_db_is_extended_tag(db, CTA_EXT_DB_T7VTDB) &&
++		cea_db_payload_len(db) >= 22;
++}
++
+ static bool cea_db_is_hdmi_hdr_metadata_block(const struct cea_db *db)
+ {
+ 	return cea_db_is_extended_tag(db, CTA_EXT_DB_HDR_STATIC_METADATA) &&
+@@ -5380,6 +5388,29 @@
+ 	*y420cmdb_map = map;
+ }
+ 
++static struct drm_display_mode *
++drm_mode_displayid_detailed(struct drm_device *dev,
++			    const struct displayid_detailed_timings_1 *timings,
++			    bool type_7, int block_rev);
++
++/* CTA-861 DisplayID Type VII Video Timing Data Block (T7VTDB) */
++static int add_t7vtdb_modes(struct drm_connector *connector,
++			    const struct cea_db *db)
++{
++	const struct displayid_detailed_timings_1 *timings =
++		(const void *)(cea_db_data(db) + 2);
++	struct drm_display_mode *mode;
++
++	/* In a T7VTDB, flag bit 7 means YCbCr 4:2:0, never preferred */
++	mode = drm_mode_displayid_detailed(connector->dev, timings, true, 2);
++	if (!mode)
++		return 0;
++
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
+ static int add_cea_modes(struct drm_connector *connector,
+ 			 const struct drm_edid *drm_edid)
+ {
+@@ -5401,6 +5432,8 @@
+ 			/* Add 4:2:0(only) modes present in EDID */
+ 			modes += do_y420vdb_modes(connector, vdb420,
+ 						  cea_db_payload_len(db) - 1);
++		} else if (cea_db_is_t7vtdb(db)) {
++			modes += add_t7vtdb_modes(connector, db);
+ 		}
+ 	}
+ 	cea_db_iter_end(&iter);

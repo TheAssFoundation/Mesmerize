@@ -1,0 +1,25 @@
+# Maintainer: TheAssFoundation <https://github.com/TheAssFoundation/Mesmerize>
+# mesmerize-edid-type7: the one kernel patch behind 144 Hz (and 288 Hz at 1080p) on HDMI 2.1 TVs that list
+# their top modes only in a CTA-861 Type VII video timing block. This package carries the patch and its
+# notes, so the fix can be read, checked and rebuilt without the kernel package. The kernel package
+# linux-tv-144hz builds Linux 7.4 with this same patch (its own copy, same sha256).
+# The patch is GPL-2.0-only, written with AI assistance (disclosed in the cover letter, see README.md).
+pkgname=mesmerize-edid-type7
+pkgver=1.0
+pkgrel=1
+pkgdesc='EDID patch for Linux 7.4: reads the CTA-861 Type VII video timings (144 Hz and 288 Hz modes on HDMI 2.1 TVs)'
+arch=(any)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-2.0-only)
+depends=()
+source=('0001-drm-edid-parse-the-CTA-861-Type-VII-video-timing-block.patch'
+        'README.md')
+sha256sums=('4f7111cc7685fabec14d157e343f29e51869033042902fb1955ffd1fa54a3fd8'
+            'SKIP')
+
+package() {
+  local share="$pkgdir/usr/share/mesmerize/kernel-patches/linux-7.4"
+  install -Dm644 "$srcdir/0001-drm-edid-parse-the-CTA-861-Type-VII-video-timing-block.patch" \
+    "$share/0001-drm-edid-parse-the-CTA-861-Type-VII-video-timing-block.patch"
+  install -Dm644 "$srcdir/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
