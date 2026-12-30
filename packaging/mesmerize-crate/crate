@@ -173,7 +173,9 @@ def bwrap_argv(net, program, dbus="off"):
     other entries (Wayland, audio, ...) are put back, so the program cannot reach the desktop's D-Bus services.
     dbus on: the runtime folder is left as it is."""
     home = str(Path.home())
-    argv = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+    # --unshare-pid: the program sees only its own processes. Without it the box could list, read through
+    # /proc/PID/root and signal every process of the same user outside the box (found by tests/abuse, 30 Dec).
+    argv = ["bwrap", "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--bind", home, home, "--bind", "/tmp", "/tmp"]
     if dbus == "off":
         rt = runtime_dir()

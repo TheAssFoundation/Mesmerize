@@ -71,6 +71,9 @@ Saved switches of one app.
 .SH NOTES
 Network off also blocks the program's own network sockets. Apps that need the desktop's services (portals, notifications,
 single-instance hand-off) may behave differently with \fB\-\-dbus off\fR.
+.PP
+The box has its own process list: the program cannot see, signal or read the processes outside it. Home is still shared
+and writable (files are a later phase), so a program can still write into your home folder.
 .SH REQUIREMENTS
 bubblewrap (\fBbwrap\fR). Install it with
 .BR "pacman \-S bubblewrap" .
