@@ -1,0 +1,19 @@
+FROM docker.io/library/ubuntu:26.10
+# What the recipes need to compile on Ubuntu. Read by build.sh: the line above names the system, the rest runs in it.
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends ca-certificates curl git build-essential > /dev/null
+# one by one: a name this release does not have is reported, not fatal
+for p in makepkg pacman-package-manager fakeroot git-lfs just cargo rustc clang lld mold cmake meson ninja-build nasm pkg-config patch zstd \
+  libarchive-tools python3 python3-pil python3-fonttools python3-gi glslc glslang-tools spirv-tools libvulkan-dev hwdata \
+  libwayland-dev wayland-protocols libxkbcommon-dev libinput-dev libudev-dev libsystemd-dev libseat-dev libgbm-dev \
+  libegl1-mesa-dev libegl-dev libdrm-dev libpixman-1-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libssl-dev libflatpak-dev \
+  libpam0g-dev libexpat1-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libdbus-1-dev libonig-dev libgtk-3-dev \
+  libgtk-layer-shell-dev libdbusmenu-gtk3-dev libadwaita-1-dev libgtk-4-dev librsvg2-bin libgstreamer1.0-dev \
+  libgstreamer-plugins-base1.0-dev libjpeg-turbo8-dev libjpeg-dev libturbojpeg0-dev libdisplay-info-dev libclang-dev llvm-dev qt6-base-dev \
+  qt6-declarative-dev liblayershellqtinterface-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
+  libavfilter-dev libavdevice-dev libva-dev libdav1d-dev libnotify-dev libpolkit-gobject-1-dev libcairo2-dev \
+  libpango1.0-dev libgdk-pixbuf-2.0-dev libgirepository1.0-dev libqalculate-dev libgmp-dev libmpfr-dev dpkg-dev file; do
+  apt-get install -y -qq --no-install-recommends "$p" > /dev/null 2>&1 || echo "NOT AVAILABLE: $p"
+done
+rustc --version; cargo --version; just --version; makepkg --version | head -1

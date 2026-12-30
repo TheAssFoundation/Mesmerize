@@ -1,0 +1,15 @@
+FROM registry.fedoraproject.org/fedora:45
+# What the recipes need to compile on Fedora. Read by build.sh: the line above names the system, the rest runs in it.
+dnf -y -q install --skip-unavailable pacman fakeroot git git-lfs just cargo rust clang lld mold cmake meson ninja-build nasm gcc gcc-c++ make \
+  patch diffutils which zstd bsdtar libarchive findutils python3 python3-pillow python3-fonttools python3-gobject \
+  'dnf-command(builddep)' pkgconf-pkg-config glslc glslang spirv-tools spirv-tools-devel vulkan-headers vulkan-loader-devel hwdata \
+  wayland-devel wayland-protocols-devel libxkbcommon-devel libinput-devel systemd-devel libseat-devel mesa-libgbm-devel \
+  mesa-libEGL-devel libdrm-devel pixman-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel openssl-devel \
+  flatpak-devel pam-devel expat-devel fontconfig-devel freetype-devel glib2-devel dbus-devel oniguruma-devel \
+  gtk3-devel gtk-layer-shell-devel libdbusmenu-gtk3-devel libadwaita-devel gtk4-devel librsvg2-tools \
+  gstreamer1-devel gstreamer1-plugins-base-devel libjpeg-turbo-devel turbojpeg-devel libdisplay-info-devel clang-devel llvm-devel \
+  qt6-qtbase-devel qt6-qtdeclarative-devel layer-shell-qt-devel ffmpeg-free-devel libva-devel dav1d-devel \
+  libnotify-devel polkit-devel cairo-devel pango-devel gdk-pixbuf2-devel gobject-introspection-devel rpm-build
+dnf -y -q builddep cosmic-comp cosmic-session cosmic-settings cosmic-applets cosmic-files cosmic-term cosmic-player \
+  cosmic-store cosmic-edit cosmic-greeter cosmic-panel cosmic-osd cosmic-workspaces || echo "builddep: some source packages were not found (continuing)"
+rustc --version; cargo --version; just --version; makepkg --version | head -1

@@ -1,0 +1,30 @@
+# Recipes that hold machine code and are compiled again inside each foreign system (Fedora, Ubuntu), in this order.
+# The parts without machine code (artwork, fonts, videos) are taken as built for Arch: they are the same files.
+# name                      settings for this recipe (NAME=value ...)
+mesmerize-eww
+mesmerize-gtk-nocsd
+mesmer-gtk                  MESMERIZE_REPO=/repo
+mesmerize-widgets           MESMERIZE_REPO=/repo
+mesmerize-auto-fsr
+mesmer-login-sddm-theme     MESMERIZE_REPO=/repo
+mesmerize-clippy-land
+mesmerize-cosmic-ext-flux
+mesmerize-cosmic-session
+mesmerize-cosmic-settings-daemon
+mesmerize-settings
+mesmerize-cosmic-panel
+mesmerize-cosmic-notifications
+mesmerize-cosmic-osd
+mesmerize-cosmic-terminal
+mesmerize-cosmic-files
+mesmerize-cosmic-applets
+mesmerize-desktop-parts
+mesmerize-apps
+mesmerize-cosmic-hdr        PKGVER=1.12.0+hdr1.mz43 PKGREL=1 COSMIC_HDR_REPO=file:///repo/upstream/cosmic-hdr COSMIC_HDR_COMP=95c96fe9e0a64150129e32cdf6a25708e5100236 COSMIC_HDR_SMITHAY=7065e6418f1050dd4ae212dd0cafccf3cc3183fd COSMIC_HDR_SETTINGS=aa617c3fd855cd15b0e3e52066e08c0993a1dc93
+# Stock COSMIC parts the desktop uses unchanged (Arch's own recipes, see stock/README.md)
+stock/cosmic-randr
+stock/cosmic-idle
+stock/cosmic-sound-theme
+stock/pop-launcher
+stock/cosmic-greeter
+stock/cosmic-comp

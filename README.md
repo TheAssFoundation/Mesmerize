@@ -181,7 +181,24 @@ Then log out and pick **Mesmerize** in your login screen's list of sessions. GNO
 - **The Mesmerize login screen** is an offer, never switched on by itself: your wallpaper video and the glass behind the name-and-password box, in HDR where the screen has it. Install `mesmerize-login-bin` (the second package of the same recipe), then `sudo mesmer-login on`; `sudo mesmer-login off` puts back exactly what was there. It needs SDDM as the login manager.
 - Tested before publishing in a clean Arch virtual machine: install, login, AMD's library, the login screen on, removal (`packaging/release/tests/arch-guest.sh`). A virtual machine has no HDR screen and no AMD graphics card: those parts are tested on the maintainer's own computer only.
 
-Fedora and Ubuntu packages are in work and will be attached to the releases when each has passed the same test.
+**Fedora 45**, one package from the [release](https://github.com/TheAssFoundation/Mesmerize/releases/tag/mesmerize-2026.12.29) (not in any repository, so updates are a new download):
+
+```
+curl -LO https://github.com/TheAssFoundation/Mesmerize/releases/download/mesmerize-2026.12.29/mesmerize-desktop-2026.12.29-1.fc45.x86_64.rpm
+curl -LO https://github.com/TheAssFoundation/Mesmerize/releases/download/mesmerize-2026.12.29/mesmerize-desktop-2026.12.29-1.fc45.x86_64.rpm.sha256
+sha256sum -c mesmerize-desktop-2026.12.29-1.fc45.x86_64.rpm.sha256
+sudo dnf install ./mesmerize-desktop-2026.12.29-1.fc45.x86_64.rpm
+mesmerize-fsr-setup                 # once, as your user: AMD's FSR library
+```
+
+Then log out and pick **Mesmerize** in the login screen's list. Remove it with `sudo dnf remove mesmerize-desktop`.
+
+- The desktop lives in `/opt/mesmerize`, with links from the places the system looks in. It was compiled on Fedora 45 from the same patch series as the Arch packages.
+- It cannot be installed beside Fedora's own COSMIC packages (`cosmic-session`, `cosmic-comp` and the others): the package declares the conflict, so remove those first. GNOME and KDE stay as they are.
+- The Mesmerize login screen is inside the same package and off until you say `sudo mesmer-login on` (SDDM must be your login manager); `sudo mesmer-login off` gives back what you had.
+- Tested before publishing in a clean Fedora 45 virtual machine with SDDM, at 1920x1080 and 3840x2160 and with SELinux enforcing: install, login, lock and unlock, AMD's library, Settings, the login screen on, removal (`packaging/release/tests/foreign-guest.sh`). Not tested: Fedora's COSMIC spin (its login manager is one of the packages this one replaces), GDM as the login manager, HDR, a real AMD graphics card. Known: with SELinux enforcing the login screen may not refresh the last user's wallpaper by itself (one refused call, `mesmer-login-prepare.service`); the login itself works.
+
+An Ubuntu package is in work and will be attached to the release when it has passed the same test.
 
 ### Building from source
 
