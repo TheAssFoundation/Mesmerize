@@ -1,0 +1,6 @@
+sleep 12
+shot before-click
+click 960 12
+sleep 3
+shot after-clock-click
+sleep 1

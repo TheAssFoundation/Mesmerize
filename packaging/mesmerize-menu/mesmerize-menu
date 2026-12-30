@@ -57,7 +57,11 @@ class Menu(Gtk.Application):
         win.set_title("Mesmerize menu")
         LayerShell.init_for_window(win)
         LayerShell.set_layer(win, LayerShell.Layer.OVERLAY)
-        LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.EXCLUSIVE)
+        # on demand, not exclusive: an exclusive keyboard cancels the grabs of the tray and glass popups, so they closed
+        LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.ON_DEMAND)
+        # the launcher closes when a click takes the keyboard elsewhere (after it has had it once)
+        self._had_focus = False
+        win.connect("notify::is-active", self.on_active_changed)
         # no anchors: the compositor centres the pane on the screen, both ways
         win.set_default_size(self.settings["width"], self.settings["height"])
         win.add_css_class("mz-menu")
@@ -182,6 +186,12 @@ class Menu(Gtk.Application):
 
     def on_child_activated(self, _grid, child):
         self.launch(child._mz_row)
+
+    def on_active_changed(self, win, _param):
+        if win.is_active():
+            self._had_focus = True
+        elif self._had_focus:
+            win.close()  # a click elsewhere took the focus: the launcher closes, the clicked thing opens
 
     def on_key(self, _ctl, keyval, _code, _state):
         if keyval == Gdk.KEY_Escape:
