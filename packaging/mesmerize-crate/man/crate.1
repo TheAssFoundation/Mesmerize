@@ -1,0 +1,95 @@
+.TH CRATE 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+crate \- run a program inside a box (bubblewrap sandbox) with easy switches
+.SH SYNOPSIS
+.B crate run
+[\fB\-\-net\fR {on,off}] [\fB\-\-id\fR \fINAME\fR] [\fB\-\-keep\-running\fR] [\fB\-\-yes\fR]
+\fB\-\-\fR \fIPROGRAM\fR [\fIARGS\fR...]
+.br
+.B crate set
+\fINAME\fR net {on,off}
+.br
+.B crate show
+\fINAME\fR
+.SH DESCRIPTION
+.B crate
+starts a program inside a bubblewrap (bwrap) box. Inside the box the whole system is read-only, except your home folder and
+\fI/tmp\fR, which stay writable. Network access is off unless it is switched on.
+.PP
+Before the box starts, crate stops every running copy of
+.I PROGRAM
+that belongs to you. It matches the exact process name, not the whole command line, then waits until the copies are gone.
+If one is still running after the wait, crate refuses to start a second copy. A running copy would otherwise ignore the box.
+.PP
+Only the first word after the subcommand is the program. Every word after it is passed to the program as an argument.
+If there are extra words, crate prints the exact command and asks
+.RB \(lq "run this? [y/N]" \(rq
+before it stops anything. Answer
+.B y
+to go on; any other answer starts nothing.
+.SH SUBCOMMANDS
+.TP
+.B run
+Start a program boxed. Options must come before the program name.
+.TP
+.B set \fINAME\fR net {on,off}
+Remember the network switch for an app. The setting is kept in
+.I ~/.config/mesmerize/crates/NAME.toml
+(key \fInet\fR, default \fIoff\fR).
+.TP
+.B show \fINAME\fR
+Print an app's saved settings.
+.SH OPTIONS FOR run
+.TP
+.BR \-\-net " {on,off}"
+Network for this start only. Without it, the saved setting is used.
+.TP
+.BR \-\-id " \fINAME\fR"
+Use the settings and the stop check of app \fINAME\fR instead of the program's file name.
+.TP
+.B \-\-keep\-running
+Do not stop running copies of the program first.
+.TP
+.B \-\-yes
+Do not ask when extra words follow the program name.
+.TP
+.B \-\-
+Ends the crate options. Put it before the program name, as in
+.IR "crate run \-\- brave" .
+.SH EXIT STATUS
+0 when the program ended normally. 1 when bubblewrap is missing, when a copy did not stop in time, or when the question was
+answered no. Otherwise the program's own exit status.
+.SH FILES
+.TP
+.I ~/.config/mesmerize/crates/NAME.toml
+Saved switches of one app.
+.SH REQUIREMENTS
+bubblewrap (\fBbwrap\fR). Install it with
+.BR "pacman \-S bubblewrap" .
+.SH EXAMPLES
+Start Brave with the network off:
+.RS
+.nf
+crate run \-\- brave
+.fi
+.RE
+.PP
+Start Brave with the network on, for this start only:
+.RS
+.nf
+crate run \-\-net on \-\- brave
+.fi
+.RE
+.PP
+Remember the network switch for Steam, then start it:
+.RS
+.nf
+crate set steam net on
+crate run \-\- steam
+.fi
+.RE
+.SH SEE ALSO
+.BR crate\-restart (1),
+.BR bwrap (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

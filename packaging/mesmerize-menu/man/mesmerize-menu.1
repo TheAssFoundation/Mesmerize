@@ -1,0 +1,39 @@
+.TH MESMERIZE\-MENU 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-menu \- the Mesmerize app launcher (Super key)
+.SH SYNOPSIS
+.B mesmerize\-menu
+[\fB\-\-list\fR]
+.SH DESCRIPTION
+.B mesmerize\-menu
+opens a grid of the installed applications, in a window on the layer above the desktop. Settings is always first.
+Type in the search box to filter the grid. Press Enter or click an icon to start the app; the menu closes.
+.PP
+The Super key runs it. Pressing Super again while it is open closes it. So does Escape, or a click outside the window
+(once the window has had focus).
+.PP
+The hamburger button in the upper left sets the icon size, the window width and the window height. The values are kept in
+.IR ~/.config/mesmerize/menu.json .
+The colours follow the COSMIC theme.
+.SH OPTIONS
+.TP
+.B \-\-list
+Print every app the menu would show, one per line: the name, a tab, then the desktop file id. Nothing is opened.
+.SH FILES
+.TP
+.I ~/.config/mesmerize/menu.json
+Icon size, window width and window height.
+.TP
+.I $XDG_RUNTIME_DIR/mesmerize\-menu.pid
+The process id of the open menu. A second start reads it and closes the open menu instead.
+.TP
+.I ~/.local/share/applications, /usr/share/applications
+Where the apps come from. Desktop entries marked NoDisplay or Hidden are left out.
+.SH SIGNALS
+SIGTERM closes an open menu, the same as Escape.
+.SH EXIT STATUS
+0 on a normal close or with \fB\-\-list\fR.
+.SH SEE ALSO
+.BR crate (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

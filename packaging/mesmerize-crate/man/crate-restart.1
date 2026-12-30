@@ -1,0 +1,33 @@
+.TH CRATE\-RESTART 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+crate\-restart \- stop every running copy of a program, then start it boxed with crate
+.SH SYNOPSIS
+.B crate\-restart
+\fINAME\fR [\fIARGS\fR...]
+.SH DESCRIPTION
+.B crate\-restart
+finds your running processes whose exact name is
+.IR NAME ,
+sends them SIGTERM (\fBpkill \-x\fR, graceful first), waits up to 20 seconds until they are gone, and then runs
+.RI "" "crate run \-\- " NAME " " ARGS...
+.PP
+It never matches on the whole command line. If copies are still running after the wait, it prints a message and starts nothing.
+.SH OPTIONS
+This command has no options of its own. Everything after
+.I NAME
+is passed to
+.BR crate (1)
+as the program's arguments.
+.SH EXIT STATUS
+1 when a copy is still running after the wait. Otherwise the status of
+.BR crate (1).
+.SH EXAMPLE
+.RS
+.nf
+crate\-restart steam
+.fi
+.RE
+.SH SEE ALSO
+.BR crate (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).
