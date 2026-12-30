@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Mesmerize menu: the Super key's launcher. A centred layer-shell pane (GTK4 + gtk4-layer-shell) with an icon grid,
+# a search field, and a hamburger menu at the upper left for the icon size and the window size.
+# The layer surface keeps GTK's default namespace (gtk-layer-shell), which the compositor gives glass.
+# A second start while it is open closes it (the pid file identifies this menu only).
+# Usage: mesmerize-menu            open (or close, when open)
+#        mesmerize-menu --list     print the programs (no window)
+# Written with AI assistance (Claude).
+import os, subprocess, sys
+from pathlib import Path
+
+LAYER_SHELL_LIB = "/usr/lib/libgtk4-layer-shell.so"
+
+
+def preload_layer_shell():
+    """gtk4-layer-shell must load before libwayland: Python loads it too late, so the program starts once more with it preloaded."""
+    if os.environ.get("MZ_MENU_PRELOADED") == "1" or not Path(LAYER_SHELL_LIB).exists():
+        return
+    if LAYER_SHELL_LIB in os.environ.get("LD_PRELOAD", ""):
+        return
+    env = dict(os.environ, MZ_MENU_PRELOADED="1",
+               LD_PRELOAD=(LAYER_SHELL_LIB + " " + os.environ.get("LD_PRELOAD", "")).strip())
+    os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], env)
+if __name__ == "__main__" and "--list" not in sys.argv[1:]:
+    preload_layer_shell()
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import menu_core as core  # noqa: E402
+
+import gi  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gio, GLib, GLibUnix, Gtk, Gdk  # noqa: E402
+from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
+
+SETTINGS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/menu.json"
+PID_FILE = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "mesmerize-menu.pid"
+
+
+class Menu(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="net.mesmerize.Menu", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.settings = core.load_settings(SETTINGS)
+        self.rows = core.read_entries()
+        self.win = None
+
+    # --- window --------------------------------------------------------------------------------------------
+    def do_activate(self):
+        if self.win:
+            self.win.present()
+            return
+        self.apply_css()
+        win = Gtk.ApplicationWindow(application=self)
+        win.set_decorated(False)
+        win.set_title("Mesmerize menu")
+        LayerShell.init_for_window(win)
+        LayerShell.set_layer(win, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.EXCLUSIVE)
+        # no anchors: the compositor centres the pane on the screen, both ways
+        win.set_default_size(self.settings["width"], self.settings["height"])
+        win.add_css_class("mz-menu")
+        self.win = win
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_margin_top(14)
+        root.set_margin_bottom(14)
+        root.set_margin_start(16)
+        root.set_margin_end(16)
+        win.set_child(root)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        root.append(top)
+        self.menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Menu settings")
+        self.menu_button.set_popover(self.build_settings_popover())
+        top.append(self.menu_button)
+        self.search = Gtk.SearchEntry(placeholder_text="Search", hexpand=True)
+        self.search.connect("search-changed", self.on_search)
+        self.search.connect("activate", self.on_search_activate)
+        top.append(self.search)
+
+        scroller = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        root.append(scroller)
+        self.grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, valign=Gtk.Align.START,
+                                min_children_per_line=1, max_children_per_line=40,
+                                column_spacing=14, row_spacing=14)
+        self.visible = list(self.rows)
+        self.grid.set_filter_func(self.filter_child)
+        self.grid.connect("child-activated", self.on_child_activated)
+        scroller.set_child(self.grid)
+        self.images = []
+        for r in self.rows:
+            self.grid.append(self.make_tile(r))
+
+        key = Gtk.EventControllerKey()
+        key.connect("key-pressed", self.on_key)
+        win.add_controller(key)
+        win.connect("close-request", self.on_close)
+        self.write_pid()
+        win.present()
+        self.search.grab_focus()
+
+    def make_tile(self, r):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.CENTER)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        icon = r["icon"] if r["icon"] and Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).has_icon(r["icon"]) else "application-x-executable"
+        img = Gtk.Image.new_from_icon_name(icon)
+        img.set_pixel_size(self.settings["icon_size"])
+        box.append(img)
+        label = Gtk.Label(label=r["name"], wrap=True, max_width_chars=14, justify=Gtk.Justification.CENTER)
+        label.set_wrap_mode(2)  # WORD_CHAR
+        label.add_css_class("mz-tile-label")
+        box.append(label)
+        child = Gtk.FlowBoxChild()
+        child.set_child(box)
+        child.add_css_class("mz-tile")
+        child._mz_row = r
+        self.images.append(img)
+        return child
+
+    def build_settings_popover(self):
+        pop = Gtk.Popover()
+        grid = Gtk.Grid(column_spacing=10, row_spacing=10, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+        pop.set_child(grid)
+        self.scales = {}
+        rows = [("icon_size", "Icon size", 48, 160, 4), ("width", "Width", 600, 2400, 20), ("height", "Height", 400, 1500, 20)]
+        for i, (key, text, lo, hi, step) in enumerate(rows):
+            grid.attach(Gtk.Label(label=text, xalign=0), 0, i, 1, 1)
+            spin = Gtk.SpinButton.new_with_range(lo, hi, step)
+            spin.set_value(self.settings[key])
+            spin.set_hexpand(True)
+            spin.connect("value-changed", self.on_setting, key)
+            grid.attach(spin, 1, i, 1, 1)
+            self.scales[key] = spin
+        reset = Gtk.Button(label="Reset sizes")
+        reset.connect("clicked", self.on_reset)
+        grid.attach(reset, 0, len(rows), 2, 1)
+        return pop
+
+    # --- behaviour -----------------------------------------------------------------------------------------
+    def on_setting(self, spin, key):
+        if self._setting_busy:
+            return
+        self.settings[key] = core.clamp(key, spin.get_value())
+        core.save_settings(SETTINGS, self.settings)
+        self.apply_settings()
+
+    _setting_busy = False
+
+    def on_reset(self, _button):
+        self._setting_busy = True
+        try:
+            self.settings = dict(core.DEFAULTS)
+            for k, spin in self.scales.items():
+                spin.set_value(self.settings[k])
+        finally:
+            self._setting_busy = False
+        core.save_settings(SETTINGS, self.settings)
+        self.apply_settings()
+
+    def apply_settings(self):
+        for img in self.images:
+            img.set_pixel_size(self.settings["icon_size"])
+        self.win.set_default_size(self.settings["width"], self.settings["height"])
+        self.win.set_size_request(self.settings["width"], self.settings["height"])
+
+    def filter_child(self, child):
+        return child._mz_row in self.visible
+
+    def on_search(self, entry):
+        self.visible = core.filter_entries(self.rows, entry.get_text())
+        self.grid.invalidate_filter()
+
+    def on_search_activate(self, _entry):
+        if self.visible:
+            self.launch(self.visible[0])
+
+    def on_child_activated(self, _grid, child):
+        self.launch(child._mz_row)
+
+    def on_key(self, _ctl, keyval, _code, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.win.close()
+            return True
+        return False
+
+    def launch(self, row):
+        argv = core.clean_exec(row["exec"])
+        if argv:
+            # the program gets its own transient scope, so closing the menu does not stop it
+            subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--", *argv],
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        self.win.close()
+
+    def apply_css(self):
+        c = core.theme_colours()
+        r, g, b = (int(c["base"][i:i + 2], 16) for i in (1, 3, 5))
+        css = f"""
+        window.mz-menu {{ background-color: rgba({r}, {g}, {b}, 0.72); color: {c['on']}; border-radius: 24px; }}
+        .mz-tile {{ border-radius: 14px; padding: 4px; color: {c['on']}; }}
+        .mz-tile:hover, .mz-tile:focus {{ background-color: {c['hover']}; }}
+        .mz-tile-label {{ color: {c['on']}; }}
+        .mz-menu entry, .mz-menu searchentry {{ color: {c['on']}; }}
+        """
+        prov = Gtk.CssProvider()
+        prov.load_from_string(css)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    # --- toggle ----------------------------------------------------------------------------------------------
+    def write_pid(self):
+        PID_FILE.write_text(str(os.getpid()))
+
+    def on_close(self, _win):
+        try:
+            if PID_FILE.read_text().strip() == str(os.getpid()):
+                PID_FILE.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def main(argv):
+    rows = core.read_entries()
+    if "--list" in argv:
+        for r in rows:
+            print(f"{r['name']}\t{r['id']}")
+        return 0
+    if core.stop_open_menu(PID_FILE, os.getpid()):
+        return 0  # Super pressed again while the menu is open: it closes
+    app = Menu()
+    # SIGTERM (the second Super press) ends the loop the same way as Escape, so the pid file is removed too
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, 15, lambda: (app.quit(), False)[1])
+    try:
+        return app.run([sys.argv[0]])
+    finally:
+        try:
+            if PID_FILE.read_text().strip() == str(os.getpid()):
+                PID_FILE.unlink()
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,5 @@
+sleep 8
+ei type zed
+sleep 2
+shot search-zed
+sleep 1

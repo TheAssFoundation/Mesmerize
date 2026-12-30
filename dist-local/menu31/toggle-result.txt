@@ -1,0 +1,4 @@
+pidfile: 295  first=295
+second press exit code: 0
+first menu closed
+pidfile after: none

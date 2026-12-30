@@ -1,0 +1,5 @@
+sleep 8
+click 124 70
+sleep 2
+shot settings-popover
+sleep 1
