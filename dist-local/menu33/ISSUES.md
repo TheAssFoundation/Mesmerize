@@ -9,3 +9,7 @@ Kept so they can be addressed together. Each entry: what was seen, where, whethe
 6. **`ei step needs EIKEYS`** (sandbox test runner): the typing step needs `EIKEYS=dist-local/tools/eikeys`. Harness setting, not a defect.
 7. **`ModeNotFound` / `mode or scale not set`** (nested test): the output size needs `COSMIC_BACKEND=x11 COSMIC_X11_SIZE=WxH XRESIZE=...` as well as `cosmic-randr mode`. Harness setting.
 8. **`PyGIDeprecationWarning: GLib.unix_signal_add`**: fixed (now `GLibUnix.signal_add`).
+
+9. **Workspaces on the live desktop** (owner, 30 Dec): workspaces were hard to use for the test, and the owner could not open another instance of the launcher there. Not diagnosed. Note: a second start of `mesmerize-menu` closes an open one by design (toggle), so an instance may look like it "does not open" when one is already up. The live test is dropped for now at the owner's decision; nested tests remain the check.
+
+10. **Near miss, my fault (30 Dec):** a test cleanup used `pkill -f "dummy 60"`, which matched my own shell's command line and ended the shell (exit 143). Broad matching is forbidden by the owner's rules. Cleaned up by exact process IDs only; nothing else was affected (checked). The restart test now uses only IDs it started (packaging/mesmerize-crate/tests/test_restart.sh).

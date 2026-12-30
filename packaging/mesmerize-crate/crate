@@ -6,7 +6,7 @@
 #   crate show NAME                                            what the app's box is set to
 # Settings: ~/.config/mesmerize/crates/NAME.toml. Failure is closed: without bwrap nothing starts.
 # Written with AI assistance (Claude).
-import argparse, os, re, shutil, subprocess, sys, tomllib
+import argparse, os, re, shutil, signal, subprocess, sys, tomllib
 from pathlib import Path
 
 CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
@@ -38,6 +38,93 @@ def save(name, net):
     return p
 
 
+SHARED_BIN = {"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/lib", "/usr/share", "/opt", "/"}
+
+
+def install_dirs(prog0):
+    """Folders that belong to one program: the folder of its real file (unless it is a shared folder such as /usr/bin),
+    and /usr/lib/NAME, /usr/share/NAME, /opt/NAME. Steam: /usr/bin/steam is a script, its program is in /usr/lib/steam."""
+    base = Path(prog0).name
+    found = shutil.which(prog0) or prog0
+    real = Path(os.path.realpath(found))
+    dirs = set()
+    if str(real.parent) not in SHARED_BIN:
+        dirs.add(str(real.parent))
+    for d in (f"/usr/lib/{base}", f"/usr/share/{base}", f"/opt/{base}"):
+        if Path(d).is_dir():
+            dirs.add(d)
+    return dirs
+
+
+def _proc_table():
+    """pid -> (ppid, exe, uid) for every process we can read."""
+    table = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            exe = os.path.realpath(entry / "exe")
+            uid = entry.stat().st_uid
+        except (OSError, ValueError, IndexError):
+            continue
+        table[int(entry.name)] = (ppid, exe, uid)
+    return table
+
+
+def running_instances(prog0):
+    """Processes of this user that run this program: their executable is in the program's folders, and every child
+    of those (a program's helpers). Never the crate itself or its parents."""
+    me = os.getuid()
+    table = _proc_table()
+    dirs = install_dirs(prog0)
+    skip = set()
+    pid = os.getpid()
+    while pid and pid in table:
+        skip.add(pid)
+        pid = table[pid][0]
+    mains = {p for p, (pp, exe, uid) in table.items()
+             if uid == me and p not in skip and any(exe.startswith(d + "/") for d in dirs)}
+    tree = set(mains)
+    changed = True
+    while changed:
+        changed = False
+        for p, (pp, exe, uid) in table.items():
+            if p not in tree and pp in tree and p not in skip and uid == me:
+                tree.add(p)
+                changed = True
+    return sorted(tree)
+
+
+def stop_running(prog0, wait=20.0):
+    """Asks the running copies to stop (SIGTERM), waits until they are gone. Returns (stopped, still_running)."""
+    import time
+    pids = running_instances(prog0)
+    if not pids:
+        return [], []
+    for p in pids:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    end = time.time() + wait
+    while time.time() < end:
+        left = [p for p in pids if Path(f"/proc/{p}").exists() and not _is_zombie(p)]
+        if not left:
+            break
+        time.sleep(0.25)
+    left = [p for p in pids if Path(f"/proc/{p}").exists() and not _is_zombie(p)]
+    return pids, left
+
+
+def _is_zombie(pid):
+    try:
+        return (Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z")
+    except OSError:
+        return True
+
+
 def bwrap_argv(net, program):
     """The bubblewrap command line: the whole system read only, the real home as it is (files are phase 2),
     fresh /dev and /proc, and no network namespace sharing when net is off."""
@@ -55,6 +142,7 @@ def main(argv):
     r = sub.add_parser("run", help="start a program boxed")
     r.add_argument("--net", choices=["on", "off"])
     r.add_argument("--id", default=None, help="app name whose settings apply (default: the program's name)")
+    r.add_argument("--keep-running", action="store_true", help="do not stop a copy of the program that is already running")
     r.add_argument("program", nargs=argparse.REMAINDER)
     s = sub.add_parser("set", help="remember a switch for an app")
     s.add_argument("name")
@@ -81,6 +169,13 @@ def main(argv):
         print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
               file=sys.stderr)
         return 1
+    if not a.keep_running:
+        stopped, left = stop_running(prog[0])
+        if stopped:
+            print(f"crate: stopped the running copy of {name} (pids {stopped}); waiting until it is gone", file=sys.stderr)
+        if left:
+            print(f"crate: {name} did not stop in time (pids {left}); not starting a second copy", file=sys.stderr)
+            return 1
     cmd = bwrap_argv(net, prog)
     print(f"crate: {name} with network {net}", file=sys.stderr)
     return subprocess.call(cmd)
