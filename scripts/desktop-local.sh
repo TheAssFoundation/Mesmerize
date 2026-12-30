@@ -28,7 +28,9 @@ for f in "$@"; do
 done
 n=$(( $(cat "$L/count" 2>/dev/null || echo 0) + 1 )); out=$L/build-$n; [ ! -e "$out" ]
 MZ_PARTS=$parts python3 "$M/scripts/release-collect.py" "$out" | tail -4
-w=$(mktemp -d /dev/shm/mz-desktop-local.XXXXXX); trap 'rm -rf -- "$w"' EXIT
+# RAM for the archive (about 0.5 GB): /dev/shm when it has room, else /tmp (also RAM here). Other jobs may fill /dev/shm.
+base=/dev/shm; [ "$(df --output=avail -B1 /dev/shm | tail -1)" -gt 3000000000 ] || base=/tmp
+w=$(mktemp -d "$base/mz-desktop-local.XXXXXX"); trap 'rm -rf -- "$w"' EXIT
 MZ_RECIPE_DIR=$w/recipe MZ_PKGREL=1.$n MZ_LOCAL=1 python3 "$M/scripts/release-arch.py" "$out" "$ver" | head -1
 mv "$out"/mesmerize-desktop-*-arch-x86_64.tar "$w/recipe/"
 (cd "$w/recipe" && BUILDDIR=$w/build PKGDEST=$out SRCDEST=$w/recipe makepkg -f -d --noconfirm > "$out/makepkg.log" 2>&1) || { tail -20 "$out/makepkg.log"; exit 1; }
