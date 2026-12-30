@@ -1,0 +1,44 @@
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index 439d2a9..f2a1a5c 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -193,6 +193,12 @@ impl Config {
+                 c
+             });
+ 
++        // Focus navigation (focus follows cursor, cursor follows focus) is not part of
++        // Mesmerize: these stay off whatever the config file says, so they cannot come back.
++        cosmic_comp_config.focus_follows_cursor = false;
++        cosmic_comp_config.cursor_follows_focus = false;
++        cosmic_comp_config.focus_follows_cursor_delay = 250;
++
+         // `cursor_hide_timeout` was replaced by the grouped `cursor_hide` key.
+         // Seed the new key once so configs hand-edited before the rename keep
+         // working; the old file is left in place so a downgrade still reads it.
+@@ -988,24 +994,8 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut
+                     .revalidate(&state.common.config.cosmic_conf);
+                 state.publish_xwayland_ei_session();
+             }
+-            "focus_follows_cursor" => {
+-                let new = get_config::<bool>(&config, "focus_follows_cursor");
+-                if new != state.common.config.cosmic_conf.focus_follows_cursor {
+-                    state.common.config.cosmic_conf.focus_follows_cursor = new;
+-                }
+-            }
+-            "cursor_follows_focus" => {
+-                let new = get_config::<bool>(&config, "cursor_follows_focus");
+-                if new != state.common.config.cosmic_conf.cursor_follows_focus {
+-                    state.common.config.cosmic_conf.cursor_follows_focus = new;
+-                }
+-            }
+-            "focus_follows_cursor_delay" => {
+-                let new = get_config::<u64>(&config, "focus_follows_cursor_delay");
+-                if new != state.common.config.cosmic_conf.focus_follows_cursor_delay {
+-                    state.common.config.cosmic_conf.focus_follows_cursor_delay = new;
+-                }
+-            }
++            // Focus navigation is not part of Mesmerize: its keys are held off (see load()).
++            "focus_follows_cursor" | "cursor_follows_focus" | "focus_follows_cursor_delay" => {}
+             "edge_snap_threshold" => {
+                 let new = get_config::<u32>(&config, "edge_snap_threshold");
+                 if new != state.common.config.cosmic_conf.edge_snap_threshold {
