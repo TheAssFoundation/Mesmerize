@@ -1,0 +1,68 @@
+diff --git a/src/recovery/services.rs b/src/recovery/services.rs
+index 44aa8e8..2df0e41 100644
+--- a/src/recovery/services.rs
++++ b/src/recovery/services.rs
+@@ -174,8 +174,18 @@ pub fn session_services() -> Vec<ServiceDef> {
+ 			"cosmic-notifications",
+ 			PANEL_NOTIFICATIONS_FD,
+ 		),
+-		named("cosmic-app-library", "com.system76.CosmicAppLibrary"),
+-		named("cosmic-launcher", "com.system76.CosmicLauncher"),
++	];
++	// Mesmerize ships Fuzzel as its launcher: the COSMIC app library and launcher are started
++	// only when their programs are installed, so a missing one is not a failing service.
++	services.extend(
++		[
++			named("cosmic-app-library", "com.system76.CosmicAppLibrary"),
++			named("cosmic-launcher", "com.system76.CosmicLauncher"),
++		]
++		.into_iter()
++		.filter(installed),
++	);
++	services.extend(vec![
+ 		named("cosmic-workspaces", "com.system76.CosmicWorkspaces"),
+ 		osd(),
+ 		osk(),
+@@ -184,9 +194,41 @@ pub fn session_services() -> Vec<ServiceDef> {
+ 		unnamed("cosmic-files-applet"),
+ 		unnamed("cosmic-idle"),
+ 		screen_reader,
+-	];
++	]);
+ 	if std::env::var_os("MESMERIZE_SAFE_MODE").is_none() {
+ 		services.extend(Some(widgets()).filter(installed));
+ 	}
+ 	services
+ }
++
++#[cfg(test)]
++mod launcher_presence_tests {
++	use super::*;
++
++	// Absent launcher programs are not services; present ones are. Only the PATH is changed here.
++	#[test]
++	fn launchers_are_services_only_when_installed() {
++		let dir = std::env::temp_dir().join(format!("mz-launcher-absent-{}", std::process::id()));
++		std::fs::create_dir_all(&dir).unwrap();
++		let old = std::env::var_os("PATH");
++		let ids = |dir: &std::path::Path| -> Vec<String> {
++			// SAFETY: this is the only test that touches PATH in this binary's test run.
++			unsafe { std::env::set_var("PATH", dir) };
++			session_services().into_iter().map(|def| def.spec.id).collect()
++		};
++		let without = ids(&dir);
++		assert!(!without.iter().any(|id| id == "cosmic-launcher" || id == "cosmic-app-library"));
++		assert!(without.iter().any(|id| id == "cosmic-workspaces"));
++		std::fs::write(dir.join("cosmic-launcher"), "").unwrap();
++		std::fs::write(dir.join("cosmic-app-library"), "").unwrap();
++		let with = ids(&dir);
++		assert!(with.iter().any(|id| id == "cosmic-launcher"));
++		assert!(with.iter().any(|id| id == "cosmic-app-library"));
++		match old {
++			// SAFETY: as above.
++			Some(path) => unsafe { std::env::set_var("PATH", path) },
++			None => unsafe { std::env::remove_var("PATH") },
++		}
++		let _ = std::fs::remove_dir_all(&dir);
++	}
++}
