@@ -1,0 +1,36 @@
+From 181ff30ea01c41123ad53ed1a31508fba44523ba Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:30:25 +0000
+Subject: [PATCH] Countdown cancels instead of acting
+
+A shutdown, restart or logout dialog that nobody answers used to run its action after 60 seconds.
+Now the timeout only closes the dialog; the action runs only when the user confirms.
+---
+ src/components/app.rs | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/components/app.rs b/src/components/app.rs
+index 4314925..4416dfb 100644
+--- a/src/components/app.rs
++++ b/src/components/app.rs
+@@ -682,14 +682,14 @@ impl cosmic::Application for App {
+                 Task::none()
+             }
+             Msg::Countdown => {
+-                if let Some((surface_id, a, countdown)) = self.action_to_confirm.as_mut() {
++                if let Some((surface_id, _, countdown)) = self.action_to_confirm.as_mut() {
+                     *countdown -= 1;
+                     if *countdown == 0 {
++                        // No answer in time: cancel. The action runs only when the user confirms.
+                         let id = *surface_id;
+-                        let a = a.clone();
+ 
+                         self.action_to_confirm = None;
+-                        return Task::batch(vec![destroy_layer_surface(id), a.perform()]);
++                        return destroy_layer_surface(id);
+                     }
+                 }
+                 Task::none()
+-- 
+2.98.0
+

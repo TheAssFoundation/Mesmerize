@@ -1,0 +1,211 @@
+From c6c1b96d3cae1aca6dbd502d0b004313ca9119ad Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:40:01 +0000
+Subject: [PATCH] Power button: a dropdown in Power (suspend, power off, ask
+ first, do nothing)
+
+The power button sends the key XF86PowerOff. Its custom shortcut binding is written here,
+so the compositor runs the chosen action. Ask first keeps the confirmation dialog.
+---
+ cosmic-settings/src/pages/power/mod.rs | 113 ++++++++++++++++++++++++-
+ i18n/en/cosmic_settings.ftl            |   7 ++
+ 2 files changed, 119 insertions(+), 1 deletion(-)
+
+diff --git a/cosmic-settings/src/pages/power/mod.rs b/cosmic-settings/src/pages/power/mod.rs
+index 891ba2816..0fdb92caf 100644
+--- a/cosmic-settings/src/pages/power/mod.rs
++++ b/cosmic-settings/src/pages/power/mod.rs
+@@ -8,7 +8,9 @@ use cosmic::iced::widget::{column, row};
+ use cosmic::iced::{self, Alignment, Length, stream};
+ use cosmic::widget::{self, settings, space, text};
+ use cosmic::{Apply, Task, surface};
+-use cosmic_config::{Config, CosmicConfigEntry};
++use cosmic_config::{Config, ConfigGet, ConfigSet, CosmicConfigEntry};
++use cosmic_settings_config::shortcuts::{self, Binding, Shortcuts, action::System};
++use std::str::FromStr;
+ use cosmic_idle_config::CosmicIdleConfig;
+ use cosmic_settings_page::{self as page, Section, section};
+ use futures::{SinkExt, StreamExt};
+@@ -72,6 +74,60 @@ impl ThelioLedState {
+     }
+ }
+ 
++/// The power button is the key XF86PowerOff. A custom binding for it replaces the compositor's default one.
++const POWER_BUTTON_KEY: &str = "XF86PowerOff";
++/// Index of "Ask first" in the dropdown: the compositor's own confirmation dialog, the default.
++const POWER_BUTTON_ASK: usize = 2;
++
++/// The action for each entry of the dropdown, in the order of the dropdown.
++fn power_button_action(index: usize) -> shortcuts::Action {
++    match index {
++        0 => shortcuts::Action::System(System::Suspend),
++        1 => shortcuts::Action::Spawn("systemctl poweroff".to_string()),
++        2 => shortcuts::Action::System(System::PowerOff),
++        _ => shortcuts::Action::Disable,
++    }
++}
++
++/// Which dropdown entry the power button has now.
++fn power_button_index(config: Option<&Config>) -> usize {
++    let Some(config) = config else {
++        return POWER_BUTTON_ASK;
++    };
++    let Ok(custom) = config.get::<Shortcuts>("custom") else {
++        return POWER_BUTTON_ASK;
++    };
++    let binding = Binding::from_str(POWER_BUTTON_KEY).expect("XF86PowerOff is a key name");
++    match custom.0.get(&binding) {
++        Some(action) => (0..4)
++            .find(|&i| power_button_action(i) == *action)
++            .unwrap_or(POWER_BUTTON_ASK),
++        None => POWER_BUTTON_ASK,
++    }
++}
++
++/// Writes the power button's binding into the shortcuts config; the compositor picks it up from there.
++fn set_power_button(config: Option<&Config>, index: usize) {
++    let Some(config) = config else {
++        return;
++    };
++    let mut custom = config.get::<Shortcuts>("custom").unwrap_or_default();
++    let binding = Binding::from_str(POWER_BUTTON_KEY).expect("XF86PowerOff is a key name");
++    custom.0.insert(binding, power_button_action(index));
++    if let Err(why) = config.set("custom", custom) {
++        tracing::error!(?why, "failed to write the power button setting");
++    }
++}
++
++fn power_button_labels() -> Vec<String> {
++    vec![
++        fl!("power-button", "suspend"),
++        fl!("power-button", "power-off"),
++        fl!("power-button", "ask"),
++        fl!("power-button", "nothing"),
++    ]
++}
++
+ pub struct Page {
+     entity: page::Entity,
+     battery: Battery,
+@@ -85,10 +141,15 @@ pub struct Page {
+     current_power_profile: Option<PowerProfile>,
+     thelio_leds: HashMap<ThelioLedState, (u8, u8)>,
+     thelio_led_mode_labels: Vec<String>,
++    /// The dropdown entry the power button has now, its labels, and the shortcuts config it is kept in
++    power_button_index: usize,
++    power_button_labels: Vec<String>,
++    shortcuts_config: Option<Config>,
+ }
+ 
+ impl Default for Page {
+     fn default() -> Self {
++        let shortcuts_config = Config::new("com.system76.CosmicSettings.Shortcuts", 1).ok();
+         let idle_config = Config::new("com.system76.CosmicIdle", 1).unwrap();
+         let idle_conf = CosmicIdleConfig::get_entry(&idle_config).unwrap_or_else(|(_, conf)| conf);
+ 
+@@ -113,6 +174,9 @@ impl Default for Page {
+             idle_conf,
+             backend: None,
+             current_power_profile: None,
++            power_button_index: power_button_index(shortcuts_config.as_ref()),
++            power_button_labels: power_button_labels(),
++            shortcuts_config,
+             thelio_leds: HashMap::new(),
+             thelio_led_mode_labels: vec![
+                 fl!("power-button-led", "continuous"),
+@@ -141,6 +205,7 @@ impl page::Page<crate::pages::Message> for Page {
+             sections.insert(battery_info()),
+             sections.insert(connected_devices()),
+             sections.insert(profiles()),
++            sections.insert(power_button()),
+             sections.insert(power_saving()),
+             sections.insert(thelio_leds()),
+         ])
+@@ -360,6 +425,8 @@ pub enum Message {
+     ScreenOffTimeChange(Option<Duration>),
+     SuspendOnAcTimeChange(Option<Duration>),
+     SuspendOnBatteryTimeChange(Option<Duration>),
++    /// The power button's action: an index into the dropdown
++    PowerButtonChange(usize),
+     BackendAvailabilityCheck(Option<backend::PowerBackendEnum>),
+     CurrentPowerProfileUpdate(PowerProfile),
+     Surface(surface::Action<crate::app::Message>),
+@@ -397,6 +464,10 @@ impl Page {
+                     });
+                 }
+             }
++            Message::PowerButtonChange(index) => {
++                self.power_button_index = index;
++                set_power_button(self.shortcuts_config.as_ref(), index);
++            }
+             Message::UpdateBattery(battery) => self.battery = battery,
+             Message::UpdateDeviceBattery(path, battery) => {
+                 for device in &mut self.connected_devices {
+@@ -648,6 +719,46 @@ fn profiles() -> Section<crate::pages::Message> {
+         })
+ }
+ 
++fn power_button_row<'a>(
++    label: &'a str,
++    labels: &'a [String],
++    selected: usize,
++) -> cosmic::Element<'a, Message> {
++    settings::item(
++        label,
++        widget::dropdown::popup_dropdown(
++            labels,
++            Some(selected),
++            Message::PowerButtonChange,
++            cosmic::iced::window::Id::RESERVED,
++            Message::Surface,
++            |a| crate::app::Message::PageMessage(crate::pages::Message::Power(a)),
++        ),
++    )
++    .into()
++}
++
++fn power_button() -> Section<crate::pages::Message> {
++    let mut descriptions = Slab::new();
++    let when_pressed_desc = descriptions.insert(fl!("power-button", "when-pressed"));
++
++    Section::default()
++        .title(fl!("power-button"))
++        .descriptions(descriptions)
++        .view::<Page>(move |_binder, page, section| {
++            let descriptions = &section.descriptions;
++            settings::section()
++                .title(&section.title)
++                .add(power_button_row(
++                    &descriptions[when_pressed_desc],
++                    &page.power_button_labels,
++                    page.power_button_index,
++                ))
++                .apply(cosmic::Element::from)
++                .map(crate::pages::Message::Power)
++        })
++}
++
+ fn power_saving_row<'a>(
+     label: &'a str,
+     labels: &'a [String],
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 938f44a0f..5a403d6e4 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -836,6 +836,13 @@ power-saving = Power saving options
+     .auto-suspend-ac = Automatic suspend when plugged in
+     .auto-suspend-battery = Automatic suspend on battery power
+ 
++power-button = Power button
++    .when-pressed = When the power button is pressed
++    .suspend = Suspend
++    .power-off = Power off
++    .ask = Ask first (asks, cancels after 60 seconds)
++    .nothing = Do nothing
++
+ ## Input
+ 
+ acceleration-desc = Automatically adjusts tracking sensitivity based on speed
+-- 
+2.98.0
+

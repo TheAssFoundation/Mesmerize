@@ -12,9 +12,11 @@ test ! -e "$D"; test -r "$conf"
 w=$(mktemp -d "/tmp/mz-pkg-$n.XXXXXX"); trap 'rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE | tail -1)" = tmpfs ] || { echo "$w is not in RAM"; exit 1; }
 mkdir -p "$w"/{build,src,tmp,out,pkgb}; cp -rL "$S/." "$w/pkgb/"; cd "$w/pkgb"
+# as build-package.sh: the shared text helper, for every recipe that draws text
+grep -q text-outline.py "$S/PKGBUILD" && cp "$M/packaging/mesmerize-iced/text-outline.py" "$w/pkgb/"
 # the list of installed packages is not visible either: an empty one, and no dependency check here (pacman does it when installing)
 mkdir -p "$w/db/local"; printf '[options]\nDBPath = %s/db\n' "$w" > "$w/pacman.conf"
 printf '#!/bin/bash\nexec /usr/bin/pacman --config %q "$@"\n' "$w/pacman.conf" > "$w/pacman"; chmod +x "$w/pacman"
-env MESMERIZE_REPO="${MESMERIZE_REPO:-$M}" BUILDDIR="$w/build" SRCDEST="$w/src" PKGDEST="$w/out" LOGDEST="$w/out" TMPDIR="$w/tmp" PACMAN="$w/pacman" \
+env MESMERIZE_REPO="${MESMERIZE_REPO:-$M}" CARGO_HOME="$w/cargo" BUILDDIR="$w/build" SRCDEST="$w/src" PKGDEST="$w/out" LOGDEST="$w/out" TMPDIR="$w/tmp" PACMAN="$w/pacman" \
   makepkg --config "$conf" -f -d --noconfirm -L ${MAKEPKG_ARGS:-} > "$w/out/makepkg-console.log" 2>&1 || { tail -40 "$w/out/makepkg-console.log"; echo "makepkg failed"; exit 1; }
 mkdir "$D"; cp "$w"/out/* "$D/"; cd "$D"; sha256sum ./*.pkg.tar*
