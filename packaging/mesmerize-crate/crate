@@ -50,9 +50,23 @@ def install_dirs(prog0):
     dirs = set()
     if str(real.parent) not in SHARED_BIN:
         dirs.add(str(real.parent))
-    for d in (f"/usr/lib/{base}", f"/usr/share/{base}", f"/opt/{base}"):
-        if Path(d).is_dir():
-            dirs.add(d)
+    # a small wrapper script names the real program: take the folders of the absolute paths it mentions
+    try:
+        if real.stat().st_size < 4096:
+            for path in re.findall(r"/[^\s\"'\\;|&]+", real.read_text(errors="ignore")):
+                pd = os.path.realpath(os.path.dirname(path))
+                if pd not in SHARED_BIN and Path(pd).is_dir() and not pd.startswith(("/usr/", "/bin", "/etc")):
+                    dirs.add(pd)
+    except OSError:
+        pass
+    # folders named like the program, in the usual places (Steam is installed as ~/.local/share/Steam)
+    homes = [Path.home() / ".local/share", Path.home() / ".local/opt"]
+    for root in homes + [Path("/usr/lib"), Path("/usr/share"), Path("/opt")]:
+        if not root.is_dir():
+            continue
+        for d in root.iterdir():
+            if d.is_dir() and d.name.lower() == base.lower():
+                dirs.add(str(d))
     return dirs
 
 
@@ -84,14 +98,18 @@ def running_instances(prog0):
     while pid and pid in table:
         skip.add(pid)
         pid = table[pid][0]
+    # games started through Steam live in steamapps: they keep running when Steam restarts
+    def ours(exe):
+        return "/steamapps/" not in exe
+
     mains = {p for p, (pp, exe, uid) in table.items()
-             if uid == me and p not in skip and any(exe.startswith(d + "/") for d in dirs)}
+             if uid == me and p not in skip and ours(exe) and any(exe.startswith(d + "/") for d in dirs)}
     tree = set(mains)
     changed = True
     while changed:
         changed = False
         for p, (pp, exe, uid) in table.items():
-            if p not in tree and pp in tree and p not in skip and uid == me:
+            if p not in tree and pp in tree and p not in skip and uid == me and ours(exe):
                 tree.add(p)
                 changed = True
     return sorted(tree)
