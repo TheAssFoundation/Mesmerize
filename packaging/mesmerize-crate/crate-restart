@@ -1,0 +1,21 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# crate-restart NAME [ARGS...]: stop every running process named NAME (exact name, pkill -x), wait until they are
+# gone, then start NAME boxed with crate. Never matches on the whole command line (no pkill -f).
+# Written with AI assistance (Claude).
+set -u
+NAME=${1:?usage: crate-restart NAME [ARGS...]}
+shift
+if pgrep -x -u "$USER" "$NAME" > /dev/null; then
+  echo "crate-restart: stopping running $NAME"
+  pkill -x -u "$USER" "$NAME"
+  for _ in $(seq 1 80); do           # up to 20 s
+    pgrep -x -u "$USER" "$NAME" > /dev/null || break
+    sleep 0.25
+  done
+  if pgrep -x -u "$USER" "$NAME" > /dev/null; then
+    echo "crate-restart: $NAME is still running; not starting a second copy" >&2
+    exit 1
+  fi
+fi
+exec crate run -- "$NAME" "$@"
