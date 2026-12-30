@@ -87,23 +87,58 @@ def _proc_table():
     return table
 
 
-def running_instances(prog0):
-    """Processes of this user that run this program: their executable is in the program's folders, and every child
-    of those (a program's helpers). Never the crate itself or its parents."""
+INTERPRETERS = {"python", "python3", "perl", "ruby", "node", "bash", "sh", "dash", "zsh", "java"}
+
+
+def _cmdline(pid):
+    try:
+        return [a.decode(errors="ignore") for a in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def running_instances(prog, same_program=None):
+    """Processes of this user that are a running copy of PROG (argv list): the same executable (exact path), the same
+    program name (exact, as the kernel shows it), or a program in the program's own folders; plus every child of those
+    (its helpers). For an interpreter (python3 script.py) the script's path must be on the command line.
+    Games started through Steam (steamapps) are not counted, so they keep running. Never crate or its parents."""
     me = os.getuid()
     table = _proc_table()
+    prog0 = prog[0]
+    base = Path(prog0).name
+    real = os.path.realpath(shutil.which(prog0) or prog0)
     dirs = install_dirs(prog0)
     skip = set()
     pid = os.getpid()
     while pid and pid in table:
         skip.add(pid)
         pid = table[pid][0]
-    # games started through Steam live in steamapps: they keep running when Steam restarts
+
     def ours(exe):
         return "/steamapps/" not in exe
 
-    mains = {p for p, (pp, exe, uid) in table.items()
-             if uid == me and p not in skip and ours(exe) and any(exe.startswith(d + "/") for d in dirs)}
+    if base in INTERPRETERS and len(prog) > 1:
+        script = os.path.realpath(prog[1])
+        def is_copy(pid, exe):
+            return script in _cmdline(pid)
+    else:
+        def is_copy(pid, exe):
+            if exe == real:
+                return True  # the same executable
+            if any(exe.startswith(d + "/") for d in dirs):
+                return True  # a program in the program's own folders
+            comm = Path(f"/proc/{pid}/comm").read_text().strip()
+            return comm == base[:15]  # the same program name, as the kernel shows it
+
+    mains = set()
+    for p, (pp, exe, uid) in table.items():
+        if uid != me or p in skip or not ours(exe):
+            continue
+        try:
+            if is_copy(p, exe):
+                mains.add(p)
+        except OSError:
+            pass
     tree = set(mains)
     changed = True
     while changed:
@@ -115,10 +150,10 @@ def running_instances(prog0):
     return sorted(tree)
 
 
-def stop_running(prog0, wait=20.0):
+def stop_running(prog, wait=20.0):
     """Asks the running copies to stop (SIGTERM), waits until they are gone. Returns (stopped, still_running)."""
     import time
-    pids = running_instances(prog0)
+    pids = running_instances(prog)
     if not pids:
         return [], []
     for p in pids:
@@ -188,7 +223,7 @@ def main(argv):
               file=sys.stderr)
         return 1
     if not a.keep_running:
-        stopped, left = stop_running(prog[0])
+        stopped, left = stop_running(prog)
         if stopped:
             print(f"crate: stopped the running copy of {name} (pids {stopped}); waiting until it is gone", file=sys.stderr)
         if left:
@@ -196,7 +231,17 @@ def main(argv):
             return 1
     cmd = bwrap_argv(net, prog)
     print(f"crate: {name} with network {net}", file=sys.stderr)
-    return subprocess.call(cmd)
+    child = subprocess.Popen(cmd)
+    try:
+        child.wait(timeout=4)
+    except subprocess.TimeoutExpired:
+        return child.wait()  # still running after 4 s: it is the boxed copy, keep following it
+    # it ended at once: most likely it handed over to a copy that is still running outside the box
+    others = [p for p in running_instances(prog) if p != child.pid]
+    print(f"crate: {name} ended after {4}s or sooner (exit {child.returncode})"
+          + (f"; a copy is still running outside the box (pids {others}). Stop it and start again." if others else ""),
+          file=sys.stderr)
+    return child.returncode
 
 
 if __name__ == "__main__":
