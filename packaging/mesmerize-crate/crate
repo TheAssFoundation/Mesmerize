@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Crate: run a program in a box (bubblewrap). Phase 1: the network switch. Files stay as they are.
+#   crate run [--net on|off] [--id NAME] -- PROGRAM [ARGS...]    start PROGRAM boxed (default: network off)
+#   crate set NAME net on|off                                  remember the switch for an app NAME
+#   crate show NAME                                            what the app's box is set to
+# Settings: ~/.config/mesmerize/crates/NAME.toml. Failure is closed: without bwrap nothing starts.
+# Written with AI assistance (Claude).
+import argparse, os, re, shutil, subprocess, sys, tomllib
+from pathlib import Path
+
+CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
+DEFAULT = {"net": "off"}  # a program with no crate file starts with the network off
+
+
+def _safe_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name or ""):
+        raise SystemExit(f"crate: bad name {name!r} (letters, digits, . _ - only)")
+    return name
+
+
+def load(name):
+    p = CRATES / f"{_safe_name(name)}.toml"
+    if not p.exists():
+        return dict(DEFAULT)
+    with p.open("rb") as f:
+        data = tomllib.load(f)
+    net = data.get("net", DEFAULT["net"])
+    if net not in ("on", "off"):
+        raise SystemExit(f"crate: {p}: net must be on or off")
+    return {"net": net}
+
+
+def save(name, net):
+    CRATES.mkdir(parents=True, exist_ok=True)
+    p = CRATES / f"{_safe_name(name)}.toml"
+    p.write_text(f'# Crate settings for {name} (written by `crate set`)\nnet = "{net}"\n')
+    return p
+
+
+def bwrap_argv(net, program):
+    """The bubblewrap command line: the whole system read only, the real home as it is (files are phase 2),
+    fresh /dev and /proc, and no network namespace sharing when net is off."""
+    home = str(Path.home())
+    argv = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--bind", home, home, "--bind", "/tmp", "/tmp"]
+    if net == "off":
+        argv.append("--unshare-net")
+    return argv + ["--"] + program
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="crate", description="run programs in a box")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="start a program boxed")
+    r.add_argument("--net", choices=["on", "off"])
+    r.add_argument("--id", default=None, help="app name whose settings apply (default: the program's name)")
+    r.add_argument("program", nargs=argparse.REMAINDER)
+    s = sub.add_parser("set", help="remember a switch for an app")
+    s.add_argument("name")
+    s.add_argument("what", choices=["net"])
+    s.add_argument("value", choices=["on", "off"])
+    w = sub.add_parser("show", help="show an app's settings")
+    w.add_argument("name")
+    a = ap.parse_args(argv)
+
+    if a.cmd == "set":
+        print(f"crate: {a.name}: {a.what} = {a.value} (saved to {save(a.name, a.value)})")
+        return 0
+    if a.cmd == "show":
+        print(f"{a.name}: net = {load(a.name)['net']}")
+        return 0
+
+    prog = a.program[1:] if a.program[:1] == ["--"] else a.program
+    if not prog:
+        raise SystemExit("crate: nothing to run (use: crate run -- PROGRAM [ARGS])")
+    name = a.id or Path(prog[0]).name
+    settings = load(name)
+    net = a.net or settings["net"]
+    if shutil.which("bwrap") is None:
+        print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
+              file=sys.stderr)
+        return 1
+    cmd = bwrap_argv(net, prog)
+    print(f"crate: {name} with network {net}", file=sys.stderr)
+    return subprocess.call(cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
