@@ -75,6 +75,7 @@
     - `0001-mesmerize-theme-follow.patch`: format-patch series of `cosmic-settings-daemon` mesmerize/gtk-twin over epoch-1.12.0 (GTK twin, GTK by name, KDE/Qt follow)
 - `scripts/build-package.sh`: makepkg for one folder under packaging/ (argument: the folder name) in RAM inside a capped systemd scope; output in dist-local/<name>-<pkgver>-<pkgrel>/
 - `dist-local/protection-page/`: Process protection page round: review.html, recovery-stub.py (SIMULATED supervisor for UI tests), steps-*.txt, run-*/ nested screenshots and logs, build logs
+- `dist-local/acc30/`: ACC30 evidence (old-/new- nested pictures of the screen reader switch, 30 Dec 2026); the patch is `packaging/mesmerize-cosmic-hdr/cosmic-settings/0025-…patch`
 - `dist-local/accessibility29/`: ACC29 evidence: review.html (the page to read), ledger-stub.py (SIMULATED supervisor for the Accessibility tests), snapshot.sh (copies the private config each second), steps-*.txt (nested UI steps), final/, layout/, all/ (pictures)
 - `dist-local/mesmerize-cosmic-hdr-mz40-6/`: the repacked HDR package with the ACC29 Settings (SHA256SUMS, repack.log); mz40-5 stays in dist-local/mesmerize-cosmic-hdr-mz40-5/ for undo
 - `packaging/mesmerize-cosmic-hdr/cosmic-settings/0024-accessibility-screen-reader-switch-uses-the-process-protection-part.patch`: screen reader switch on the Accessibility page uses the Process protection part calls (ACC29)
