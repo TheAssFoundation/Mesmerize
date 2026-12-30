@@ -1,0 +1,584 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 742cf97..b99888f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -938,13 +938,26 @@ dependencies = [
+  "libm",
+ ]
+ 
++[[package]]
++name = "cosmic-client-toolkit"
++version = "0.2.0"
++source = "git+https://github.com/pop-os/cosmic-protocols?rev=815b2c5df84a4a82eb8fb505343f8ebde6aefc38#815b2c5df84a4a82eb8fb505343f8ebde6aefc38"
++dependencies = [
++ "bitflags 2.13.2",
++ "cosmic-protocols 0.2.0 (git+https://github.com/pop-os/cosmic-protocols?rev=815b2c5df84a4a82eb8fb505343f8ebde6aefc38)",
++ "libc",
++ "smithay-client-toolkit",
++ "wayland-client",
++ "wayland-protocols",
++]
++
+ [[package]]
+ name = "cosmic-client-toolkit"
+ version = "0.2.0"
+ source = "git+https://github.com/pop-os/cosmic-protocols#815b2c5df84a4a82eb8fb505343f8ebde6aefc38"
+ dependencies = [
+  "bitflags 2.13.2",
+- "cosmic-protocols",
++ "cosmic-protocols 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "libc",
+  "smithay-client-toolkit",
+  "wayland-client",
+@@ -1021,9 +1034,11 @@ version = "1.12.0"
+ dependencies = [
+  "anyhow",
+  "color-backtrace",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols?rev=815b2c5df84a4a82eb8fb505343f8ebde6aefc38)",
+  "cosmic-notifications-config",
+  "cosmic-notifications-util",
+  "cosmic-panel-config",
++ "cosmic-protocols 0.2.0 (git+https://github.com/pop-os/cosmic-protocols?rev=815b2c5df84a4a82eb8fb505343f8ebde6aefc38)",
+  "enumflags2",
+  "libcosmic",
+  "rustix 1.1.6",
+@@ -1069,6 +1084,20 @@ dependencies = [
+  "xdg-shell-wrapper-config",
+ ]
+ 
++[[package]]
++name = "cosmic-protocols"
++version = "0.2.0"
++source = "git+https://github.com/pop-os/cosmic-protocols?rev=815b2c5df84a4a82eb8fb505343f8ebde6aefc38#815b2c5df84a4a82eb8fb505343f8ebde6aefc38"
++dependencies = [
++ "bitflags 2.13.2",
++ "wayland-backend",
++ "wayland-client",
++ "wayland-protocols",
++ "wayland-protocols-wlr",
++ "wayland-scanner",
++ "wayland-server",
++]
++
+ [[package]]
+ name = "cosmic-protocols"
+ version = "0.2.0"
+@@ -2293,7 +2322,7 @@ dependencies = [
+  "bitflags 2.13.2",
+  "build_helpers",
+  "bytes",
+- "cosmic-client-toolkit",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "dnd",
+  "glam",
+  "iced_accessibility",
+@@ -2385,7 +2414,7 @@ source = "git+https://github.com/pop-os/libcosmic#be7937d5c2495d002311709d0e68c3
+ dependencies = [
+  "build_helpers",
+  "bytes",
+- "cosmic-client-toolkit",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "dnd",
+  "iced_accessibility",
+  "iced_core",
+@@ -2421,7 +2450,7 @@ dependencies = [
+  "bitflags 2.13.2",
+  "build_helpers",
+  "bytemuck",
+- "cosmic-client-toolkit",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "cryoglyph",
+  "futures",
+  "glam",
+@@ -2450,7 +2479,7 @@ version = "0.14.2"
+ source = "git+https://github.com/pop-os/libcosmic#be7937d5c2495d002311709d0e68c3f8f845265a"
+ dependencies = [
+  "build_helpers",
+- "cosmic-client-toolkit",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "dnd",
+  "iced_accessibility",
+  "iced_renderer",
+@@ -2470,7 +2499,7 @@ version = "0.14.0"
+ source = "git+https://github.com/pop-os/libcosmic#be7937d5c2495d002311709d0e68c3f8f845265a"
+ dependencies = [
+  "build_helpers",
+- "cosmic-client-toolkit",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "cursor-icon",
+  "dnd",
+  "iced_accessibility",
+@@ -2997,7 +3026,7 @@ dependencies = [
+  "ashpd",
+  "auto_enums",
+  "build_helpers",
+- "cosmic-client-toolkit",
++ "cosmic-client-toolkit 0.2.0 (git+https://github.com/pop-os/cosmic-protocols)",
+  "cosmic-config",
+  "cosmic-freedesktop-icons",
+  "cosmic-launch",
+diff --git a/Cargo.toml b/Cargo.toml
+index 0b86c82..a57cbbb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -17,6 +17,8 @@ libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = fa
+     "dbus-config",
+ ] }
+ anyhow = "1.0"
++cctk = { package = "cosmic-client-toolkit", git = "https://github.com/pop-os/cosmic-protocols", rev = "815b2c5df84a4a82eb8fb505343f8ebde6aefc38" }
++cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", default-features = false, features = ["client"], rev = "815b2c5df84a4a82eb8fb505343f8ebde6aefc38" }
+ color-backtrace = "0.7.2"
+ cosmic-notifications-util = { path = "./cosmic-notifications-util" }
+ cosmic-notifications-config = { path = "./cosmic-notifications-config" }
+diff --git a/src/app.rs b/src/app.rs
+index 205c5bf..0c7d083 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1,4 +1,5 @@
+ use crate::subscriptions::notifications;
++use crate::{arch_update, focus};
+ use cosmic::app::{Core, Settings};
+ use cosmic::core::Auto;
+ use cosmic::cosmic_config::{Config, CosmicConfigEntry};
+@@ -89,6 +90,13 @@ struct CosmicNotifications {
+     hovered_card: Option<u32>,
+     /// The card that just got a copy: shows "Copied!" for a moment.
+     copied_card: Option<u32>,
++    /// Where the pointer is, from its moves over the popups (window coordinates).
++    pointer: cosmic::iced::Point,
++    /// A left press on a card: the card and where it was pressed. A click (little movement) activates it, a drag selects text.
++    left_press: Option<(u32, cosmic::iced::Point)>,
++    /// The card being activated: a second activation of it (from the card and from the click on its text) is dropped
++    /// until the card is dismissed.
++    activating: Option<u32>,
+ }
+ 
+ /// The body of a notification as plain text, markup removed (what the card shows).
+@@ -167,6 +175,13 @@ enum Message {
+     Hover(Option<u32>),
+     /// Any right button press; copies the hovered card's text.
+     RightPressed,
++    /// Any left button press and release, and the pointer's place: a left click on a card activates it even where
++    /// the card's text captured the press for a selection (NCLK30).
++    LeftPressed,
++    LeftReleased,
++    PointerAt(cosmic::iced::Point),
++    /// A click on a card has settled (a short moment after its release): the card is activated if it is still there.
++    ClickCommit(u32),
+     /// Copy a card's summary and body to the clipboard.
+     CopyNotification(u32),
+     /// The "Copied!" note of a card goes away.
+@@ -878,6 +893,9 @@ impl cosmic::Application for CosmicNotifications {
+                 hidden: VecDeque::new(),
+                 hovered_card: None,
+                 copied_card: None,
++                pointer: cosmic::iced::Point::new(0.0, 0.0),
++                left_press: None,
++                activating: None,
+             },
+             Task::none(),
+         )
+@@ -900,8 +918,48 @@ impl cosmic::Application for CosmicNotifications {
+         match message {
+             Message::ActivateNotification(id) => {
+                 tracing::trace!("requesting token for {id}");
++                // the card's own press and the click on its text both activate: only the first one counts
++                if self.activating == Some(id) {
++                    return Task::none();
++                }
++                self.activating = Some(id);
++                if let Some(n) = self.cards.iter().chain(self.hidden.iter()).find(|n| n.id == id) {
++                    // arch-update's notice: the update starts as from the tray applet, and no action is sent
++                    // (its own run action would start the update a second time)
++                    let has_run = n.actions.iter().any(|(a, _)| a.to_string() == "run");
++                    if arch_update::is_notice(&n.app_name, has_run) {
++                        arch_update::start();
++                        return self.close(id, CloseReason::Dismissed).unwrap_or(Task::none());
++                    }
++                    // a left click focuses the window of the app that sent the notification (NCLK30)
++                    focus::focus_app(n.desktop_entry().unwrap_or(&n.app_name).to_string());
++                }
+                 return self.request_activation(id, None);
+             }
++            Message::LeftPressed => {
++                self.left_press = self.hovered_card.map(|id| (id, self.pointer));
++            }
++            Message::PointerAt(point) => {
++                self.pointer = point;
++            }
++            Message::LeftReleased => {
++                if let Some((id, start)) = self.left_press.take() {
++                    let moved = (self.pointer.x - start.x).hypot(self.pointer.y - start.y);
++                    // a click, not a drag (a drag selects text): a small wait lets the card's close button dismiss
++                    // the card first, so that its click does not also activate it
++                    if self.hovered_card == Some(id) && moved <= 4.0 {
++                        return cosmic::task::future(async move {
++                            tokio::time::sleep(Duration::from_millis(30)).await;
++                            Message::ClickCommit(id)
++                        });
++                    }
++                }
++            }
++            Message::ClickCommit(id) => {
++                if self.cards.iter().any(|n| n.id == id) {
++                    return self.update(Message::ActivateNotification(id));
++                }
++            }
+             Message::Hover(card) => {
+                 self.hovered_card = card;
+             }
+@@ -962,6 +1020,9 @@ impl cosmic::Application for CosmicNotifications {
+                 }
+             },
+             Message::Dismissed(id) => {
++                if self.activating == Some(id) {
++                    self.activating = None;
++                }
+                 if let Some(c) = self.close(id, CloseReason::Dismissed) {
+                     return c;
+                 }
+@@ -1055,6 +1116,15 @@ impl cosmic::Application for CosmicNotifications {
+                 cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
+                     cosmic::iced::mouse::Button::Right,
+                 )) => Some(Message::RightPressed),
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
++                    cosmic::iced::mouse::Button::Left,
++                )) => Some(Message::LeftPressed),
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonReleased(
++                    cosmic::iced::mouse::Button::Left,
++                )) => Some(Message::LeftReleased),
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorMoved {
++                    position,
++                }) => Some(Message::PointerAt(position)),
+                 _ => None,
+             }),
+             self.core
+diff --git a/src/arch_update.rs b/src/arch_update.rs
+new file mode 100644
+index 0000000..2c6c703
+--- /dev/null
++++ b/src/arch_update.rs
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! The arch-update notice ("1 update available", with Run and Close): a left click on its card starts the update
++//! the way the tray applet does, with `gio launch` of arch-update.desktop (Mesmerize: mesmerize-update in a
++//! terminal). Mesmerize, NCLK30.
++//!
++//! The notice is sent by arch-update's notify-send, which would run the same launch when its "run" action is
++//! invoked. The daemon does not send that action for this notice, so the update starts once.
++
++use std::{
++    path::PathBuf,
++    process::Command,
++    time::{SystemTime, UNIX_EPOCH},
++};
++
++/// The names arch-update gives its notice: Mesmerize's own name for it, and upstream's.
++pub const NOTICE_APP_NAMES: [&str; 2] = ["Mesmerize Update", "Arch-Update"];
++/// The desktop entry that starts the update (the tray applet starts the same one).
++pub const DESKTOP_FILE: &str = "arch-update.desktop";
++
++/// Is this notification arch-update's "updates available" notice? Its app name and its Run action must both be there.
++pub fn is_notice(app_name: &str, has_run_action: bool) -> bool {
++    NOTICE_APP_NAMES.contains(&app_name) && has_run_action
++}
++
++/// The desktop file, looked up in the same order as arch-update's notification script.
++fn desktop_file() -> Option<PathBuf> {
++    let mut dirs: Vec<PathBuf> = Vec::new();
++    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
++        dirs.push(PathBuf::from(data).join("applications"));
++    } else if let Some(home) = std::env::var_os("HOME") {
++        dirs.push(PathBuf::from(home).join(".local/share/applications"));
++    }
++    dirs.push(PathBuf::from("/usr/local/share/applications"));
++    dirs.push(PathBuf::from("/usr/share/applications"));
++    dirs.into_iter()
++        .map(|d| d.join(DESKTOP_FILE))
++        .find(|p| p.is_file())
++}
++
++/// Start the update the way the tray applet does (`gio launch` of arch-update.desktop), in its own user scope as
++/// arch-update's run action does. When there is no user manager to make the scope, it starts without one.
++/// Returns false only when the desktop file is missing; the launch itself runs on a thread of its own.
++pub fn start() -> bool {
++    let Some(desktop) = desktop_file() else {
++        tracing::error!("{DESKTOP_FILE} not found: the update cannot be started from the notice");
++        return false;
++    };
++    let desktop = desktop.to_string_lossy().into_owned();
++    let spawned = std::thread::Builder::new()
++        .name("arch-update-notice".into())
++        .spawn(move || launch(&desktop));
++    spawned.is_ok()
++}
++
++fn launch(desktop: &str) {
++    let stamp = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_or(0, |d| d.as_secs());
++    let unit = format!("mesmerize-update-notice-{stamp}");
++    let in_scope = Command::new("systemd-run")
++        .args(["--user", "--scope", "--quiet", "--unit", &unit, "--", "gio", "launch", desktop])
++        .status();
++    match in_scope {
++        Ok(status) if status.success() => tracing::info!("started the update from the notice ({unit})"),
++        other => {
++            tracing::warn!(?other, "no user scope for the update; starting it without one");
++            match Command::new("gio").args(["launch", desktop]).status() {
++                Ok(status) if status.success() => tracing::info!("started the update from the notice"),
++                other => tracing::error!(?other, "gio launch failed; the update did not start"),
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::is_notice;
++
++    #[test]
++    fn the_arch_update_notice_is_recognised_by_name_and_run_action() {
++        assert!(is_notice("Mesmerize Update", true));
++        assert!(is_notice("Arch-Update", true));
++    }
++
++    #[test]
++    fn other_notifications_are_not_the_update_notice() {
++        assert!(!is_notice("Brave", false));
++        assert!(!is_notice("Brave", true));
++        assert!(!is_notice("Mesmerize Update", false));
++    }
++}
+diff --git a/src/focus.rs b/src/focus.rs
+new file mode 100644
+index 0000000..c50184d
+--- /dev/null
++++ b/src/focus.rs
+@@ -0,0 +1,215 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Focus the window of the app that sent a notification, for a left click on its card (Mesmerize, NCLK30).
++//!
++//! The app itself is not asked: an app that handles the activation token focuses itself, but many do not. This
++//! module opens its own connection to the compositor on a short-lived thread, lists the windows with their app
++//! ids (COSMIC toplevel info) and asks the compositor's toplevel manager to activate the first window whose app id
++//! is the notification's desktop entry (or its app name). Nothing is focused when no window matches.
++
++use cctk::{
++    sctk::{
++        self,
++        registry::{ProvidesRegistryState, RegistryState},
++        seat::{SeatHandler, SeatState},
++    },
++    toplevel_info::{ToplevelInfoHandler, ToplevelInfoState},
++    toplevel_management::{ToplevelManagerHandler, ToplevelManagerState},
++    wayland_client::{
++        Connection, QueueHandle, WEnum, globals::registry_queue_init, protocol::wl_seat::WlSeat,
++    },
++    wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
++};
++use cosmic_protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_v1;
++
++/// Does a window's app id belong to the app named by a notification (desktop entry or app name)?
++/// Compared without case, and a `.desktop` suffix of the name is ignored.
++pub fn app_id_matches(app_id: &str, wanted: &str) -> bool {
++    let wanted = wanted.trim();
++    let wanted = wanted.strip_suffix(".desktop").unwrap_or(wanted);
++    !wanted.is_empty() && app_id.eq_ignore_ascii_case(wanted)
++}
++
++/// Start focusing the window of `app` on a thread of its own; the notification daemon does not wait for it.
++pub fn focus_app(app: String) {
++    if app.trim().is_empty() {
++        return;
++    }
++    let spawned = std::thread::Builder::new()
++        .name("focus-app".into())
++        .spawn(move || match focus(&app) {
++            Ok(true) => tracing::info!("focused the window of {app}"),
++            Ok(false) => tracing::info!("no window of {app} to focus"),
++            Err(err) => tracing::warn!(?err, "could not focus the window of {app}"),
++        });
++    if let Err(err) = spawned {
++        tracing::error!(?err, "could not start the focus thread");
++    }
++}
++
++struct FocusData {
++    registry_state: RegistryState,
++    seat_state: SeatState,
++    toplevel_info_state: ToplevelInfoState,
++    toplevel_manager_state: ToplevelManagerState,
++    /// Every window the compositor announced; looked up with `info` once the listing is complete.
++    handles: Vec<ExtForeignToplevelHandleV1>,
++}
++
++/// Returns whether a window was asked to activate.
++fn focus(wanted: &str) -> anyhow::Result<bool> {
++    let conn = Connection::connect_to_env()?;
++    let (globals, mut queue) = registry_queue_init::<FocusData>(&conn)?;
++    let qh = queue.handle();
++    let registry_state = RegistryState::new(&globals);
++    let mut data = FocusData {
++        seat_state: SeatState::new(&globals, &qh),
++        toplevel_info_state: ToplevelInfoState::new(&registry_state, &qh),
++        toplevel_manager_state: ToplevelManagerState::new(&registry_state, &qh),
++        registry_state,
++        handles: Vec::new(),
++    };
++    // the first round brings the windows, the next ones their titles and app ids; the compositor may need a moment
++    let started = std::time::Instant::now();
++    loop {
++        queue.roundtrip(&mut data)?;
++        let ready = data
++            .handles
++            .iter()
++            .any(|h| data.toplevel_info_state.info(h).is_some_and(|i| i.cosmic_toplevel.is_some()));
++        if ready || started.elapsed() > std::time::Duration::from_secs(2) {
++            break;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(20));
++    }
++
++    let Some(seat) = data.seat_state.seats().next() else {
++        anyhow::bail!("no seat to activate the window on");
++    };
++    let mut target = None;
++    tracing::debug!(windows = data.handles.len(), "windows listed for the focus");
++    for handle in &data.handles {
++        if let Some(info) = data.toplevel_info_state.info(handle) {
++            tracing::debug!(app_id = %info.app_id, cosmic = info.cosmic_toplevel.is_some(), "window");
++            if app_id_matches(&info.app_id, wanted) {
++                if let Some(cosmic) = info.cosmic_toplevel.clone() {
++                    target = Some(cosmic);
++                    break;
++                }
++            }
++        }
++    }
++    let Some(cosmic) = target else {
++        return Ok(false);
++    };
++    data.toplevel_manager_state.manager.activate(&cosmic, &seat);
++    queue.roundtrip(&mut data)?;
++    Ok(true)
++}
++
++impl ProvidesRegistryState for FocusData {
++    fn registry(&mut self) -> &mut RegistryState {
++        &mut self.registry_state
++    }
++
++    sctk::registry_handlers!();
++}
++
++impl SeatHandler for FocusData {
++    fn seat_state(&mut self) -> &mut SeatState {
++        &mut self.seat_state
++    }
++
++    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
++
++    fn new_capability(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: WlSeat,
++        _: sctk::seat::Capability,
++    ) {
++    }
++
++    fn remove_capability(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: WlSeat,
++        _: sctk::seat::Capability,
++    ) {
++    }
++
++    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
++}
++
++impl ToplevelManagerHandler for FocusData {
++    fn toplevel_manager_state(&mut self) -> &mut ToplevelManagerState {
++        &mut self.toplevel_manager_state
++    }
++
++    fn capabilities(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: Vec<WEnum<zcosmic_toplevel_manager_v1::ZcosmicToplelevelManagementCapabilitiesV1>>,
++    ) {
++    }
++}
++
++impl ToplevelInfoHandler for FocusData {
++    fn toplevel_info_state(&mut self) -> &mut ToplevelInfoState {
++        &mut self.toplevel_info_state
++    }
++
++    fn new_toplevel(
++        &mut self,
++        _conn: &Connection,
++        _qh: &QueueHandle<Self>,
++        toplevel: &ExtForeignToplevelHandleV1,
++    ) {
++        self.handles.push(toplevel.clone());
++    }
++
++    fn update_toplevel(
++        &mut self,
++        _conn: &Connection,
++        _qh: &QueueHandle<Self>,
++        _toplevel: &ExtForeignToplevelHandleV1,
++    ) {
++    }
++
++    fn toplevel_closed(
++        &mut self,
++        _conn: &Connection,
++        _qh: &QueueHandle<Self>,
++        toplevel: &ExtForeignToplevelHandleV1,
++    ) {
++        self.handles.retain(|h| h != toplevel);
++    }
++}
++
++sctk::delegate_seat!(FocusData);
++sctk::delegate_registry!(FocusData);
++cctk::delegate_toplevel_info!(FocusData);
++cctk::delegate_toplevel_manager!(FocusData);
++
++#[cfg(test)]
++mod tests {
++    use super::app_id_matches;
++
++    #[test]
++    fn matches_the_desktop_entry_of_the_sending_app() {
++        assert!(app_id_matches("brave-browser", "brave-browser"));
++        assert!(app_id_matches("brave-browser", "Brave-Browser"));
++        assert!(app_id_matches("brave-browser", "brave-browser.desktop"));
++    }
++
++    #[test]
++    fn does_not_match_other_apps_or_an_empty_name() {
++        assert!(!app_id_matches("brave-browser-beta", "brave-browser"));
++        assert!(!app_id_matches("com.system76.CosmicTerm", "Brave"));
++        assert!(!app_id_matches("", ""));
++        assert!(!app_id_matches("brave-browser", "  "));
++        assert!(!app_id_matches("brave-browser", ".desktop"));
++    }
++}
+diff --git a/src/main.rs b/src/main.rs
+index 22a5818..a590dc4 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,4 +1,6 @@
+ mod app;
++mod arch_update;
++mod focus;
+ mod config;
+ mod subscriptions;
+ 

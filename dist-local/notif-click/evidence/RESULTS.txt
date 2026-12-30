@@ -1,0 +1,122 @@
+NCLK30 nested-session runs (private session, cosmic-comp, notifications build: debug build of this tree)
+Clicks in the harness are at logical pixels; the harness subtracts 8 px (see nested-settings-test.sh).
+
+=== focus-run1
+steps: sleep 14;shot before;click 1120 80;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798650653.587 mapped
+  1798650653.587 created
+  1798650653.624 active=True
+  1798650656.390 active=False
+decoy window (mz.decoy):
+  1798650656.383 mapped
+  1798650656.383 created
+  1798650656.390 active=True
+
+=== focus-run3
+steps: sleep 14;shot before;move 1120 80;sleep 1;click 1120 80;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798650740.964 mapped
+  1798650740.965 created
+  1798650741.006 active=True
+  1798650743.720 active=False
+decoy window (mz.decoy):
+  1798650743.713 mapped
+  1798650743.714 created
+  1798650743.719 active=True
+
+=== focus-pad3
+steps: sleep 14;shot before;move 1200 122;sleep 1;click 1200 122;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798651035.437 mapped
+  1798651035.437 created
+  1798651035.477 active=True
+  1798651038.220 active=False
+decoy window (mz.decoy):
+  1798651038.208 mapped
+  1798651038.208 created
+  1798651038.221 active=True
+  daemon: TRACE cosmic_notifications::app: requesting token for 1
+  daemon: DEBUG cosmic_notifications::focus: windows listed for the focus windows=0
+  daemon: INFO cosmic_notifications::focus: no window of mz.focustest to focus
+  daemon: TRACE cosmic_notifications::app: token for 1
+
+=== focus-pad5
+steps: sleep 14;shot before;move 1200 122;sleep 1;click 1200 122;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798651111.659 mapped
+  1798651111.659 created
+  1798651111.701 active=True
+  1798651114.480 active=False
+  1798651131.575 active=True
+decoy window (mz.decoy):
+  1798651114.473 mapped
+  1798651114.473 created
+  1798651114.480 active=True
+  1798651131.575 active=False
+  daemon: TRACE cosmic_notifications::app: requesting token for 1
+  daemon: TRACE cosmic_notifications::app: token for 1
+  daemon: DEBUG cosmic_notifications::focus: windows listed for the focus windows=2
+  daemon: DEBUG cosmic_notifications::focus: window app_id=mz.focustest cosmic=true
+  daemon: INFO cosmic_notifications::focus: focused the window of mz.focustest
+
+=== focus-text1
+steps: sleep 14;shot before;move 1120 80;sleep 1;click 1120 80;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798651217.159 mapped
+  1798651217.159 created
+  1798651217.199 active=True
+  1798651219.985 active=False
+  1798651237.005 active=True
+decoy window (mz.decoy):
+  1798651219.976 mapped
+  1798651219.977 created
+  1798651219.985 active=True
+  1798651237.005 active=False
+
+=== focus-text2
+steps: sleep 14;shot before;move 1120 80;sleep 1;click 1120 80;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798651383.924 mapped
+  1798651383.925 created
+  1798651383.962 active=True
+  1798651386.716 active=False
+  1798651403.783 active=True
+decoy window (mz.decoy):
+  1798651386.708 mapped
+  1798651386.709 created
+  1798651386.716 active=True
+  1798651403.783 active=False
+  daemon: INFO cosmic_notifications::focus: focused the window of mz.focustest
+
+=== focus-x1
+steps: sleep 14;shot before;move 1242 50;sleep 1;click 1242 50;sleep 3;shot after;sleep 1;
+target window (mz.focustest):
+  1798651256.289 mapped
+  1798651256.290 created
+  1798651256.329 active=True
+  1798651259.066 active=False
+decoy window (mz.decoy):
+  1798651259.060 mapped
+  1798651259.060 created
+  1798651259.066 active=True
+
+=== focus-drag1
+steps: sleep 14;shot before;ei move 1100 80 press move 1160 82 move 1220 86 release;sleep 2;shot after;sleep 1;
+target window (mz.focustest):
+  1798651300.037 mapped
+  1798651300.037 created
+  1798651300.077 active=True
+  1798651302.840 active=False
+decoy window (mz.decoy):
+  1798651302.833 mapped
+  1798651302.833 created
+  1798651302.840 active=True
+
+=== arch-click1
+steps: sleep 14;shot before;move 1120 78;sleep 1;click 1120 78;sleep 4;shot after;sleep 1;
+stub terminal calls:
+  xdg-terminal-exec mesmerize-update
+  daemon: WARN cosmic_notifications::arch_update: no user scope for the update; starting it without one other=Ok(ExitStatus(unix_wait_status(256, "exit status: 1")))
+  daemon: INFO cosmic_notifications::arch_update: started the update from the notice
+

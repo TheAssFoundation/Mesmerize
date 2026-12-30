@@ -156,6 +156,11 @@
 - `packaging/mesmerize-cosmic-notifications/PKGBUILD` builds and tests System76 notification daemon with Mesmerize cleanup.
 - `packaging/mesmerize-cosmic-notifications/0001-prune-disconnected-applets.patch` drops closed applets and tests live delivery.
 - `packaging/mesmerize-cosmic-notifications/0002-notification-copy-and-select.patch` right-click copies a notification card's text (wl-copy), the text can be highlighted (NOTIF29).
+- `packaging/mesmerize-cosmic-notifications/0003-notification-left-click-focus.patch` (NCLK30) a left click on a card focuses the window of the app that sent it; a click on the arch-update notice starts the update as the tray applet does (new src/focus.rs, src/arch_update.rs).
+- `dist-local/notif-click/run.sh` runs the NCLK30 notification click test in a private nested session (BIN MODE NAME STEPS; needs private network).
+- `dist-local/notif-click/driver.sh` client of that test: starts the daemon under test and the focus or arch scene, with a logging stand-in for the terminal.
+- `dist-local/notif-click/window.py` GTK4 test window that logs when it becomes active.
+- `dist-local/notif-click/review.html` evidence page for NCLK30 (pictures in evidence/, results in evidence/RESULTS.txt).
 - `packaging/mesmerize-cosmic-hdr/wip/no-focus-nav/` Focus navigation removed: cosmic-settings and cosmic-comp patches (FOCUS29), README.
 - `dist-local/focus29/` FOCUS29 evidence (Settings screenshots), repack.sh (mz43 -> mz44 with the two binaries replaced), the mz44 package (not installed).
 - `dist-local/notif-copy/` nested test of the card copy and highlight (client.sh), pictures and clipboard captures, install.sh and undo.sh (mz4 / mz3), install-copied.sh and undo-copied.sh (mz5-1 + mz7-3 / mz4 + mz7-2).

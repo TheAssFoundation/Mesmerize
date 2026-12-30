@@ -1,5 +1,13 @@
 # Mesmerize session log
 
+## 2026-12-30 17:30 UTC · NCLK30: notification left click focuses the sending app; arch-update notice starts the update (nested-tested, not on the live desktop)
+- Done: `packaging/mesmerize-cosmic-notifications/0003-notification-left-click-focus.patch` (on top of 0002), PKGBUILD `1.12.0.mz6`. New code in the cosmic-notifications checkout (`src/focus.rs`: focus through COSMIC's toplevel manager by desktop entry or app name; `src/arch_update.rs`: `gio launch arch-update.desktop`, once; `src/app.rs`: raw left press and release, 4 px click limit, activation guard, 30 ms settle so the close button's dismissal wins).
+- Found: a left click on the notice's body text did nothing because the selectable text (NOTIF29) captured the press; a click on empty card space worked; window listing needed a short wait (first try listed 0 windows).
+- Tests (nested private session, `dist-local/notif-click/run.sh`): text click focuses the sending window (twice); close button dismisses with no activation; drag does not activate; arch notice click starts `mesmerize-update` once. Clean clone of ec04a74 with 0001-0003: fetch --locked ok, unit tests 5 of 5. Evidence: `dist-local/notif-click/review.html`, `evidence/RESULTS.txt`.
+- Not verified: the owner's live desktop; the `systemd-run --user --scope` path (desktop only; the test takes the fallback `gio launch`); the drag highlight in a picture.
+- Not pushed: the commit is local. Mesmerize `main` is 22 commits ahead of origin, some committed by another session and marked as not reviewed by it: owner decides. BACKLOG.md has other sessions' uncommitted rows; its NCLK30 row is in the working tree only.
+- Next: owner's live check after a login or an installed build (owner's word needed to install); push decision.
+
 ## 2026-12-29 20:45 EST · REL29: Fedora 45 package tested and published; Ubuntu compiling; new processor (2 cores stay the owner's)
 - Fedora: `mesmerize-desktop-2026.12.29-1.fc45.x86_64.rpm` on the release `mesmerize-2026.12.29` (with `.sha256`). Test 30 of 30 at 1080p, 4K and with SELinux enforcing: `dist-local/release/2026.12.29/test-fedora/run5*`; pictures `dist-local/release/rel29-pics/fedora-*.jpg`.
 - Found and fixed on the way: rpm asked for its own library; panel needs `libwayland-server` at run time; `mesmerize-settings` missing from `recipes.list`; `COSMIC_HDR_TOP` override pointed at a commit without `cosmic-tk-defaults`; empty folders after removal; `build.sh` ended the whole run when a failed recipe's log had no error line; my test edit locked the session twice.

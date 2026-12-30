@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NCLK30: notification left click focuses the sending app; arch-update notice starts the update</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2em auto; max-width: 1100px; padding: 0 1em; color: #1b1b1b; background: #fbfbfb; }
+  h1 { font-size: 1.5em; } h2 { font-size: 1.15em; margin-top: 1.8em; border-bottom: 1px solid #ccc; padding-bottom: .2em; }
+  .now { background: #eef6ff; border: 1px solid #9cc3ef; border-radius: 6px; padding: .8em 1em; }
+  .warn { background: #fff6e5; border: 1px solid #e8b44c; border-radius: 6px; padding: .8em 1em; }
+  figure { margin: 1em 0; } figure img { max-width: 100%; border: 1px solid #bbb; background: #222; }
+  figcaption { font-size: .92em; color: #444; margin-top: .3em; }
+  table { border-collapse: collapse; width: 100%; font-size: .93em; }
+  td, th { border: 1px solid #ccc; padding: .35em .5em; vertical-align: top; text-align: left; }
+  th { background: #f0f0f0; } code, pre { font-family: ui-monospace, monospace; font-size: .9em; }
+  pre { background: #f3f3f3; padding: .6em .8em; overflow-x: auto; }
+  .pass { color: #17622b; font-weight: 600; } .fail { color: #9b1c1c; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>NCLK30: a left click on a notification focuses the app that sent it; the arch-update notice starts the update</h1>
+
+<div class="now">
+<b>Now</b>
+<ul>
+  <li><b>What changed (built and tested in a private nested session only):</b> a left click on a notification card now brings the window of the app that sent it forward (matched by desktop entry, else app name). A left click on the arch-update notice ("Mesmerize Update", 1 update available) starts the update the way the tray applet does: <code>gio launch arch-update.desktop</code>, which opens <code>mesmerize-update</code> in a terminal. The notice is then dismissed, and the update starts once.</li>
+  <li><b>Installed on the owner's desktop:</b> <b>no</b>. The owner's live session still runs the previous notifications daemon. Nothing was clicked on the live desktop.</li>
+  <li><b>Not pushed:</b> the commit is local. Mesmerize <code>main</code> is 22 commits ahead of <code>origin/main</code>; some of those were committed by another session and are marked as not reviewed by it, so they are held for the owner's decision.</li>
+  <li><b>Owner's live check (after the next login, or after installing a build):</b> left-click a notification from an app that is open, and confirm its window comes forward; left-click "1 update available" and confirm a terminal opens with <code>mesmerize-update</code>. The owner's check is still owed.</li>
+  <li><b>Check command (nested, private, no owner's desktop):</b> <code>bash dist-local/notif-click/run.sh BIN focus NAME STEPS</code> (or <code>arch</code>), run with private network on; results in <code>/ram/notif-click/NAME/out</code>.</li>
+</ul>
+</div>
+
+<h2>Pictures</h2>
+<figure>
+  <img src="evidence/probe-focus5-before-half.png" alt="Two test windows; a notice from mz.focustest at the top right, before the click">
+  <figcaption>Before the click (half size). Test window <code>mz.decoy</code> has the focus (cyan border). The notice from <code>mz.focustest</code> is at the top right.</figcaption>
+</figure>
+<figure>
+  <img src="evidence/focus-text1-after-half.png" alt="After a click on the notice text, the mz.focustest window has the focus">
+  <figcaption>After a left click on the notice's body text (half size): <code>mz.focustest</code> now has the focus; <code>mz.decoy</code> has lost it. This run is the fixed build. The same click on the text did nothing before the fix (see the table).</figcaption>
+</figure>
+<figure>
+  <img src="evidence/x-button-after-crop.png" alt="After clicking the close button of the notice: the card is gone and no window changed focus">
+  <figcaption>Click on the notice's close (×) button: the card is dismissed, and no window is activated (log below).</figcaption>
+</figure>
+<figure>
+  <img src="evidence/drag-select-after-crop.png" alt="After a drag across the notice text: the card stays and nothing is activated">
+  <figcaption>A drag across the body text: the card stays and no window is activated. <b>Not shown:</b> the highlight of the selected text is not visible in this picture (the hover hint covers part of the text), so the selection itself is not verified here.</figcaption>
+</figure>
+<figure>
+  <img src="evidence/arch-before-crop.png" alt="The arch-update notice before the click">
+  <figcaption>The arch-update notice before the click.</figcaption>
+</figure>
+<figure>
+  <img src="evidence/arch-after-crop.png" alt="The arch-update notice after the click: the card is gone">
+  <figcaption>After the click the notice is gone; the stub terminal log (below) shows one launch of <code>mesmerize-update</code>.</figcaption>
+</figure>
+
+<h2>Results</h2>
+<table>
+  <tr><th>Case</th><th>Build</th><th>Result</th><th>Evidence</th></tr>
+  <tr><td>Click on the notice's body text (the case that failed)</td><td>before the fix</td><td><span class="fail">FAIL</span>: the text captured the press, the card never activated (no focus change, the card stayed). A click on the app-name row also did nothing before the fix.</td><td>focus-run1, focus-run3 in RESULTS.txt; pictures evidence/focus-run1-after-half.png and evidence/appname-click-after-crop.png</td></tr>
+  <tr><td>Click on empty card space</td><td>before the window-listing fix</td><td><span class="fail">FAIL</span>: the card activated but 0 windows were listed</td><td>focus-pad3</td></tr>
+  <tr><td>Click on empty card space</td><td>after the fix</td><td><span class="pass">PASS</span>: window listed (2), <code>mz.focustest</code> focused</td><td>focus-pad5</td></tr>
+  <tr><td>Click on the notice's body text</td><td>after the fix</td><td><span class="pass">PASS</span>: focused at the click; repeated once more, one activation each time</td><td>focus-text1, focus-text2, focus-clean-text</td></tr>
+  <tr><td>Click on the close (×) button</td><td>after the fix</td><td><span class="pass">PASS</span>: dismissed, nothing activated</td><td>focus-x1, focus-clean-x</td></tr>
+  <tr><td>Drag across the text (selection)</td><td>after the fix</td><td><span class="pass">PASS</span>: nothing activated, card stayed (highlight not seen in picture)</td><td>focus-drag1, focus-clean-drag</td></tr>
+  <tr><td>arch-update notice click</td><td>after the fix</td><td><span class="pass">PASS</span>: one <code>xdg-terminal-exec mesmerize-update</code>; <code>notify-send</code> printed no "run" (no second start); card dismissed</td><td>arch-click1, arch-clean</td></tr>
+  <tr><td>Unit tests</td><td>submodule tree and clean clone</td><td><span class="pass">PASS</span>: 5 of 5 (focus matching, arch notice matching)</td><td>build logs in /ram/notif-test7.log, /ram/nc-clean-test.log</td></tr>
+  <tr><td>Clean clone of the pinned commit ec04a74 with patches 0001, 0002, 0003</td><td>packaging recipe</td><td><span class="pass">PASS</span>: all three apply in order, <code>cargo fetch --locked</code> ok, <code>cargo test</code> 5 of 5</td><td>see Now above</td></tr>
+</table>
+
+<h2>Log lines from one passing run (focus-text2)</h2>
+<pre>target window mz.focustest:  active=False at 1798651386.716 ; active=True at 1798651403.783
+decoy window mz.decoy:       active=False at 1798651403.783
+daemon: INFO cosmic_notifications::focus: focused the window of mz.focustest</pre>
+
+<h2>Log lines from the arch-update run (arch-clean)</h2>
+<pre>stub terminal (logs the call, runs nothing): xdg-terminal-exec mesmerize-update
+notice output of notify-send (would print "run" if its action were sent): (empty)
+daemon: WARN cosmic_notifications::arch_update: no user scope for the update; starting it without one
+daemon: INFO cosmic_notifications::arch_update: started the update from the notice</pre>
+<p>The "no user scope" line is expected in this test: the private session has no systemd user manager, so <code>systemd-run --user --scope</code> fails and the code starts <code>gio launch</code> directly, as the fallback. On the desktop the scope path runs instead; that path is <b>not exercised</b> by this test.</p>
+
+<h2>Not verified</h2>
+<ul>
+  <li>The owner's live desktop (not clicked, by the owner's rule). The real terminal and the real <code>mesmerize-update</code> were replaced by a logging stub; no update was run.</li>
+  <li>The <code>systemd-run --user --scope</code> path (desktop only).</li>
+  <li>The selection highlight during a drag, as a picture.</li>
+  <li>Cost: the daemon now receives every pointer move over its popups (one message each). Not measured.</li>
+  <li>Click via a real pointer on the owner's hardware (the test uses the harness's pointer tool).</li>
+</ul>
+
+<h2>What was changed</h2>
+<ul>
+  <li><code>packaging/mesmerize-cosmic-notifications/0003-notification-left-click-focus.patch</code>: new patch (on top of 0002). It adds <code>src/focus.rs</code>, <code>src/arch_update.rs</code>, and changes <code>src/app.rs</code>, <code>src/main.rs</code>, <code>Cargo.toml</code>, <code>Cargo.lock</code>.</li>
+  <li><code>packaging/mesmerize-cosmic-notifications/PKGBUILD</code>: version <code>1.12.0.mz6</code>, the patch added to the source list, its checksum, and <code>git apply</code> in <code>prepare()</code>.</li>
+  <li><code>dist-local/notif-click/</code>: the test (<code>run.sh</code>, <code>driver.sh</code>, <code>window.py</code>), these pictures and <code>evidence/RESULTS.txt</code>.</li>
+</ul>
+</body>
+</html>
