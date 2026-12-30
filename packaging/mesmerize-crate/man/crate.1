@@ -3,11 +3,17 @@
 crate \- run a program inside a box (bubblewrap sandbox) with easy switches
 .SH SYNOPSIS
 .B crate run
-[\fB\-\-net\fR {on,off}] [\fB\-\-id\fR \fINAME\fR] [\fB\-\-keep\-running\fR] [\fB\-\-yes\fR]
+[\fB\-\-net\fR {on,off}] [\fB\-\-dbus\fR {on,off}] [\fB\-\-id\fR \fINAME\fR] [\fB\-\-keep\-running\fR] [\fB\-\-yes\fR]
 \fB\-\-\fR \fIPROGRAM\fR [\fIARGS\fR...]
 .br
 .B crate set
-\fINAME\fR {net,dbus} {on,off}
+\fINAME\fR {net,dbus,userns} {on,off}
+.br
+.B crate set
+\fINAME\fR home {private,shared}
+.br
+.B crate folder
+\fINAME\fR {add [\fB\-\-ro\fR] \fIPATH\fR | remove \fIPATH\fR | list}
 .br
 .B crate show
 \fINAME\fR
@@ -16,8 +22,9 @@ crate \- run a program inside a box (bubblewrap sandbox) with easy switches
 \fIPROGRAM\fR...
 .SH DESCRIPTION
 .B crate
-starts a program inside a bubblewrap (bwrap) box. Inside the box the whole system is read-only, except your home folder and
-\fI/tmp\fR, which stay writable. Network access is off unless it is switched on.
+starts a program inside a bubblewrap (bwrap) box. Inside the box the whole system is read-only. The box has its own
+home folder (a private folder of that app, not your real home) and its own empty \fI/tmp\fR. Network access is off unless
+it is switched on. Only the folders you assign (read-write or read-only) appear from your real files.
 .PP
 Before the box starts, crate stops every running copy of
 .I PROGRAM
@@ -31,7 +38,9 @@ before it stops anything. Answer
 .B y
 to go on; any other answer starts nothing.
 Every box also has no controlling terminal (\fI\-\-new\-session\fR, so the program cannot type into the terminal),
-no Linux capabilities, and its own process list, IPC and host name. Ctrl+C in the terminal still ends a boxed program,
+no Linux capabilities, and its own process list, IPC and host name. A system call filter (seccomp) refuses the calls
+that let a program read or change other processes, load kernel code, change mounts, or use io_uring, with EPERM.
+Without the user-namespace switch, the box also cannot make a user namespace (the usual way out of a sandbox). Ctrl+C in the terminal still ends a boxed program,
 because crate itself gets the Ctrl+C and the box ends with it.
 .PP
 The first start of a program asks once what it asks for, and remembers the answer for that program file. The question
@@ -46,10 +55,25 @@ name, so a "no network" answer is a hint, not a proof.
 .B run
 Start a program boxed. Options must come before the program name.
 .TP
-.B set \fINAME\fR {net,dbus} {on,off}
+.B set \fINAME\fR {net,dbus,userns} {on,off}
+.TQ
+.B set \fINAME\fR home {private,shared}
 Remember a switch for an app. The settings are kept in
 .I ~/.config/mesmerize/crates/NAME.toml
-(keys \fInet\fR and \fIdbus\fR, both default \fIoff\fR).
+(keys \fInet\fR and \fIdbus\fR, both default \fIoff\fR; \fIuserns\fR default \fIoff\fR; \fIhome\fR default \fIprivate\fR).
+\fIuserns on\fR lets the program make user namespaces. Chromium based browsers (Brave, Chrome) build their own sandbox
+that way, so they need it on; the rest of the filter stays on. \fIhome shared\fR gives the program your real home again
+(the old behaviour, shown as a warning every start); use it only for an app that must see your files.
+.TP
+.B folder \fINAME\fR add [\fB\-\-ro\fR] \fIPATH\fR
+Let the app use a folder of yours at its real path, read-write (default) or read-only (\fB\-\-ro\fR). The path must
+exist and be a folder. Refused: the whole system, your home folder itself, and crate's own settings and session folders.
+.TP
+.B folder \fINAME\fR remove \fIPATH\fR
+Take a folder away from the app.
+.TP
+.B folder \fINAME\fR list
+Show the folders assigned to the app.
 .TP
 .B show \fINAME\fR
 Print an app's saved settings.
@@ -89,8 +113,13 @@ Saved switches of one app.
 Network off also blocks the program's own network sockets. Apps that need the desktop's services (portals, notifications,
 single-instance hand-off) may behave differently with \fB\-\-dbus off\fR.
 .PP
-The box has its own process list: the program cannot see, signal or read the processes outside it. Home is still shared
-and writable (files are a later phase), so a program can still write into your home folder.
+The box has its own process list: the program cannot see, signal or read the processes outside it.
+.PP
+Apps that keep their settings in the home folder start with an empty box home the first time (their settings are
+not carried over from your real home). Move what they need with a folder assignment, or set \fBhome shared\fR.
+.PP
+Still open: the session bus and Wayland and audio sockets are reachable when they are on; the box's home folder
+is writable, so a program can leave files there for later use; no CPU or memory limits.
 .SH REQUIREMENTS
 bubblewrap (\fBbwrap\fR). Install it with
 .BR "pacman \-S bubblewrap" .

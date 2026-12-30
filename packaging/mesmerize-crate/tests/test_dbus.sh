@@ -30,8 +30,8 @@ run_case() {  # $1 dbus value
 import importlib.machinery, importlib.util, subprocess, sys
 spec = importlib.util.spec_from_loader("crate", importlib.machinery.SourceFileLoader("crate", sys.argv[1] + "/crate"))
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-cmd = m.bwrap_argv("off", ["python3", "-I", "-c", sys.argv[2]], sys.argv[3])
-r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+cmd, fds = m.bwrap_argv("off", ["python3", "-I", "-c", sys.argv[2]], sys.argv[3])
+r = subprocess.run(cmd, pass_fds=fds, capture_output=True, text=True, timeout=90)
 print(r.stdout, end="")
 print("probe exit", r.returncode, r.stderr[-300:] if r.returncode else "", end="\n")
 ' "$HERE" "$PROBE" "$1"

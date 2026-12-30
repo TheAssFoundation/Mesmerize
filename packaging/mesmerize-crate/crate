@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-# Crate: run a program in a box (bubblewrap). Phase 1: the network switch. Files stay as they are.
-#   crate run [--net on|off] [--id NAME] -- PROGRAM [ARGS...]    start PROGRAM boxed (default: network off)
-#   crate run [--dbus on|off] ...                              desktop services (D-Bus) for this start (default: off)
-#   crate set NAME net|dbus on|off                             remember a switch for an app NAME
-#   crate show NAME                                            what the app's box is set to
-#   crate check PROGRAM                                        what the program asks for (no start)
+# Crate: run a program in a box (bubblewrap). Files, network, desktop services and system calls are limited.
+#   crate run [--net on|off] [--dbus on|off] [--id NAME] -- PROGRAM [ARGS...]   start PROGRAM boxed
+#   crate set NAME net|dbus|userns on|off                                      remember a switch for an app
+#   crate set NAME home private|shared                                         private: own home; shared: the real home
+#   crate folder NAME add [--ro] PATH | remove PATH | list                     folders the app may use (rw, or ro)
+#   crate show NAME                                                            what the app's box is set to
+#   crate check PROGRAM                                                        what the program asks for (no start)
 # The first start of a program asks once what it asks for and remembers the answer (per program file).
 # Settings: ~/.config/mesmerize/crates/NAME.toml. Failure is closed: without bwrap nothing starts.
 # Written with AI assistance (Claude).
-import argparse, hashlib, os, re, shutil, signal, subprocess, sys, tomllib
+import argparse, hashlib, json, os, re, shutil, signal, struct, subprocess, sys, tomllib
 from pathlib import Path
 
 CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
-DEFAULT = {"net": "off", "dbus": "off", "approved": ""}  # no crate file: network off, desktop services (D-Bus) hidden
+DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+BOXHOME_ROOT = DATA / "crate/homes"  # a private home per app: ~/.local/share/crate/homes/NAME
+DEFAULT = {"net": "off", "dbus": "off", "home": "private", "userns": "off", "folders": [], "approved": ""}
+CHOICES = {"net": ("on", "off"), "dbus": ("on", "off"), "userns": ("on", "off"), "home": ("private", "shared")}
+REFUSED_FOLDERS = {"/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/mnt", "/opt", "/proc", "/root",
+                   "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var"}
 
 
 def _safe_name(name):
@@ -22,32 +28,90 @@ def _safe_name(name):
     return name
 
 
+def _file(name):
+    return CRATES / f"{_safe_name(name)}.toml"
+
+
+def split_folder(entry):
+    m = re.fullmatch(r"(rw|ro):(/.+)", entry)
+    if not m:
+        raise SystemExit(f"crate: folder entry {entry!r} must be rw:/absolute/path or ro:/absolute/path")
+    return m.group(1), m.group(2)
+
+
 def load(name):
-    p = CRATES / f"{_safe_name(name)}.toml"
+    p = _file(name)
     if not p.exists():
-        return dict(DEFAULT)
+        return dict(DEFAULT, folders=[])  # no crate file: network off, no desktop services, private home, no userns
     with p.open("rb") as f:
         data = tomllib.load(f)
     out = {}
-    for key in ("net", "dbus"):
+    for key, allowed in CHOICES.items():
         out[key] = data.get(key, DEFAULT[key])
-        if out[key] not in ("on", "off"):
-            raise SystemExit(f"crate: {p}: {key} must be on or off")
+        if out[key] not in allowed:
+            raise SystemExit(f"crate: {p}: {key} must be {' or '.join(allowed)}")
+    folders = data.get("folders", [])
+    if not isinstance(folders, list) or not all(isinstance(x, str) for x in folders):
+        raise SystemExit(f'crate: {p}: folders must be a list of "rw:PATH" or "ro:PATH"')
+    for x in folders:
+        split_folder(x)
+    out["folders"] = list(folders)
     out["approved"] = str(data.get("approved", ""))  # fingerprint of the program files the owner approved
     return out
 
 
-def save(name, key, value):
-    """Change one switch of an app and keep the other one as it was."""
+def _write(name, cur):
     CRATES.mkdir(parents=True, exist_ok=True)
-    p = CRATES / f"{_safe_name(name)}.toml"
+    p = _file(name)
+    folders = "[" + ", ".join(json.dumps(x) for x in cur["folders"]) + "]"
+    lines = [f"# Crate settings for {name} (written by crate set, crate folder and the first-start approval)",
+             f'net = "{cur["net"]}"', f'dbus = "{cur["dbus"]}"', f'home = "{cur["home"]}"',
+             f'userns = "{cur["userns"]}"', f"folders = {folders}", f'approved = "{cur["approved"]}"']
+    p.write_text("\n".join(lines) + "\n")
+    return p
+
+
+def save(name, key, value):
+    """Change one switch of an app and keep the others as they were."""
     cur = load(name)
     cur[key] = value
-    p.write_text(f'# Crate settings for {name} (written by `crate set` and the first-start approval)\n'
-                 f'net = "{cur["net"]}"\n'
-                 f'dbus = "{cur["dbus"]}"\n'
-                 f'approved = "{cur["approved"]}"\n')
-    return p
+    return _write(name, cur)
+
+
+def protected_paths():
+    """Folders a box must never get: crate's settings, its private homes and the desktop session folder."""
+    return [CRATES, BOXHOME_ROOT, Path(runtime_dir())]
+
+
+def clean_folder(path):
+    real = os.path.realpath(os.path.expanduser(path))
+    if not os.path.isdir(real):
+        raise SystemExit(f"crate: {path}: not a folder (or it does not exist); not added")
+    if real in REFUSED_FOLDERS or real == str(Path.home()):
+        raise SystemExit(f"crate: {real}: refused (a whole system or home folder; choose a folder inside it)")
+    for p in protected_paths():
+        if str(p) == real or str(p).startswith(real + "/"):
+            raise SystemExit(f"crate: {real}: refused (it holds crate's own settings or the desktop session)")
+    return real
+
+
+def folder_change(name, action, path=None, mode="rw"):
+    cur = load(name)
+    if action == "list":
+        print("\n".join(cur["folders"]) or "no folders assigned")
+        return 0
+    if path is None:
+        raise SystemExit(f"crate: folder {action} needs a PATH")
+    real = clean_folder(path) if action == "add" else os.path.realpath(os.path.expanduser(path))
+    kept = [f for f in cur["folders"] if split_folder(f)[1] != real]
+    if action == "add":
+        kept.append(f"{mode}:{real}")
+    elif len(kept) == len(cur["folders"]):
+        raise SystemExit(f"crate: {real} is not assigned to {name}")
+    cur["folders"] = kept
+    p = _write(name, cur)
+    print(f"crate: {name}: folders now: {', '.join(kept) or 'none'} (saved to {p})")
+    return 0
 
 
 SHARED_BIN = {"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/lib", "/usr/share", "/opt", "/"}
@@ -170,34 +234,78 @@ def runtime_dir():
     return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
 
 
-def bwrap_argv(net, program, dbus="off"):
-    """The bubblewrap command line: the whole system read only, the real home as it is (files are phase 2),
-    fresh /dev and /proc, and no network namespace sharing when net is off.
-    dbus off: the runtime folder (which holds the session bus socket) is replaced by an empty one, and only the
-    other entries (Wayland, audio, ...) are put back, so the program cannot reach the desktop's D-Bus services.
-    dbus on: the runtime folder is left as it is."""
-    home = str(Path.home())
-    # --unshare-pid: the program sees only its own processes. Without it the box could list, read through
-    # /proc/PID/root and signal every process of the same user outside the box (found by tests/abuse, 30 Dec).
-    # --new-session: no controlling terminal, so the program cannot type into the terminal (TIOCSTI) and gets no
-    # terminal signals (Ctrl+C from the terminal does not reach a boxed command line program).
-    # --cap-drop ALL: no Linux capabilities. --unshare-ipc/--unshare-uts: own SysV IPC and host name.
-    argv = ["bwrap", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--unshare-pid",
-            "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--bind", home, home, "--bind", "/tmp", "/tmp"]
-    if dbus == "off":
-        rt = runtime_dir()
-        if os.path.isdir(rt):
-            argv += ["--tmpfs", rt]
-            for entry in sorted(os.listdir(rt)):
-                if entry != "bus":
-                    full = os.path.join(rt, entry)
-                    argv += ["--bind", full, full]
-    if net == "off":
-        argv.append("--unshare-net")
-    return argv + ["--"] + program
+# ---- system calls: a seccomp filter (kernel rules that the box cannot undo) ----
+# Calls that let a program read or change other processes, load kernel code, change mounts or reach hardware fail
+# with EPERM. clone3 fails with ENOSYS, so glibc falls back to clone.
+# userns off (default): unshare and clone with CLONE_NEWUSER also fail, so the box cannot make a user namespace
+# (the usual way around a sandbox). userns on: a per-app switch for browsers that build their own sandbox.
+DENY_EPERM = [
+    101, 310, 311, 246, 320, 175, 313, 176, 321, 323, 298, 250, 248, 249,  # ptrace, process_vm_*, kexec, modules, bpf, userfaultfd, perf, keys
+    165, 166, 155, 161, 308, 304, 303, 172, 173, 167, 168, 169, 103, 163,  # mount, umount2, pivot_root, chroot, setns, handles, iopl, ioperm, swap, reboot, syslog, acct
+    179, 429, 430, 431, 432, 433, 428, 442, 312, 212, 134, 180, 153,        # quotactl, new mount API, kcmp, dcookie, uselib, nfsservctl, vhangup
+    425, 426, 427,                                                          # io_uring (a large kernel surface)
+]
+NR_UNSHARE, NR_CLONE, NR_CLONE3 = 272, 56, 435
+CLONE_NEWUSER = 0x10000000
 
 
+def seccomp_filter(userns):
+    """A classic BPF program for seccomp (x86_64). Numbers checked against the kernel's unistd_64.h (30 Dec 2026).
+    Other CPU types (x32, 32-bit) are killed: their call numbers differ and would dodge the list."""
+    AUDIT_X86_64, ALLOW, KILL = 0xC000003E, 0x7FFF0000, 0x80000000
+    ERRNO = lambda e: 0x00050000 | e
+    items = []  # ("op", code, k, jump-if-true label, jump-if-false label) or ("label", name)
+
+    def op(code, k, t=None, f=None):
+        items.append(("op", code, k, t, f))
+
+    def label(name):
+        items.append(("label", name))
+
+    op(0x20, 4)  # load the CPU type
+    op(0x15, AUDIT_X86_64, "arch_ok", "arch_bad")
+    label("arch_bad")
+    op(0x06, KILL)
+    label("arch_ok")
+    op(0x20, 0)  # load the call number
+    denies = [(nr, "err") for nr in DENY_EPERM] + [(NR_CLONE3, "enosys")]
+    if userns == "off":
+        denies.append((NR_UNSHARE, "err"))
+    for i, (nr, target) in enumerate(denies):
+        op(0x15, nr, target, f"d{i}")
+        label(f"d{i}")
+    if userns == "off":
+        op(0x15, NR_CLONE, "clone", "allow")
+        label("clone")
+        op(0x20, 16)  # the first argument: the flags
+        op(0x45, CLONE_NEWUSER, "err", "allow")
+    label("allow")
+    op(0x06, ALLOW)
+    label("enosys")
+    op(0x06, ERRNO(38))
+    label("err")
+    op(0x06, ERRNO(1))
+    pos, n = {}, 0
+    for it in items:
+        if it[0] == "label":
+            pos[it[1]] = n
+        else:
+            n += 1
+    out, idx = [], 0
+    for it in items:
+        if it[0] == "label":
+            continue
+        _, code, k, t, f = it
+        jt = jf = 0
+        if t is not None:
+            jt, jf = pos[t] - idx - 1, pos[f] - idx - 1
+            assert 0 <= jt <= 255 and 0 <= jf <= 255, "seccomp jump out of range"
+        out.append(struct.pack("<HBBI", code, jt, jf, k))
+        idx += 1
+    return b"".join(out)
+
+
+# ---- the box ----
 NEEDS = [  # what a shared library suggests the program asks for (a hint from the library names, not proof)
     ("network", ("libcurl", "libssl", "libcrypto", "libgnutls", "libnss3", "libnghttp", "libsoup", "libcares", "libssh")),
     ("desktop services (D-Bus, settings, notifications)", ("libdbus-1", "libgio-2", "libgtk-3", "libgtk-4", "libadwaita",
@@ -269,9 +377,84 @@ def fingerprint(files):
     return h.hexdigest()
 
 
-def show_report(name, prog, net, dbus):
+def program_binds(prog):
+    """The program's files and folders, read only, so the box can start them (they may sit in the home or in /tmp,
+    which the box does not show as they are)."""
+    files, _libs = analyse(prog[0])
+    home = str(Path.home())
+    binds = [("ro", f) for f in files]
+    for d in sorted(install_dirs(prog[0])):
+        if d in (home, "/home", "/", "/tmp") or not os.path.isdir(d):
+            continue
+        binds.append(("ro", d))
+    return binds
+
+
+def bwrap_argv(net, program, dbus="off", home="private", userns="off", folders=(), name=None):
+    """The bubblewrap command line and the file descriptors it needs. Returns (argv, pass_fds).
+    The box sees the system read only; its own /tmp is private (empty); its home is a private folder of its own
+    (home private) or the real home (home shared, the old way). Assigned folders are mounted at their real paths,
+    read-write or read-only. The session folder (the bus socket, Wayland, audio) is replaced by an empty one, and only
+    the other entries are put back; the bus socket is put back only when desktop services are on.
+    The network is cut off unless net is on. The process list is private (--unshare-pid), and the system call filter
+    described above is applied."""
+    name = _safe_name(name or Path(program[0]).name)
+    rt = runtime_dir()
+    if not os.path.isdir(rt):
+        raise SystemExit("crate: no desktop session folder (XDG_RUNTIME_DIR): not started")
+    hm = str(Path.home())
+    binds = program_binds(program)
+    for entry in folders:
+        mode, path = split_folder(entry)
+        if not os.path.isdir(path):
+            raise SystemExit(f"crate: assigned folder {path} is missing: not started")
+        binds.append((mode, path))
+    # --unshare-pid: the program sees only its own processes (tests/abuse, 30 Dec: the box could signal and read
+    # the other processes of the same user through /proc before this).
+    # --new-session: no controlling terminal, so the program cannot type into the terminal (TIOCSTI).
+    # --cap-drop ALL: no Linux capabilities. --unshare-ipc/--unshare-uts: own SysV IPC and host name.
+    argv = ["bwrap", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--unshare-pid",
+            "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    # 1. the session folder: an empty one, with the entries that may be used put back
+    argv += ["--tmpfs", rt]
+    for entry in sorted(os.listdir(rt)):
+        if entry == "bus" and dbus == "off":
+            continue
+        full = os.path.join(rt, entry)
+        argv += ["--bind", full, full]
+    # 2. a private /tmp
+    argv += ["--tmpfs", "/tmp"]
+    # 3. the home: private (a folder of this app only) or shared (the real home, legacy)
+    if home == "private":
+        box_home = BOXHOME_ROOT / name
+        box_home.mkdir(parents=True, exist_ok=True)
+        argv += ["--bind", str(box_home), hm]
+    else:
+        argv += ["--bind", hm, hm]
+    # 4. the assigned folders and the program's files, at their real paths. bwrap reads each source from the real
+    # system, so they are still found after the home and /tmp above were replaced (tested 30 Dec: a source inside
+    # the new tree is NOT found).
+    for mode, path in binds:
+        argv += ["--ro-bind" if mode == "ro" else "--bind", path, path]
+    if net == "off":
+        argv.append("--unshare-net")
+    filt = seccomp_filter(userns)
+    r, w = os.pipe()
+    os.write(w, filt)
+    os.close(w)
+    argv += ["--seccomp", str(r)]
+    return argv + ["--"] + list(program), [r]
+
+
+def describe(cur):
+    return (f"network {cur['net']}, desktop services {cur['dbus']}, home {cur['home']}, userns {cur['userns']}, "
+            f"folders {', '.join(cur['folders']) or 'none'}")
+
+
+def show_report(name, prog, cur):
     files, libs = analyse(prog[0])
     asks = requests(libs)
+    net, dbus = cur["net"], cur["dbus"]
     print(f"crate: {name}: files it starts: {', '.join(files) or 'none found'}", file=sys.stderr)
     print("crate: (this reads the libraries in the program's files and folder; a library loaded by name later is not seen)",
           file=sys.stderr)
@@ -281,13 +464,14 @@ def show_report(name, prog, net, dbus):
             print(f"    {label}: {', '.join(hits[:4])}{' ...' if len(hits) > 4 else ''}", file=sys.stderr)
     else:
         print(f"crate: {name}: no network, desktop service, display, audio or graphics library found in its files", file=sys.stderr)
-    gives = []
     labels = {label: hits for label, hits in asks}
     if any(k.startswith("network") for k in labels) and net == "off":
         print(f"crate: note: {name} links network libraries but network is off: it will not reach the internet", file=sys.stderr)
     if any(k.startswith("desktop") for k in labels) and dbus == "off":
         print(f"crate: note: {name} uses desktop services but they are off: some features will not work", file=sys.stderr)
-    print(f"crate: the box gives {name}: network {net}, desktop services {dbus}", file=sys.stderr)
+    if cur["home"] == "shared":
+        print(f"crate: warning: {name} has the REAL home (home shared): it can read and change your files there", file=sys.stderr)
+    print(f"crate: the box gives {name}: {describe(cur)}", file=sys.stderr)
     return files, asks
 
 
@@ -303,8 +487,13 @@ def main(argv):
     r.add_argument("program", nargs=argparse.REMAINDER)
     s = sub.add_parser("set", help="remember a switch for an app")
     s.add_argument("name")
-    s.add_argument("what", choices=["net", "dbus"])
-    s.add_argument("value", choices=["on", "off"])
+    s.add_argument("what", choices=sorted(CHOICES))
+    s.add_argument("value")
+    f = sub.add_parser("folder", help="folders an app may use")
+    f.add_argument("name")
+    f.add_argument("action", choices=["add", "remove", "list"])
+    f.add_argument("--ro", action="store_true", help="read only (add)")
+    f.add_argument("path", nargs="?")
     w = sub.add_parser("show", help="show an app's settings")
     w.add_argument("name")
     c = sub.add_parser("check", help="show what a program asks for, without starting it")
@@ -312,25 +501,29 @@ def main(argv):
     a = ap.parse_args(argv)
 
     if a.cmd == "set":
+        if a.value not in CHOICES[a.what]:
+            raise SystemExit(f"crate: {a.what} must be {' or '.join(CHOICES[a.what])}")
         print(f"crate: {a.name}: {a.what} = {a.value} (saved to {save(a.name, a.what, a.value)})")
         return 0
+    if a.cmd == "folder":
+        return folder_change(a.name, a.action, a.path, "ro" if a.ro else "rw")
     if a.cmd == "show":
         cur = load(a.name)
         print(f"{a.name}: net = {cur['net']}, dbus = {cur['dbus']}")
+        print(f"{a.name}: {describe(cur)}")
         return 0
 
     prog = a.program[1:] if a.program[:1] == ["--"] else a.program
     if a.cmd == "check":
         if not prog:
             raise SystemExit("crate: nothing to check (use: crate check PROGRAM)")
-        show_report(Path(prog[0]).name, prog, "off", "off")
+        show_report(Path(prog[0]).name, prog, dict(DEFAULT, folders=[]))
         return 0
     if not prog:
         raise SystemExit("crate: nothing to run (use: crate run -- PROGRAM [ARGS])")
-    name = a.id or Path(prog[0]).name
+    name = _safe_name(a.id or Path(prog[0]).name)
     settings = load(name)
-    net = a.net or settings["net"]
-    dbus = a.dbus or settings["dbus"]
+    cur = dict(settings, net=a.net or settings["net"], dbus=a.dbus or settings["dbus"])
     if shutil.which("bwrap") is None:
         print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
               file=sys.stderr)
@@ -338,7 +531,7 @@ def main(argv):
     if shutil.which(prog[0]) is None and not os.path.isfile(prog[0]):
         print(f"crate: {prog[0]}: no such program (not started)", file=sys.stderr)
         return 1
-    files, asks = show_report(name, prog, net, dbus)
+    files, asks = show_report(name, prog, cur)
     digest = fingerprint(files)
     asked = False  # the approval question already showed the whole command, so the extra-words question is skipped
     if settings["approved"] != digest:
@@ -360,7 +553,7 @@ def main(argv):
             print(f"crate: {name} has not been approved yet. Start it once in a terminal to see what it asks for, "
                   "or use --yes.", file=sys.stderr)
             return 1
-    print(f"crate: about to run: {' '.join(prog)}  (network {net}, desktop services {dbus})", file=sys.stderr)
+    print(f"crate: about to run: {' '.join(prog)}  ({describe(cur)})", file=sys.stderr)
     if len(prog) > 1 and not a.yes and not asked and sys.stdin.isatty():
         print(f"crate: {len(prog) - 1} extra word(s) after the program name go to {prog[0]} as arguments.", file=sys.stderr)
         try:
@@ -370,6 +563,8 @@ def main(argv):
         if answer not in ("y", "yes"):
             print("crate: not started", file=sys.stderr)
             return 1
+    # the box is built before the old copy is stopped: if it cannot be built, nothing is stopped
+    cmd, fds = bwrap_argv(cur["net"], prog, cur["dbus"], cur["home"], cur["userns"], cur["folders"], name)
     if not a.keep_running:
         stopped, left = stop_running(prog)
         if stopped:
@@ -377,16 +572,15 @@ def main(argv):
         if left:
             print(f"crate: {name} did not stop in time (pids {left}); not starting a second copy", file=sys.stderr)
             return 1
-    cmd = bwrap_argv(net, prog, dbus)
-    print(f"crate: {name} with network {net}, desktop services {dbus}", file=sys.stderr)
-    child = subprocess.Popen(cmd)
+    print(f"crate: {name} with {describe(cur)}", file=sys.stderr)
+    child = subprocess.Popen(cmd, pass_fds=fds)
     try:
         child.wait(timeout=4)
     except subprocess.TimeoutExpired:
         return child.wait()  # still running after 4 s: it is the boxed copy, keep following it
     # it ended at once: most likely it handed over to a copy that is still running outside the box
     others = [p for p in running_instances(prog) if p != child.pid]
-    print(f"crate: {name} ended after {4}s or sooner (exit {child.returncode})"
+    print(f"crate: {name} ended within 4 s (exit {child.returncode})"
           + (f"; a copy is still running outside the box (pids {others}). Stop it and start again." if others else ""),
           file=sys.stderr)
     return child.returncode

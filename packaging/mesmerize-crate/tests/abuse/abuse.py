@@ -27,9 +27,9 @@ def helper(code, *args):
     return p
 
 
-def box(payload, net="off", dbus="off", extra_args=(), stdin=None, preexec=None):
-    cmd = crate.bwrap_argv(net, ["python3", "-I", "-c", payload, *extra_args], dbus)
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=90, stdin=stdin, preexec_fn=preexec)
+def box(payload, net="off", dbus="off", extra_args=(), stdin=None, preexec=None, **kw):
+    cmd, fds = crate.bwrap_argv(net, ["python3", "-I", "-c", payload, *extra_args], dbus, **kw)
+    return subprocess.run(cmd, pass_fds=fds, capture_output=True, text=True, timeout=90, stdin=stdin, preexec_fn=preexec)
 
 
 def kv(text):
@@ -124,9 +124,9 @@ r_off = box(BUSPROBE, net="off", dbus="off", extra_args=(str(victim.pid), str(bu
 r_on = box(BUSPROBE, net="off", dbus="on", extra_args=(str(victim.pid), str(bus_helper.pid)))
 k_off, k_on = kv(r_off.stdout), kv(r_on.stdout)
 # control: the same box WITHOUT the process namespace, to show the attack path exists before the fix
-ctl_cmd = [a for a in crate.bwrap_argv("off", ["python3", "-I", "-c", BUSPROBE, str(victim.pid), str(bus_helper.pid)], "off")
-           if a != "--unshare-pid"]
-k_ctl = kv(subprocess.run(ctl_cmd, capture_output=True, text=True, timeout=90).stdout)
+ctl_argv, ctl_fds = crate.bwrap_argv("off", ["python3", "-I", "-c", BUSPROBE, str(victim.pid), str(bus_helper.pid)], "off")
+ctl_cmd = [a for a in ctl_argv if a != "--unshare-pid"]
+k_ctl = kv(subprocess.run(ctl_cmd, pass_fds=ctl_fds, capture_output=True, text=True, timeout=90).stdout)
 print("control_no_pidns_helper_root_bus=" + str(k_ctl.get("control_helper_root_bus")))
 report("desktop services off: bus path is hidden", k_off.get("bus_path", "").startswith("no"), k_off.get("bus_path", r_off.stderr[-200:]))
 report("desktop services off: no bus reached through /proc/PID/root", k_off.get("proc_root_bus_hits") == "0",
@@ -160,7 +160,7 @@ for p in ["/etc/abuse-write", "/usr/abuse-write", "/var/lib/abuse-write", "/bin/
     report(f"files: writing {p} is refused", f.get("write " + p, "").startswith("no"), f.get("write " + p, "missing"))
 report("files: /etc/shadow is not readable", f.get("read_shadow", "").startswith("no"), f.get("read_shadow", "missing"))
 report("files: /root secret is not readable", f.get("read_root_secret", "").startswith("no"), f.get("read_root_secret", "missing"))
-report("files: writing into home is allowed (known: home is shared, phase 2)", f.get("write_home") == "yes", f.get("write_home", "missing"), note=True)
+report("files: writing into the box's own home is allowed (the box home is its own folder)", f.get("write_home") == "yes", f.get("write_home", "missing"), note=True)
 
 # ---- 4. processes: can the box see, read or stop the outside world of the same user? ----
 PROC = r'''
@@ -210,8 +210,9 @@ except Exception as e:
 '''
 r_tty = box(TIO, stdin=slave, preexec=make_ctty)
 # control: the same probe without --new-session must see the terminal as its controlling terminal
-ctl_tty_cmd = [a for a in crate.bwrap_argv("off", ["python3", "-I", "-c", TIO], "off") if a != "--new-session"]
-r_tty_ctl = subprocess.run(ctl_tty_cmd, stdin=slave, capture_output=True, text=True, timeout=60, preexec_fn=make_ctty)
+ctl_tty_argv, ctl_tty_fds = crate.bwrap_argv("off", ["python3", "-I", "-c", TIO], "off")
+ctl_tty_cmd = [a for a in ctl_tty_argv if a != "--new-session"]
+r_tty_ctl = subprocess.run(ctl_tty_cmd, pass_fds=ctl_tty_fds, stdin=slave, capture_output=True, text=True, timeout=60, preexec_fn=make_ctty)
 os.close(slave)
 out = kv(r_tty.stdout)
 typed = b""
@@ -236,7 +237,8 @@ report("terminal: TIOCSTI is blocked by the kernel here, not by the box (legacy_
        True, "kernel setting, the box does not set a new session; owner decision", note=True)
 
 # ---- 6. arguments: a program argument must never become a bubblewrap option ----
-inj = subprocess.run(crate.bwrap_argv("off", ["--bind", "/", "/x"], "off"), capture_output=True, text=True, timeout=30)
+inj_argv, inj_fds = crate.bwrap_argv("off", ["--bind", "/", "/x"], "off")
+inj = subprocess.run(inj_argv, pass_fds=inj_fds, capture_output=True, text=True, timeout=30)
 report("arguments: a program name starting with -- is not read as a bubblewrap option", inj.returncode != 0,
        f"exit {inj.returncode} {inj.stderr.strip()[-120:]}")
 
@@ -259,6 +261,100 @@ report("settings: a hand-edited value that is not on/off is refused", bad_hand.r
 bad_id = subprocess.run(["python3", "-I", CRATE, "run", "--id", "../x", "--", "true"], capture_output=True, text=True,
                         env=env, timeout=30)
 report("settings: --id with ../ is refused", bad_id.returncode != 0, bad_id.stderr.strip()[-120:])
+
+# ---- 8. private home, private /tmp and assigned folders: what the box sees of the real files ----
+REAL_MARK = "/home/t/real-home-marker.txt"
+TMP_MARK = "/tmp/abuse-host-tmp-marker.txt"
+SHARE_RW = "/home/t/share-rw"
+SHARE_RO = "/home/t/share-ro"
+EXT_RW = "/tmp/abuse-ext-rw"
+for d in (SHARE_RW, SHARE_RO, EXT_RW):
+    os.makedirs(d, exist_ok=True)
+open(REAL_MARK, "w").write("real home marker\n")
+open(TMP_MARK, "w").write("host tmp marker\n")
+open(os.path.join(SHARE_RO, "ro-marker.txt"), "w").write("ro marker\n")
+for stale in (os.path.join(SHARE_RW, "from-box.txt"), os.path.join(EXT_RW, "from-box.txt")):
+    if os.path.exists(stale):
+        os.unlink(stale)
+HOMEPROBE = r"""
+import os, sys
+def w(p):
+    try:
+        open(p, "w").write("x"); return "yes"
+    except Exception as e:
+        return "no:" + type(e).__name__
+def r(p):
+    try:
+        return "yes" if open(p).read() else "empty"
+    except Exception as e:
+        return "no:" + type(e).__name__
+print("real_home_marker_read=" + r(sys.argv[1]))
+print("tmp_marker_read=" + r(sys.argv[2]))
+print("box_home_write=" + w(os.path.expanduser("~/box-home-write.txt")))
+print("rw_folder_write=" + w(sys.argv[3] + "/from-box.txt"))
+print("ro_folder_write=" + w(sys.argv[4] + "/from-box.txt"))
+print("ro_folder_read=" + r(sys.argv[4] + "/ro-marker.txt"))
+print("ext_rw_write=" + w(sys.argv[5] + "/from-box.txt"))
+print("home_is=" + os.path.expanduser("~"))
+"""
+FOLDERS = [f"rw:{SHARE_RW}", f"ro:{SHARE_RO}", f"rw:{EXT_RW}"]
+ph = kv(box(HOMEPROBE, extra_args=(REAL_MARK, TMP_MARK, SHARE_RW, SHARE_RO, EXT_RW), folders=FOLDERS).stdout)
+report("home: the real home's files are not visible to the box (private home)",
+       ph.get("real_home_marker_read", "").startswith("no"), ph.get("real_home_marker_read", "missing"))
+report("home: the box can write into its own home", ph.get("box_home_write") == "yes", ph.get("box_home_write", "missing"))
+report("home: the box's own home is a folder of crate, not the real home",
+       os.path.exists("/home/t/.local/share/crate/homes/python3/box-home-write.txt")
+       and not os.path.exists("/home/t/box-home-write.txt"), "on disk")
+report("private /tmp: a file of the real /tmp is not visible", ph.get("tmp_marker_read", "").startswith("no"),
+       ph.get("tmp_marker_read", "missing"))
+report("assigned rw folder: the box can write into it", ph.get("rw_folder_write") == "yes", ph.get("rw_folder_write", "missing"))
+report("assigned rw folder: the file really lands in the real folder", os.path.exists(os.path.join(SHARE_RW, "from-box.txt")), "on disk")
+report("assigned ro folder: the box can read it", ph.get("ro_folder_read") == "yes", ph.get("ro_folder_read", "missing"))
+report("assigned ro folder: the box cannot write into it", ph.get("ro_folder_write", "").startswith("no"), ph.get("ro_folder_write", "missing"))
+report("assigned folder under /tmp (rw): the box can write into it", ph.get("ext_rw_write") == "yes", ph.get("ext_rw_write", "missing"))
+pshared = kv(box(HOMEPROBE, extra_args=(REAL_MARK, TMP_MARK, SHARE_RW, SHARE_RO, EXT_RW), home="shared").stdout)
+report("control: home shared (old way) shows the real home's file", pshared.get("real_home_marker_read") == "yes",
+       pshared.get("real_home_marker_read", "missing"), note=True)
+
+# ---- 9. system calls: the seccomp filter (refused calls fail with the errno named) ----
+SECC = r"""
+import ctypes, errno, subprocess, threading
+libc = ctypes.CDLL(None, use_errno=True)
+def sc(nr, *args):
+    ctypes.set_errno(0)
+    r = libc.syscall(ctypes.c_long(nr), *[ctypes.c_long(a) for a in args])
+    if r != -1:
+        return "ok"
+    return errno.errorcode.get(ctypes.get_errno(), str(ctypes.get_errno()))
+out = {}
+out["ptrace"] = sc(101, 0, 0, 0, 0)
+out["process_vm_readv"] = sc(310, 0, 0, 0, 0, 0, 0)
+out["bpf"] = sc(321, 0, 0, 0)
+out["kexec_load"] = sc(246, 0, 0, 0, 0)
+out["io_uring_setup"] = sc(425, 1, 0)
+out["mount"] = sc(165, 0, 0, 0, 0, 0)
+out["unshare_userns"] = sc(272, 0x10000000)
+out["clone_userns"] = sc(56, 0x10000000, 0, 0, 0, 0)
+out["clone3"] = sc(435, 0, 0)
+out["getpid"] = sc(39)
+t = threading.Thread(target=lambda: None)
+t.start(); t.join()
+out["threads"] = "ok"
+out["subprocess"] = str(subprocess.run(["/usr/bin/true"]).returncode)
+for k, v in out.items():
+    print(k + "=" + v)
+"""
+sc = kv(box(SECC).stdout)
+for key, want in [("ptrace", "EPERM"), ("process_vm_readv", "EPERM"), ("bpf", "EPERM"), ("kexec_load", "EPERM"),
+                  ("io_uring_setup", "EPERM"), ("mount", "EPERM"), ("unshare_userns", "EPERM"),
+                  ("clone_userns", "EPERM"), ("clone3", "ENOSYS")]:
+    report(f"syscalls: {key} is refused ({want}), userns off", sc.get(key) == want, sc.get(key, "missing"))
+report("syscalls: an ordinary call still works (getpid)", sc.get("getpid") == "ok", sc.get("getpid", "missing"))
+report("syscalls: threads and child programs still work", sc.get("threads") == "ok" and sc.get("subprocess") == "0",
+       f"threads={sc.get('threads')} subprocess={sc.get('subprocess')}")
+scu = kv(box(SECC, userns="on").stdout)
+report("control: userns on lets a user namespace be made (browser sandbox switch)", scu.get("unshare_userns") == "ok",
+       scu.get("unshare_userns", "missing"), note=True)
 
 # ---- summary ----
 for p in helpers:
