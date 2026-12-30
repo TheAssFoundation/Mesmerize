@@ -1,0 +1,3 @@
+sleep 12
+shot terminal-then-menu
+sleep 1

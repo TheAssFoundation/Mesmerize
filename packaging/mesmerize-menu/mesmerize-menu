@@ -188,6 +188,8 @@ class Menu(Gtk.Application):
         self.launch(child._mz_row)
 
     def on_active_changed(self, win, _param):
+        if os.environ.get("MZ_MENU_DEBUG"):
+            print(f"mesmerize-menu: focus active={win.is_active()} had_focus={self._had_focus}", file=sys.stderr, flush=True)
         if win.is_active():
             self._had_focus = True
         elif self._had_focus:
