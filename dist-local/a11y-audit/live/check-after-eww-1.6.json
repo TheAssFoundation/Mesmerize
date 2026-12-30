@@ -1,0 +1,127 @@
+{
+ "eww": {
+  "status": "FAIL",
+  "controls": 28,
+  "unnamed": [
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   },
+   {
+    "role": "slider",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 10
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 10
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 10
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   },
+   {
+    "role": "button",
+    "states": [
+     "enabled",
+     "sensitive",
+     "focusable",
+     "showing",
+     "visible"
+    ],
+    "depth": 8
+   }
+  ]
+ },
+ "asscode-desktop": {
+  "status": "PASS",
+  "controls": 38,
+  "unnamed": []
+ },
+ "mesmerize-widgets": {
+  "status": "NOT CHECKED",
+  "why": "no controls exposed on the accessibility bus"
+ }
+}

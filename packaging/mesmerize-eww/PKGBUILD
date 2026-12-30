@@ -3,7 +3,7 @@
 # Written with AI assistance (Claude).
 pkgname=mesmerize-eww
 pkgver=0.6.0
-pkgrel=1
+pkgrel=2
 pkgdesc='ElKowars wacky widgets (eww), as shipped with the Mesmerize desktop'
 arch=('x86_64')
 url='https://github.com/elkowar/eww'
@@ -12,11 +12,13 @@ depends=('gtk3' 'gtk-layer-shell' 'libdbusmenu-gtk3' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'git')
 provides=("eww=$pkgver")
 conflicts=('eww' 'eww-git' 'eww-wayland' 'eww-x11')
-source=("eww::git+$url.git#tag=v$pkgver")
-sha256sums=('SKIP')
+source=("eww::git+$url.git#tag=v$pkgver" "0001-acc31-tooltip-names-the-control.patch")
+sha256sums=('SKIP' 'SKIP')
 
 prepare() {
   cd eww
+  # ACC31: an icon-only button or a slider takes its accessible name from its tooltip, so Orca can read it.
+  patch -Np1 -i "$srcdir/0001-acc31-tooltip-names-the-control.patch"
   # The tag's lock file names a `time` crate that today's Rust no longer compiles (error E0282, known upstream): that
   # one crate is moved to its newest compatible release, everything else stays as the tag locked it.
   cargo update -p time@0.3.34

@@ -1,0 +1,18 @@
+diff --git a/crates/eww/src/widgets/widget_definitions.rs b/crates/eww/src/widgets/widget_definitions.rs
+index 696a5bf..c72a6a8 100644
+--- a/crates/eww/src/widgets/widget_definitions.rs
++++ b/crates/eww/src/widgets/widget_definitions.rs
+@@ -203,6 +203,13 @@ pub(super) fn resolve_widget_attrs(bargs: &mut BuilderArgs, gtk_widget: &gtk::Wi
+         // @prop tooltip - tooltip text (on hover)
+         prop(tooltip: as_string) {
+             gtk_widget.set_tooltip_text(Some(&tooltip));
++            // ACC31: icon-only controls have no text for a screen reader (Orca), so the accessible name
++            // comes from the tooltip. Only set it when the widget has no name of its own yet.
++            if let Some(a11y) = gtk_widget.accessible() {
++                if a11y.name().map_or(true, |n| n.is_empty()) {
++                    a11y.set_name(&tooltip);
++                }
++            }
+         },
+         // @prop visible - visibility of the widget
+         prop(visible: as_bool = true) {

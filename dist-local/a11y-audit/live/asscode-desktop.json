@@ -1,0 +1,260 @@
+{
+ "label": "",
+ "app": [
+  "asscode-desktop"
+ ],
+ "controls": [
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Chat",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Work queue",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Review",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "History",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Handoffs",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Approvals",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Folders",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "GitHub",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Memory",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Failures",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Usage",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Settings",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 5
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Anvil Multi-core Redesign for Work …",
+   "description": "Anvil Multi-core Redesign for Work CPU",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 13
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Mesmerize Sandbox Design and Abuse …",
+   "description": "Mesmerize Sandbox Design and Abuse Testing",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 13
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Screen reader switch toggles and wi…",
+   "description": "Screen reader switch toggles and window tiling",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 13
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "combo box",
+   "name": "Open chat…",
+   "description": "Every chat you have had, newest first; pick one to open it in a tab",
+   "states": [
+    "sensitive",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 9
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Open chat…",
+   "description": "Every chat you have had, newest first; pick one to open it in a tab",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 10
+  },
+  {
+   "app": "asscode-desktop",
+   "role": "toggle button",
+   "name": "Show file changes",
+   "description": "",
+   "states": [
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 9
+  }
+ ],
+ "missing_name": []
+}

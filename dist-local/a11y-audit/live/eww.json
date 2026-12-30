@@ -1,0 +1,40 @@
+{
+ "label": "",
+ "app": [
+  "eww"
+ ],
+ "controls": [
+  {
+   "app": "eww",
+   "role": "slider",
+   "name": "",
+   "description": "",
+   "states": [
+    "enabled",
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 8
+  }
+ ],
+ "missing_name": [
+  {
+   "app": "eww",
+   "role": "slider",
+   "name": "",
+   "description": "",
+   "states": [
+    "enabled",
+    "sensitive",
+    "focusable",
+    "showing",
+    "visible"
+   ],
+   "value": null,
+   "path_depth": 8
+  }
+ ]
+}

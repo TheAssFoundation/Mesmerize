@@ -153,7 +153,7 @@
     (box :orientation "v" :space-evenly false :visible {set[id]?.volume ?: true}
       (box :class "volume-row" :space-evenly false
         (press :name {controls.volume_icon ?: "audio-volume-muted-symbolic"} :tip "Mute" :do "controls ${id} mute")
-        (scale :class {controls.muted ?: false ? "volume muted" : "volume"} :hexpand true :valign "center" :min 0 :max 101 :value {controls.volume ?: 0}
+        (scale :class {controls.muted ?: false ? "volume muted" : "volume"} :hexpand true :valign "center" :min 0 :max 101 :value {controls.volume ?: 0} :tooltip "Volume"
                :onchange "\"$MESMERIZE_WIDGETS_FEED\" do controls ${id} vol {}")
         (label :class "volume-number" :xalign 1 :text "${controls.volume ?: 0}"))
       (button :class "volume-output" :halign "center" :tooltip "${controls.output ?: ""}: choose another in the sound settings"
