@@ -1,0 +1,35 @@
+diff --git a/src/focus.rs b/src/focus.rs
+--- a/src/focus.rs
++++ b/src/focus.rs
+@@ -72,10 +72,14 @@
+     let started = std::time::Instant::now();
+     loop {
+         queue.roundtrip(&mut data)?;
+-        let ready = data
+-            .handles
+-            .iter()
+-            .any(|h| data.toplevel_info_state.info(h).is_some_and(|i| i.cosmic_toplevel.is_some()));
++        // Wait until every window has its app id: the compositor sends the titles and app ids in a later round than the
++        // windows themselves, so stopping at the first window that is ready could miss the window to focus (NCLK30-RACE)
++        let ready = !data.handles.is_empty()
++            && data.handles.iter().all(|h| {
++                data.toplevel_info_state
++                    .info(h)
++                    .is_some_and(|i| !i.app_id.is_empty() && i.cosmic_toplevel.is_some())
++            });
+         if ready || started.elapsed() > std::time::Duration::from_secs(2) {
+             break;
+         }
+@@ -99,6 +103,12 @@
+         }
+     }
+     let Some(cosmic) = target else {
++        let seen: Vec<String> = data
++            .handles
++            .iter()
++            .filter_map(|h| data.toplevel_info_state.info(h).map(|i| i.app_id.to_string()))
++            .collect();
++        tracing::info!(?seen, "no window matched {wanted}");
+         return Ok(false);
+     };
+     data.toplevel_manager_state.manager.activate(&cosmic, &seat);

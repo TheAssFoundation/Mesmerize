@@ -1126,3 +1126,4 @@ Review: `dist-local/recovery/review.html`
 - 2026-12-30 18:05: owner confirmed the focus click works on a minimized AssCode. Owner asked for the click to work anywhere on a card: patch 0005 (mz8), desktop 1.10 installed, nested padding click shows the focus line. Owner's live click on the padding is owed. Notification core still open: NOTIF30 (card length/expand, per-notification silence, Settings page).
 - 2026-12-30 18:38: card text limit 150 characters: patch 0006 (mz9), desktop 1.11 installed; a 30-sentence test notification was sent for the owner to look at.
 - 2026-12-30 23:43 UTC: total card limit 150 (summary plus body together), patch 0007 (mz10), desktop 1.12 installed, daemon PID 3714414; the owner has not yet seen this build.
+- 2026-12-30 23:50 UTC: click-to-focus race fix, patch 0008 (mz11), desktop 1.13 installed (daemon PID 3902780). Not reproduced in the nested test; the owner's repeat test is owed.
