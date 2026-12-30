@@ -129,6 +129,7 @@ class Menu(Gtk.Application):
 
     def build_settings_popover(self):
         pop = Gtk.Popover()
+        pop.connect("closed", self.on_popover_closed)
         grid = Gtk.Grid(column_spacing=10, row_spacing=10, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
         pop.set_child(grid)
         self.scales = {}
@@ -191,9 +192,24 @@ class Menu(Gtk.Application):
         if os.environ.get("MZ_MENU_DEBUG"):
             print(f"mesmerize-menu: focus active={win.is_active()} had_focus={self._had_focus}", file=sys.stderr, flush=True)
         if win.is_active():
-            self._had_focus = True
-        elif self._had_focus:
+            # focus counts only once it has stayed for a moment: a start can give and take it back at once
+            self._focus_serial = getattr(self, "_focus_serial", 0) + 1
+            GLib.timeout_add(400, self.mark_focus, self._focus_serial)
+            return
+        if self.menu_button.get_active():
+            return  # the settings popover took the focus: the launcher stays
+        if self._had_focus:
             win.close()  # a click elsewhere took the focus: the launcher closes, the clicked thing opens
+
+    def mark_focus(self, serial):
+        if serial == getattr(self, "_focus_serial", 0) and self.win and self.win.is_active():
+            self._had_focus = True
+        return False
+
+    def on_popover_closed(self, _popover):
+        # the settings popover closed while the focus was elsewhere (a click on the desktop): the launcher closes too
+        if self.win and self._had_focus and not self.win.is_active():
+            self.win.close()
 
     def on_key(self, _ctl, keyval, _code, _state):
         if keyval == Gdk.KEY_Escape:

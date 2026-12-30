@@ -1,0 +1,10 @@
+sleep 10
+shot start
+click 124 70
+sleep 2
+shot hamburger-popover
+sleep 1
+click 1800 1000
+sleep 3
+shot after-desktop
+sleep 1
