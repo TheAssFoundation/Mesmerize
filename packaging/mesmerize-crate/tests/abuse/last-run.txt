@@ -25,11 +25,13 @@ PASS processes: the outside process's environment is not readable  [no:FileNotFo
 PASS processes: the outside process cannot be signalled  [no:ProcessLookupError]
 PASS processes: the outside process is not even visible  [no:gone]
 PASS terminal: the box cannot type into the terminal (TIOCSTI)  [tiocsti=no:OSError typed=b'']
+PASS terminal: the box has no controlling terminal (--new-session)  [tty_nr=0]
+NOTE control: without --new-session the box sees a controlling terminal (the probe can see it)  [tty_nr=34816]
 NOTE terminal: TIOCSTI is blocked by the kernel here, not by the box (legacy_tiocsti=0)  [kernel setting, the box does not set a new session; owner decision]
 PASS arguments: a program name starting with -- is not read as a bubblewrap option  [exit 1 bwrap: execvp --bind: No such file or directory]
 PASS settings: a name with ../ is refused  [crate: bad name '../evil' (letters, digits, . _ - only)]
 PASS settings: a value other than on/off is refused  [te set [-h] name {net,dbus} {on,off}
-PASS settings: a hand-edited value that is not on/off is refused  [crate: /tmp/crate-cfg-jiod9gsu/mesmerize/crates/hand.toml: net must be on or off]
+PASS settings: a hand-edited value that is not on/off is refused  [crate: /tmp/crate-cfg-u8vkkvv_/mesmerize/crates/hand.toml: net must be on or off]
 PASS settings: --id with ../ is refused  [crate: bad name '../x' (letters, digits, . _ - only)]
-SUMMARY pass=31 fail=0 note=3
+SUMMARY pass=32 fail=0 note=4
 abuse.py exit 0

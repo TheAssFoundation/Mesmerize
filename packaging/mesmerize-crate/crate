@@ -5,13 +5,15 @@
 #   crate run [--dbus on|off] ...                              desktop services (D-Bus) for this start (default: off)
 #   crate set NAME net|dbus on|off                             remember a switch for an app NAME
 #   crate show NAME                                            what the app's box is set to
+#   crate check PROGRAM                                        what the program asks for (no start)
+# The first start of a program asks once what it asks for and remembers the answer (per program file).
 # Settings: ~/.config/mesmerize/crates/NAME.toml. Failure is closed: without bwrap nothing starts.
 # Written with AI assistance (Claude).
-import argparse, os, re, shutil, signal, subprocess, sys, tomllib
+import argparse, hashlib, os, re, shutil, signal, subprocess, sys, tomllib
 from pathlib import Path
 
 CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
-DEFAULT = {"net": "off", "dbus": "off"}  # no crate file: network off, desktop services (D-Bus) hidden
+DEFAULT = {"net": "off", "dbus": "off", "approved": ""}  # no crate file: network off, desktop services (D-Bus) hidden
 
 
 def _safe_name(name):
@@ -31,6 +33,7 @@ def load(name):
         out[key] = data.get(key, DEFAULT[key])
         if out[key] not in ("on", "off"):
             raise SystemExit(f"crate: {p}: {key} must be on or off")
+    out["approved"] = str(data.get("approved", ""))  # fingerprint of the program files the owner approved
     return out
 
 
@@ -40,9 +43,10 @@ def save(name, key, value):
     p = CRATES / f"{_safe_name(name)}.toml"
     cur = load(name)
     cur[key] = value
-    p.write_text(f'# Crate settings for {name} (written by `crate set`)\n'
+    p.write_text(f'# Crate settings for {name} (written by `crate set` and the first-start approval)\n'
                  f'net = "{cur["net"]}"\n'
-                 f'dbus = "{cur["dbus"]}"\n')
+                 f'dbus = "{cur["dbus"]}"\n'
+                 f'approved = "{cur["approved"]}"\n')
     return p
 
 
@@ -175,7 +179,11 @@ def bwrap_argv(net, program, dbus="off"):
     home = str(Path.home())
     # --unshare-pid: the program sees only its own processes. Without it the box could list, read through
     # /proc/PID/root and signal every process of the same user outside the box (found by tests/abuse, 30 Dec).
-    argv = ["bwrap", "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+    # --new-session: no controlling terminal, so the program cannot type into the terminal (TIOCSTI) and gets no
+    # terminal signals (Ctrl+C from the terminal does not reach a boxed command line program).
+    # --cap-drop ALL: no Linux capabilities. --unshare-ipc/--unshare-uts: own SysV IPC and host name.
+    argv = ["bwrap", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--unshare-pid",
+            "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--bind", home, home, "--bind", "/tmp", "/tmp"]
     if dbus == "off":
         rt = runtime_dir()
@@ -190,6 +198,99 @@ def bwrap_argv(net, program, dbus="off"):
     return argv + ["--"] + program
 
 
+NEEDS = [  # what a shared library suggests the program asks for (a hint from the library names, not proof)
+    ("network", ("libcurl", "libssl", "libcrypto", "libgnutls", "libnss3", "libnghttp", "libsoup", "libcares", "libssh")),
+    ("desktop services (D-Bus, settings, notifications)", ("libdbus-1", "libgio-2", "libgtk-3", "libgtk-4", "libadwaita",
+                                                           "libQt5DBus", "libQt6DBus", "libnotify", "libsecret")),
+    ("display (Wayland or X11)", ("libwayland-client", "libX11", "libxcb", "libgdk-", "libQt6Gui", "libQt5Gui")),
+    ("audio", ("libpulse", "libpipewire", "libasound")),
+    ("graphics card (Vulkan, OpenGL)", ("libvulkan", "libGL", "libEGL", "libdrm")),
+]
+
+
+def _needed(path):
+    """Shared libraries an ELF file asks for. readelf only reads the file; nothing is run."""
+    r = subprocess.run(["readelf", "-d", "-W", path], capture_output=True, text=True)
+    return re.findall(r"Shared library: \[([^\]]+)\]", r.stdout)
+
+
+def analyse(prog0):
+    """The files a program starts, and the libraries they ask for: the ones they link, and the shared libraries in
+    their own folders (a program such as Brave loads most of its libraries that way). Libraries loaded later by name
+    are not seen."""
+    files, libs = _analyse(prog0, 0)
+    seen = set()
+    for f in files:
+        d = os.path.dirname(f)
+        if d in SHARED_BIN or d in seen or not os.path.isdir(d):
+            continue
+        seen.add(d)
+        for so in sorted(os.listdir(d))[:400]:
+            if ".so" in so and os.path.isfile(os.path.join(d, so)):
+                libs += _needed(os.path.join(d, so))
+    return files, sorted(set(libs))
+
+
+def _analyse(prog0, depth):
+    """The files a program starts and the libraries they ask for. A wrapper script that execs another program
+    (brave, steam) is followed, up to three steps."""
+    found = shutil.which(prog0) or prog0
+    real = os.path.realpath(found)
+    if not os.path.isfile(real):
+        return [], []
+    with open(real, "rb") as f:
+        head = f.read(4096)
+    if head.startswith(b"#!") and depth < 3:
+        files, libs = [real], []
+        text = head.decode(errors="ignore") + open(real, errors="ignore").read()[4096:65536]
+        for target in dict.fromkeys(re.findall(r"exec\s+\"?(/[^\s\"';|&]+)", text)):
+            sub_files, sub_libs = _analyse(target, depth + 1)
+            files += sub_files
+            libs += sub_libs
+        return files, libs
+    return [real], _needed(real)
+
+
+def requests(libs):
+    out = []
+    for label, keys in NEEDS:
+        hits = sorted({lib for lib in libs if any(lib.startswith(k) for k in keys)})
+        if hits:
+            out.append((label, hits))
+    return out
+
+
+def fingerprint(files):
+    """Changes when a program file is replaced or updated (path, size and time; not the whole file)."""
+    h = hashlib.sha256()
+    for f in files:
+        st = os.stat(f)
+        h.update(f"{f}\0{st.st_size}\0{st.st_mtime_ns}\0".encode())
+    return h.hexdigest()
+
+
+def show_report(name, prog, net, dbus):
+    files, libs = analyse(prog[0])
+    asks = requests(libs)
+    print(f"crate: {name}: files it starts: {', '.join(files) or 'none found'}", file=sys.stderr)
+    print("crate: (this reads the libraries in the program's files and folder; a library loaded by name later is not seen)",
+          file=sys.stderr)
+    if asks:
+        print(f"crate: {name} asks for (from those libraries):", file=sys.stderr)
+        for label, hits in asks:
+            print(f"    {label}: {', '.join(hits[:4])}{' ...' if len(hits) > 4 else ''}", file=sys.stderr)
+    else:
+        print(f"crate: {name}: no network, desktop service, display, audio or graphics library found in its files", file=sys.stderr)
+    gives = []
+    labels = {label: hits for label, hits in asks}
+    if any(k.startswith("network") for k in labels) and net == "off":
+        print(f"crate: note: {name} links network libraries but network is off: it will not reach the internet", file=sys.stderr)
+    if any(k.startswith("desktop") for k in labels) and dbus == "off":
+        print(f"crate: note: {name} uses desktop services but they are off: some features will not work", file=sys.stderr)
+    print(f"crate: the box gives {name}: network {net}, desktop services {dbus}", file=sys.stderr)
+    return files, asks
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="crate", description="run programs in a box")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -198,7 +299,7 @@ def main(argv):
     r.add_argument("--dbus", choices=["on", "off"], help="desktop services (D-Bus) for this start only")
     r.add_argument("--id", default=None, help="app name whose settings apply (default: the program's name)")
     r.add_argument("--keep-running", action="store_true", help="do not stop a copy of the program that is already running")
-    r.add_argument("--yes", action="store_true", help="skip the question when extra arguments are given")
+    r.add_argument("--yes", action="store_true", help="skip the questions (extra words, and the first-start approval; the approval is then not remembered)")
     r.add_argument("program", nargs=argparse.REMAINDER)
     s = sub.add_parser("set", help="remember a switch for an app")
     s.add_argument("name")
@@ -206,6 +307,8 @@ def main(argv):
     s.add_argument("value", choices=["on", "off"])
     w = sub.add_parser("show", help="show an app's settings")
     w.add_argument("name")
+    c = sub.add_parser("check", help="show what a program asks for, without starting it")
+    c.add_argument("program", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
 
     if a.cmd == "set":
@@ -217,6 +320,11 @@ def main(argv):
         return 0
 
     prog = a.program[1:] if a.program[:1] == ["--"] else a.program
+    if a.cmd == "check":
+        if not prog:
+            raise SystemExit("crate: nothing to check (use: crate check PROGRAM)")
+        show_report(Path(prog[0]).name, prog, "off", "off")
+        return 0
     if not prog:
         raise SystemExit("crate: nothing to run (use: crate run -- PROGRAM [ARGS])")
     name = a.id or Path(prog[0]).name
@@ -227,8 +335,33 @@ def main(argv):
         print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
               file=sys.stderr)
         return 1
-    print(f"crate: about to run: {' '.join(prog)}  (network {net})", file=sys.stderr)
-    if len(prog) > 1 and not a.yes and sys.stdin.isatty():
+    if shutil.which(prog[0]) is None and not os.path.isfile(prog[0]):
+        print(f"crate: {prog[0]}: no such program (not started)", file=sys.stderr)
+        return 1
+    files, asks = show_report(name, prog, net, dbus)
+    digest = fingerprint(files)
+    asked = False  # the approval question already showed the whole command, so the extra-words question is skipped
+    if settings["approved"] != digest:
+        if a.yes:
+            print(f"crate: {name}: not approved (--yes given, not remembered)", file=sys.stderr)
+        elif sys.stdin.isatty():
+            words = " ".join(prog[1:])
+            shown = f"{name}" + (f" with the words: {words}" if words else "")
+            try:
+                answer = input(f"crate: allow {shown} to run in this box, and remember for these program files? [y/N] ").strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in ("y", "yes"):
+                print("crate: not started", file=sys.stderr)
+                return 1
+            save(name, "approved", digest)
+            asked = True
+        else:
+            print(f"crate: {name} has not been approved yet. Start it once in a terminal to see what it asks for, "
+                  "or use --yes.", file=sys.stderr)
+            return 1
+    print(f"crate: about to run: {' '.join(prog)}  (network {net}, desktop services {dbus})", file=sys.stderr)
+    if len(prog) > 1 and not a.yes and not asked and sys.stdin.isatty():
         print(f"crate: {len(prog) - 1} extra word(s) after the program name go to {prog[0]} as arguments.", file=sys.stderr)
         try:
             answer = input("crate: run this? [y/N] ").strip().lower()

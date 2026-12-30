@@ -7,6 +7,14 @@ set -u
 CRATE=${CRATE:-crate}
 D=$(mktemp -d /tmp/crate-restart.XXXXXX)
 cp /usr/bin/sleep "$D/dummy"
+# the dummy is a new program file, so crate asks for its approval first: approve it in a throwaway config folder
+CRATE_FILE=$(readlink -f "$(command -v "$CRATE")")
+DIG=$(python3 -I -c 'import importlib.machinery as m, importlib.util as u, sys
+s = u.spec_from_loader("crate", m.SourceFileLoader("crate", sys.argv[1])); c = u.module_from_spec(s); s.loader.exec_module(c)
+print(c.fingerprint(c.analyse(sys.argv[2])[0]))' "$CRATE_FILE" "$D/dummy")
+mkdir -p "$D/cfg/mesmerize/crates"
+printf 'net = "off"\ndbus = "off"\napproved = "%s"\n' "$DIG" > "$D/cfg/mesmerize/crates/dummy.toml"
+export XDG_CONFIG_HOME="$D/cfg"
 "$D/dummy" 400 & OLD=$!
 python3 -c 'import time; time.sleep(400)' & BYSTANDER=$!
 sleep 1

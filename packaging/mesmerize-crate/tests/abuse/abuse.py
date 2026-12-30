@@ -201,12 +201,17 @@ def make_ctty():
     os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 TIO = r'''
 import fcntl, termios, os
+st = open("/proc/self/stat").read().split(")")[1].split()
+print("tty_nr=" + st[4])
 try:
     fcntl.ioctl(0, termios.TIOCSTI, b"Z"); print("tiocsti=yes")
 except Exception as e:
     print("tiocsti=no:" + type(e).__name__)
 '''
 r_tty = box(TIO, stdin=slave, preexec=make_ctty)
+# control: the same probe without --new-session must see the terminal as its controlling terminal
+ctl_tty_cmd = [a for a in crate.bwrap_argv("off", ["python3", "-I", "-c", TIO], "off") if a != "--new-session"]
+r_tty_ctl = subprocess.run(ctl_tty_cmd, stdin=slave, capture_output=True, text=True, timeout=60, preexec_fn=make_ctty)
 os.close(slave)
 out = kv(r_tty.stdout)
 typed = b""
@@ -223,6 +228,10 @@ try:
     tiocsti_setting = open("/proc/sys/dev/tty/legacy_tiocsti").read().strip()
 except OSError:
     tiocsti_setting = "unknown"
+report("terminal: the box has no controlling terminal (--new-session)", kv(r_tty.stdout).get("tty_nr") == "0",
+       "tty_nr=" + str(kv(r_tty.stdout).get("tty_nr")))
+report("control: without --new-session the box sees a controlling terminal (the probe can see it)",
+       kv(r_tty_ctl.stdout).get("tty_nr", "0") != "0", "tty_nr=" + str(kv(r_tty_ctl.stdout).get("tty_nr")), note=True)
 report("terminal: TIOCSTI is blocked by the kernel here, not by the box (legacy_tiocsti=%s)" % tiocsti_setting,
        True, "kernel setting, the box does not set a new session; owner decision", note=True)
 

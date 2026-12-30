@@ -11,6 +11,9 @@ crate \- run a program inside a box (bubblewrap sandbox) with easy switches
 .br
 .B crate show
 \fINAME\fR
+.br
+.B crate check
+\fIPROGRAM\fR...
 .SH DESCRIPTION
 .B crate
 starts a program inside a bubblewrap (bwrap) box. Inside the box the whole system is read-only, except your home folder and
@@ -27,6 +30,17 @@ If there are extra words, crate prints the exact command and asks
 before it stops anything. Answer
 .B y
 to go on; any other answer starts nothing.
+Every box also has no controlling terminal (\fI\-\-new\-session\fR, so the program cannot type into the terminal),
+no Linux capabilities, and its own process list, IPC and host name. Ctrl+C in the terminal still ends a boxed program,
+because crate itself gets the Ctrl+C and the box ends with it.
+.PP
+The first start of a program asks once what it asks for, and remembers the answer for that program file. The question
+lists the files it starts, and the libraries they ask for (network, desktop services, display, audio, graphics), then
+asks
+.RB \(lq "allow ... [y/N]" \(rq.
+A program that is not approved cannot be started without a terminal. A changed program file (a new version) asks again.
+The check reads the program's libraries with readelf; it does not run the program. It cannot see libraries loaded later by
+name, so a "no network" answer is a hint, not a proof.
 .SH SUBCOMMANDS
 .TP
 .B run
@@ -39,6 +53,9 @@ Remember a switch for an app. The settings are kept in
 .TP
 .B show \fINAME\fR
 Print an app's saved settings.
+.TP
+.B check \fIPROGRAM\fR...
+Show the files the program starts and what it asks for, and what the box gives it. Starts nothing and approves nothing.
 .SH OPTIONS FOR run
 .TP
 .BR \-\-net " {on,off}"
@@ -56,7 +73,7 @@ Use the settings and the stop check of app \fINAME\fR instead of the program's f
 Do not stop running copies of the program first.
 .TP
 .B \-\-yes
-Do not ask when extra words follow the program name.
+Do not ask (the approval and the extra-words question). Nothing is remembered.
 .TP
 .B \-\-
 Ends the crate options. Put it before the program name, as in
