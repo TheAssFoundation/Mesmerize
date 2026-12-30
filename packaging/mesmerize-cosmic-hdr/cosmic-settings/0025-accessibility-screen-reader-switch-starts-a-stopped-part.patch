@@ -1,0 +1,26 @@
+Accessibility and Process protection: the switch starts a stopped part (ACC30).
+
+Owner, 30 Dec 2026: the screen reader switch "won't let me flip either toggle, both are stuck off", although Orca is
+installed. Cause (source): set_part(on) called the supervisor's Retry first. Its Retry answers true for any known part,
+even one that is only stopped (the engine retries only quarantined or backing-off parts), so Start was never called and
+the part stayed stopped. The screen reader part is stopped at every login (autostart off), so its switch could never
+turn on. Fix: Start first (it also starts a quarantined part, as Retry did), Retry as the fallback.
+
+Applies on top of 05e4627c2 (and after 0024) with: git apply <this file> (plain diff, not a mail patch).
+
+--- a/cosmic-settings/src/pages/system/protection.rs
++++ b/cosmic-settings/src/pages/system/protection.rs
+@@ -336,10 +336,11 @@
+     answer.map(|text| Part::parse(&text)).unwrap_or_default()
+ }
+ 
+-/// Quarantined parts are tried again; stopped ones are started.
++/// Stopped parts are started; quarantined ones are tried again. Start comes first: the supervisor's Retry says yes
++/// for any known part, even one that is only stopped, and then nothing starts (ACC30).
+ async fn retry(id: &str) {
+     let Ok(proxy) = proxy().await else { return };
+-    for method in ["Retry", "Start"] {
++    for method in ["Start", "Retry"] {
+         match proxy.call::<_, _, bool>(method, &(id,)).await {
+             Ok(true) => return,
+             Ok(false) => (),
