@@ -3,7 +3,7 @@
 # Written with AI assistance (Claude).
 pkgname=mesmerize-eww
 pkgver=0.6.0
-pkgrel=2
+pkgrel=3
 pkgdesc='ElKowars wacky widgets (eww), as shipped with the Mesmerize desktop'
 arch=('x86_64')
 url='https://github.com/elkowar/eww'

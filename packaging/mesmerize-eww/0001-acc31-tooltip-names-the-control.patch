@@ -1,18 +1,38 @@
 diff --git a/crates/eww/src/widgets/widget_definitions.rs b/crates/eww/src/widgets/widget_definitions.rs
-index 696a5bf..c72a6a8 100644
+index 696a5bf..a3c5f47 100644
 --- a/crates/eww/src/widgets/widget_definitions.rs
 +++ b/crates/eww/src/widgets/widget_definitions.rs
-@@ -203,6 +203,13 @@ pub(super) fn resolve_widget_attrs(bargs: &mut BuilderArgs, gtk_widget: &gtk::Wi
+@@ -203,6 +203,14 @@ pub(super) fn resolve_widget_attrs(bargs: &mut BuilderArgs, gtk_widget: &gtk::Wi
          // @prop tooltip - tooltip text (on hover)
          prop(tooltip: as_string) {
              gtk_widget.set_tooltip_text(Some(&tooltip));
-+            // ACC31: icon-only controls have no text for a screen reader (Orca), so the accessible name
-+            // comes from the tooltip. Only set it when the widget has no name of its own yet.
++            // ACC31: a screen reader (Orca) needs a name for every control. The name is the text the button
++            // shows (its labels, in order), and the tooltip when it shows none (icon-only buttons, sliders).
 +            if let Some(a11y) = gtk_widget.accessible() {
-+                if a11y.name().map_or(true, |n| n.is_empty()) {
-+                    a11y.set_name(&tooltip);
-+                }
++                let mut shown = Vec::new();
++                visible_label_texts(&gtk_widget, &mut shown);
++                let name = if shown.is_empty() { tooltip.to_string() } else { shown.join(" ") };
++                a11y.set_name(&name);
 +            }
          },
          // @prop visible - visibility of the widget
          prop(visible: as_bool = true) {
+@@ -1312,3 +1320,18 @@ fn connect_first_map<W: IsA<gtk::Widget>, F: Fn(&W) + 'static>(widget: &W, func:
+         }
+     }));
+ }
++
++/// ACC31: the text of every label inside a widget, in order (the words a button shows).
++fn visible_label_texts(widget: &gtk::Widget, out: &mut Vec<String>) {
++    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
++        let text = label.text().to_string();
++        if !text.trim().is_empty() {
++            out.push(text.trim().to_string());
++        }
++    }
++    if let Some(container) = widget.downcast_ref::<gtk::Container>() {
++        for child in container.children() {
++            visible_label_texts(&child, out);
++        }
++    }
++}
