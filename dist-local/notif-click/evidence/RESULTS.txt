@@ -120,3 +120,15 @@ stub terminal calls:
   daemon: WARN cosmic_notifications::arch_update: no user scope for the update; starting it without one other=Ok(ExitStatus(unix_wait_status(256, "exit status: 1")))
   daemon: INFO cosmic_notifications::arch_update: started the update from the notice
 
+
+=== Package and install (desktop, 2026-12-30)
+- scripts/build-package.sh mesmerize-cosmic-notifications: built in RAM (2 min 17 s build), package tests 5 of 5 passed.
+  Package: dist-local/mesmerize-cosmic-notifications-1.12.0.mz6-1/mesmerize-cosmic-notifications-1:1.12.0.mz6-1-x86_64.pkg.tar.zst
+  Its usr/bin/cosmic-notifications sha256 b27a60e72c4370b7...
+- Release binary from that package, nested runs: focus-pkg-text (target active at the click, decoy inactive, one
+  "focused the window of mz.focustest"), arch-pkg (one xdg-terminal-exec mesmerize-update, notify-send printed nothing).
+- scripts/desktop-local.sh --drop=mesmerize-app-library,mesmerize-launcher <that package>: build-7 (1.7). Partial try
+  from the first run kept as build-7-partial-nclk30-try1.
+- pkexec bash dist-local/desktop-local/install.sh: mesmerize-desktop-bin 2026.12.29-1.6 -> 1.7, mesmerize-login-bin
+  1.6 -> 1.7. Login screen setting unchanged. Record: /var/lib/mesmerize-install-20261230-123607.
+- Installed /usr/bin/cosmic-notifications sha256 b27a60e72c4370b7... (same as the package). Takes effect at next login.
