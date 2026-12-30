@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Crate: run a program in a box (bubblewrap). Phase 1: the network switch. Files stay as they are.
 #   crate run [--net on|off] [--id NAME] -- PROGRAM [ARGS...]    start PROGRAM boxed (default: network off)
-#   crate set NAME net on|off                                  remember the switch for an app NAME
+#   crate run [--dbus on|off] ...                              desktop services (D-Bus) for this start (default: off)
+#   crate set NAME net|dbus on|off                             remember a switch for an app NAME
 #   crate show NAME                                            what the app's box is set to
 # Settings: ~/.config/mesmerize/crates/NAME.toml. Failure is closed: without bwrap nothing starts.
 # Written with AI assistance (Claude).
@@ -10,7 +11,7 @@ import argparse, os, re, shutil, signal, subprocess, sys, tomllib
 from pathlib import Path
 
 CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
-DEFAULT = {"net": "off"}  # a program with no crate file starts with the network off
+DEFAULT = {"net": "off", "dbus": "off"}  # no crate file: network off, desktop services (D-Bus) hidden
 
 
 def _safe_name(name):
@@ -25,16 +26,23 @@ def load(name):
         return dict(DEFAULT)
     with p.open("rb") as f:
         data = tomllib.load(f)
-    net = data.get("net", DEFAULT["net"])
-    if net not in ("on", "off"):
-        raise SystemExit(f"crate: {p}: net must be on or off")
-    return {"net": net}
+    out = {}
+    for key in ("net", "dbus"):
+        out[key] = data.get(key, DEFAULT[key])
+        if out[key] not in ("on", "off"):
+            raise SystemExit(f"crate: {p}: {key} must be on or off")
+    return out
 
 
-def save(name, net):
+def save(name, key, value):
+    """Change one switch of an app and keep the other one as it was."""
     CRATES.mkdir(parents=True, exist_ok=True)
     p = CRATES / f"{_safe_name(name)}.toml"
-    p.write_text(f'# Crate settings for {name} (written by `crate set`)\nnet = "{net}"\n')
+    cur = load(name)
+    cur[key] = value
+    p.write_text(f'# Crate settings for {name} (written by `crate set`)\n'
+                 f'net = "{cur["net"]}"\n'
+                 f'dbus = "{cur["dbus"]}"\n')
     return p
 
 
@@ -154,12 +162,27 @@ def _is_zombie(pid):
         return True
 
 
-def bwrap_argv(net, program):
+def runtime_dir():
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def bwrap_argv(net, program, dbus="off"):
     """The bubblewrap command line: the whole system read only, the real home as it is (files are phase 2),
-    fresh /dev and /proc, and no network namespace sharing when net is off."""
+    fresh /dev and /proc, and no network namespace sharing when net is off.
+    dbus off: the runtime folder (which holds the session bus socket) is replaced by an empty one, and only the
+    other entries (Wayland, audio, ...) are put back, so the program cannot reach the desktop's D-Bus services.
+    dbus on: the runtime folder is left as it is."""
     home = str(Path.home())
     argv = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--bind", home, home, "--bind", "/tmp", "/tmp"]
+    if dbus == "off":
+        rt = runtime_dir()
+        if os.path.isdir(rt):
+            argv += ["--tmpfs", rt]
+            for entry in sorted(os.listdir(rt)):
+                if entry != "bus":
+                    full = os.path.join(rt, entry)
+                    argv += ["--bind", full, full]
     if net == "off":
         argv.append("--unshare-net")
     return argv + ["--"] + program
@@ -170,23 +193,25 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="start a program boxed")
     r.add_argument("--net", choices=["on", "off"])
+    r.add_argument("--dbus", choices=["on", "off"], help="desktop services (D-Bus) for this start only")
     r.add_argument("--id", default=None, help="app name whose settings apply (default: the program's name)")
     r.add_argument("--keep-running", action="store_true", help="do not stop a copy of the program that is already running")
     r.add_argument("--yes", action="store_true", help="skip the question when extra arguments are given")
     r.add_argument("program", nargs=argparse.REMAINDER)
     s = sub.add_parser("set", help="remember a switch for an app")
     s.add_argument("name")
-    s.add_argument("what", choices=["net"])
+    s.add_argument("what", choices=["net", "dbus"])
     s.add_argument("value", choices=["on", "off"])
     w = sub.add_parser("show", help="show an app's settings")
     w.add_argument("name")
     a = ap.parse_args(argv)
 
     if a.cmd == "set":
-        print(f"crate: {a.name}: {a.what} = {a.value} (saved to {save(a.name, a.value)})")
+        print(f"crate: {a.name}: {a.what} = {a.value} (saved to {save(a.name, a.what, a.value)})")
         return 0
     if a.cmd == "show":
-        print(f"{a.name}: net = {load(a.name)['net']}")
+        cur = load(a.name)
+        print(f"{a.name}: net = {cur['net']}, dbus = {cur['dbus']}")
         return 0
 
     prog = a.program[1:] if a.program[:1] == ["--"] else a.program
@@ -195,6 +220,7 @@ def main(argv):
     name = a.id or Path(prog[0]).name
     settings = load(name)
     net = a.net or settings["net"]
+    dbus = a.dbus or settings["dbus"]
     if shutil.which("bwrap") is None:
         print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
               file=sys.stderr)
@@ -216,8 +242,8 @@ def main(argv):
         if left:
             print(f"crate: {name} did not stop in time (pids {left}); not starting a second copy", file=sys.stderr)
             return 1
-    cmd = bwrap_argv(net, prog)
-    print(f"crate: {name} with network {net}", file=sys.stderr)
+    cmd = bwrap_argv(net, prog, dbus)
+    print(f"crate: {name} with network {net}, desktop services {dbus}", file=sys.stderr)
     child = subprocess.Popen(cmd)
     try:
         child.wait(timeout=4)

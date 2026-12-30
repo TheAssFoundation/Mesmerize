@@ -7,7 +7,7 @@ crate \- run a program inside a box (bubblewrap sandbox) with easy switches
 \fB\-\-\fR \fIPROGRAM\fR [\fIARGS\fR...]
 .br
 .B crate set
-\fINAME\fR net {on,off}
+\fINAME\fR {net,dbus} {on,off}
 .br
 .B crate show
 \fINAME\fR
@@ -32,10 +32,10 @@ to go on; any other answer starts nothing.
 .B run
 Start a program boxed. Options must come before the program name.
 .TP
-.B set \fINAME\fR net {on,off}
-Remember the network switch for an app. The setting is kept in
+.B set \fINAME\fR {net,dbus} {on,off}
+Remember a switch for an app. The settings are kept in
 .I ~/.config/mesmerize/crates/NAME.toml
-(key \fInet\fR, default \fIoff\fR).
+(keys \fInet\fR and \fIdbus\fR, both default \fIoff\fR).
 .TP
 .B show \fINAME\fR
 Print an app's saved settings.
@@ -43,6 +43,11 @@ Print an app's saved settings.
 .TP
 .BR \-\-net " {on,off}"
 Network for this start only. Without it, the saved setting is used.
+.TP
+.BR \-\-dbus " {on,off}"
+Desktop services (the session D-Bus) for this start only. Off (the default) hides the D-Bus socket from the box, so the
+program cannot ask the desktop's services to do things for it (for example to go online). Wayland and audio still work.
+On lets the program use D-Bus as it normally does.
 .TP
 .BR \-\-id " \fINAME\fR"
 Use the settings and the stop check of app \fINAME\fR instead of the program's file name.
@@ -63,6 +68,9 @@ answered no. Otherwise the program's own exit status.
 .TP
 .I ~/.config/mesmerize/crates/NAME.toml
 Saved switches of one app.
+.SH NOTES
+Network off also blocks the program's own network sockets. Apps that need the desktop's services (portals, notifications,
+single-instance hand-off) may behave differently with \fB\-\-dbus off\fR.
 .SH REQUIREMENTS
 bubblewrap (\fBbwrap\fR). Install it with
 .BR "pacman \-S bubblewrap" .
