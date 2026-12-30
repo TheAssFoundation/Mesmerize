@@ -1,0 +1,60 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -567,28 +567,28 @@
+                                 .context_menu(false)
+                                 .width(Length::Fill);
+ 
+-                            let e = wrap_card(
++                            // the pointer over the WHOLE card is tracked (padding and hint included), so a left
++                            // click anywhere on the card activates it (Mesmerize, 30 Dec: "anywhere on the notification")
++                            let e: Element<'_, Message> = mouse_area(wrap_card(
+                                 app.copied_card == Some(n.id),
+                                 app.hovered_card == Some(n.id),
+-                                // the pointer over the card is tracked; a right press copies its text
+-                                mouse_area(
+-                                    column!(
+-                                        if let Some(icon) = n.notification_icon() {
+-                                            row![icon.size(16), app_name, close_notif]
+-                                                .spacing(8)
+-                                                .align_y(Alignment::Center)
+-                                        } else {
+-                                            row![app_name, close_notif]
+-                                                .spacing(8)
+-                                                .align_y(Alignment::Center)
+-                                        },
+-                                        column![summary, body].width(Length::Fill)
+-                                    )
+-                                    .width(Length::Fill),
++                                column!(
++                                    if let Some(icon) = n.notification_icon() {
++                                        row![icon.size(16), app_name, close_notif]
++                                            .spacing(8)
++                                            .align_y(Alignment::Center)
++                                    } else {
++                                        row![app_name, close_notif]
++                                            .spacing(8)
++                                            .align_y(Alignment::Center)
++                                    },
++                                    column![summary, body].width(Length::Fill)
+                                 )
+-                                .on_enter(Message::Hover(Some(n.id)))
+-                                .on_exit(Message::Hover(None)),
+-                            );
++                                .width(Length::Fill),
++                            ))
++                            .on_enter(Message::Hover(Some(n.id)))
++                            .on_exit(Message::Hover(None))
++                            .into();
+                             (n.id, e)
+                         })
+                         .nth(nth)
+@@ -947,7 +947,7 @@
+                     let moved = (self.pointer.x - start.x).hypot(self.pointer.y - start.y);
+                     // a click, not a drag (a drag selects text): a small wait lets the card's close button dismiss
+                     // the card first, so that its click does not also activate it
+-                    if self.hovered_card == Some(id) && moved <= 4.0 {
++                    if self.hovered_card == Some(id) && moved <= 10.0 {
+                         return cosmic::task::future(async move {
+                             tokio::time::sleep(Duration::from_millis(30)).await;
+                             Message::ClickCommit(id)

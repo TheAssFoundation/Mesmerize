@@ -1,6 +1,6 @@
 # System76 COSMIC Notifications, with Mesmerize's applet disconnect fix.
 pkgname=mesmerize-cosmic-notifications
-pkgver=1.12.0.mz7
+pkgver=1.12.0.mz8
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC notification daemon with disconnected applet cleanup'
@@ -14,8 +14,8 @@ provides=('cosmic-notifications=1:1.12.0')
 conflicts=(cosmic-notifications)
 options=(!lto)
 _commit=ec04a74d4f68be668d4b4b1e8f6a78ea413e167c
-source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch 0002-notification-copy-and-select.patch 0003-notification-left-click-focus.patch 0004-log-the-daemon-info-lines-without-RUST_LOG.patch text-outline.py)
-b2sums=('SKIP' '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085' '22871714cc0d9aa3c762dd6ada55730bcd68c9ec6354b94c004dfd220c33a89366e8b233f5af74ddef930b0c8c2de7be271a7cfb810c76045e0eb6e113f4401b' 'fba430bd75504a5019f8b5004488b77b6838f3864861f38aff4cd56f2006a28c199a319882a3b8a0e2bb76bb9d09f37718918f3fd84e59d77af4f59c8f8d56e9' 'e5f315e9e3f62c5cfd1bbf6a1b6d75c3662b105b0da66bcc6c8120edf04acc5ba7e62c761e198a94acc284458e51e5986e4627d924574ecdb0e4f0d3192854b6' 'SKIP')
+source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch 0002-notification-copy-and-select.patch 0003-notification-left-click-focus.patch 0004-log-the-daemon-info-lines-without-RUST_LOG.patch 0005-notification-click-anywhere-on-the-card.patch text-outline.py)
+b2sums=('SKIP' '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085' '22871714cc0d9aa3c762dd6ada55730bcd68c9ec6354b94c004dfd220c33a89366e8b233f5af74ddef930b0c8c2de7be271a7cfb810c76045e0eb6e113f4401b' 'fba430bd75504a5019f8b5004488b77b6838f3864861f38aff4cd56f2006a28c199a319882a3b8a0e2bb76bb9d09f37718918f3fd84e59d77af4f59c8f8d56e9' 'e5f315e9e3f62c5cfd1bbf6a1b6d75c3662b105b0da66bcc6c8120edf04acc5ba7e62c761e198a94acc284458e51e5986e4627d924574ecdb0e4f0d3192854b6' '919802ebdd6ee7fcec4084b06d16f1b449854e00119d0fb84524fc17c3d158480acb1abf63ece26061e6cf7b87521ff7b30cf1dbdf0add4263095d2a3e0c746b' 'SKIP')
 prepare() {
   cd cosmic-notifications
   [[ $(git rev-parse HEAD) == "$_commit" ]] || return 1
@@ -30,6 +30,9 @@ prepare() {
   # without RUST_LOG the daemon also logs its info lines (which window a click focused), not only warnings
   git apply --check ../0004-log-the-daemon-info-lines-without-RUST_LOG.patch
   git apply ../0004-log-the-daemon-info-lines-without-RUST_LOG.patch
+  # a left click anywhere on a card (not only on its text) activates it; a drag of more than 10 px still selects text
+  git apply --check ../0005-notification-click-anywhere-on-the-card.patch
+  git apply ../0005-notification-click-anywhere-on-the-card.patch
   cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
