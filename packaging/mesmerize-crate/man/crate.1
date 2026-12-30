@@ -15,6 +15,9 @@ crate \- run a program inside a box (bubblewrap sandbox) with easy switches
 .B crate folder
 \fINAME\fR {add [\fB\-\-ro\fR] \fIPATH\fR | remove \fIPATH\fR | list}
 .br
+.B crate set
+\fINAME\fR {mem,cpu,tasks} \fIVALUE\fR
+.br
 .B crate show
 \fINAME\fR
 .br
@@ -64,6 +67,17 @@ Remember a switch for an app. The settings are kept in
 \fIuserns on\fR lets the program make user namespaces. Chromium based browsers (Brave, Chrome) build their own sandbox
 that way, so they need it on; the rest of the filter stays on. \fIhome shared\fR gives the program your real home again
 (the old behaviour, shown as a warning every start); use it only for an app that must see your files.
+.TP
+.B set \fINAME\fR mem \fIVALUE\fR
+Memory limit for the app, e.g. \fI16G\fR or \fI512M\fR, or \fIoff\fR. Default \fI16G\fR. The box has no swap: a
+program over the limit is stopped (killed), so it cannot fill the swap that the rest of the desktop uses.
+.TP
+.B set \fINAME\fR cpu \fIVALUE\fR
+CPU limit in percent of one core: \fI800\fR is eight cores, \fI100\fR one core, or \fIoff\fR. Default \fI800\fR.
+.TP
+.B set \fINAME\fR tasks \fIVALUE\fR
+Most threads and processes the app may run, or \fIoff\fR. Default \fI4096\fR.
+The limits run through a systemd user scope named crate-NAME-PID; a start stops if systemd-run is missing.
 .TP
 .B folder \fINAME\fR add [\fB\-\-ro\fR] \fIPATH\fR
 Let the app use a folder of yours at its real path, read-write (default) or read-only (\fB\-\-ro\fR). The path must

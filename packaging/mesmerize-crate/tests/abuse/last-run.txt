@@ -32,7 +32,7 @@ NOTE terminal: TIOCSTI is blocked by the kernel here, not by the box (legacy_tio
 PASS arguments: a program name starting with -- is not read as a bubblewrap option  [exit 1 bwrap: execvp --bind: No such file or directory]
 PASS settings: a name with ../ is refused  [crate: bad name '../evil' (letters, digits, . _ - only)]
 PASS settings: a value other than on/off is refused  [crate: dbus must be on or off]
-PASS settings: a hand-edited value that is not on/off is refused  [crate: /tmp/crate-cfg-r3gniz9b/mesmerize/crates/hand.toml: net must be on or off]
+PASS settings: a hand-edited value that is not on/off is refused  [crate: /tmp/crate-cfg-gknr4rh6/mesmerize/crates/hand.toml: net must be on or off]
 PASS settings: --id with ../ is refused  [crate: bad name '../x' (letters, digits, . _ - only)]
 PASS home: the real home's files are not visible to the box (private home)  [no:FileNotFoundError]
 PASS home: the box can write into its own home  [yes]

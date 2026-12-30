@@ -16,8 +16,11 @@ from pathlib import Path
 CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 BOXHOME_ROOT = DATA / "crate/homes"  # a private home per app: ~/.local/share/crate/homes/NAME
-DEFAULT = {"net": "off", "dbus": "off", "home": "private", "userns": "off", "folders": [], "approved": ""}
+DEFAULT = {"net": "off", "dbus": "off", "home": "private", "userns": "off", "folders": [], "approved": "",
+           "mem": "16G", "cpu": "800", "tasks": "4096"}
 CHOICES = {"net": ("on", "off"), "dbus": ("on", "off"), "userns": ("on", "off"), "home": ("private", "shared")}
+# resource limits: memory (e.g. 16G, 512M, or off), CPU in percent of one core (800 = 8 cores, or off), tasks (or off)
+LIMIT_RE = {"mem": r"off|[0-9]+[MG]", "cpu": r"off|[0-9]+", "tasks": r"off|[0-9]+"}
 REFUSED_FOLDERS = {"/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/mnt", "/opt", "/proc", "/root",
                    "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var"}
 
@@ -56,6 +59,10 @@ def load(name):
     for x in folders:
         split_folder(x)
     out["folders"] = list(folders)
+    for key, pattern in LIMIT_RE.items():
+        out[key] = str(data.get(key, DEFAULT[key]))
+        if not re.fullmatch(pattern, out[key]):
+            raise SystemExit(f"crate: {p}: {key} must be {pattern.replace('|', ' or ')} (got {out[key]!r})")
     out["approved"] = str(data.get("approved", ""))  # fingerprint of the program files the owner approved
     return out
 
@@ -66,7 +73,8 @@ def _write(name, cur):
     folders = "[" + ", ".join(json.dumps(x) for x in cur["folders"]) + "]"
     lines = [f"# Crate settings for {name} (written by crate set, crate folder and the first-start approval)",
              f'net = "{cur["net"]}"', f'dbus = "{cur["dbus"]}"', f'home = "{cur["home"]}"',
-             f'userns = "{cur["userns"]}"', f"folders = {folders}", f'approved = "{cur["approved"]}"']
+             f'userns = "{cur["userns"]}"', f"folders = {folders}", f'approved = "{cur["approved"]}"',
+             f'mem = "{cur["mem"]}"', f'cpu = "{cur["cpu"]}"', f'tasks = "{cur["tasks"]}"']
     p.write_text("\n".join(lines) + "\n")
     return p
 
@@ -447,8 +455,30 @@ def bwrap_argv(net, program, dbus="off", home="private", userns="off", folders=(
 
 
 def describe(cur):
+    cpu = "no limit" if cur["cpu"] == "off" else f"{cur['cpu']}%"
     return (f"network {cur['net']}, desktop services {cur['dbus']}, home {cur['home']}, userns {cur['userns']}, "
-            f"folders {', '.join(cur['folders']) or 'none'}")
+            f"folders {', '.join(cur['folders']) or 'none'}, memory {cur['mem']}, cpu {cpu}, tasks {cur['tasks']}")
+
+
+def limit_prefix(cur, name):
+    """The resource limits, applied by a systemd user scope around the box (memory: a hard cap with no swap; CPU quota;
+    number of tasks). Empty when all are off.
+    Fails closed: when limits are set and systemd-run is missing, nothing starts."""
+    props = []
+    if cur["mem"] != "off":
+            # no swap for the box: without it the kernel swaps the excess out to zram instead of stopping the program.
+        # No soft cap (MemoryHigh): tested 30 Dec, with it an over-limit program stalled for minutes; without it, it
+        # is killed at once (exit 137).
+        props += ["-p", f"MemoryMax={cur['mem']}", "-p", "MemorySwapMax=0"]
+    if cur["cpu"] != "off":
+        props += ["-p", f"CPUQuota={cur['cpu']}%"]
+    if cur["tasks"] != "off":
+        props += ["-p", f"TasksMax={cur['tasks']}"]
+    if not props:
+        return []
+    if shutil.which("systemd-run") is None:
+        raise SystemExit("crate: resource limits need systemd-run, which is missing: not started")
+    return ["systemd-run", "--user", "--scope", "--quiet", f"--unit=crate-{name}-{os.getpid()}", *props, "--"]
 
 
 def show_report(name, prog, cur):
@@ -485,9 +515,9 @@ def main(argv):
     r.add_argument("--keep-running", action="store_true", help="do not stop a copy of the program that is already running")
     r.add_argument("--yes", action="store_true", help="skip the questions (extra words, and the first-start approval; the approval is then not remembered)")
     r.add_argument("program", nargs=argparse.REMAINDER)
-    s = sub.add_parser("set", help="remember a switch for an app")
+    s = sub.add_parser("set", help="remember a switch or a resource limit for an app")
     s.add_argument("name")
-    s.add_argument("what", choices=sorted(CHOICES))
+    s.add_argument("what", choices=sorted(CHOICES) + sorted(LIMIT_RE))
     s.add_argument("value")
     f = sub.add_parser("folder", help="folders an app may use")
     f.add_argument("name")
@@ -501,7 +531,10 @@ def main(argv):
     a = ap.parse_args(argv)
 
     if a.cmd == "set":
-        if a.value not in CHOICES[a.what]:
+        if a.what in LIMIT_RE:
+            if not re.fullmatch(LIMIT_RE[a.what], a.value):
+                raise SystemExit(f"crate: {a.what} must be {LIMIT_RE[a.what].replace('|', ' or ')} (e.g. 16G, 512M, 800, 4096)")
+        elif a.value not in CHOICES[a.what]:
             raise SystemExit(f"crate: {a.what} must be {' or '.join(CHOICES[a.what])}")
         print(f"crate: {a.name}: {a.what} = {a.value} (saved to {save(a.name, a.what, a.value)})")
         return 0
@@ -565,6 +598,7 @@ def main(argv):
             return 1
     # the box is built before the old copy is stopped: if it cannot be built, nothing is stopped
     cmd, fds = bwrap_argv(cur["net"], prog, cur["dbus"], cur["home"], cur["userns"], cur["folders"], name)
+    cmd = limit_prefix(cur, name) + cmd
     if not a.keep_running:
         stopped, left = stop_running(prog)
         if stopped:
