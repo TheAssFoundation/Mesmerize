@@ -1116,3 +1116,10 @@ Review: `dist-local/recovery/review.html`
 - Test: private nested session, real Settings binary, simulated supervisor. The stub dist-local/accessibility29/ledger-stub.py answered false for Retry, which hid this in ACC29; corrected to answer true. Old build: click leaves "Switched off" (dist-local/acc30/old-after-click.png). New build: on, off, on = Start, Stop, Start, "Running" (new-after-on-again.png).
 - Installed 30 Dec 10:27: mesmerize-desktop-bin 2026.12.29-1.5 (pkexec dist-local/desktop-local/install.sh; cosmic-settings sha 0d0d4f9358bb19…). The parts mesmerize-app-library and mesmerize-launcher (not on the machine since 30 Dec) were dropped from the build (moved to parts-dropped/, not deleted); the two partial build folders are build-5-partial-first-try and build-5-partial-second-try.
 - Committed locally aadf8168a, not pushed. Owed: owner's click on the real screen (Accessibility and Recovery, on then off; Orca runs when on).
+
+## 2026-12-30 (evening): notification focus diagnosis, daemon with info logging installed
+- Cleared the stale build lock (its PID was gone) and moved the partial build folder aside: dist-local/mesmerize-cosmic-notifications-1.12.0.mz7-1-partial-aside-20261230.
+- Built cosmic-notifications mz7-1 (patches 0001-0004) in the RAM sandbox: 5 unit tests pass; the binary holds the focus and "no window of" log lines.
+- Repacked as desktop release 1.9 (dist-local/desktop-local/build-9), installed with pkexec (record /var/lib/mesmerize-install-20261230-175623). Old daemon PID 2284 stopped by SIGTERM; new PID 2678492 runs the new binary.
+- Not verified yet: a click on a minimized AssCode notification and the logged reason. Next: read the journal line after the owner's click. Then notification core items (c)-(e), see BACKLOG NOTIF30.
+- Partial build folders moved aside (not deleted): dist-local/desktop-local/build-9-partial-try1 and build-9-partial-try2 (the second was my manual collector run).

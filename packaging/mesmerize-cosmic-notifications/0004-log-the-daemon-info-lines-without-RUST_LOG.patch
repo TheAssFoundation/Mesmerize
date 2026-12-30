@@ -1,0 +1,26 @@
+diff --git a/src/main.rs b/src/main.rs
+index a590dc4..291125a 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,7 +5,7 @@ mod config;
+ mod subscriptions;
+ 
+ use config::APP_ID;
+-use tracing::{info, metadata::LevelFilter};
++use tracing::info;
+ use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+ 
+ use crate::config::VERSION;
+@@ -14,9 +14,9 @@ fn main() -> anyhow::Result<()> {
+     color_backtrace::install();
+     let trace = tracing_subscriber::registry();
+ 
+-    let env_filter = EnvFilter::builder()
+-        .with_default_directive(LevelFilter::WARN.into())
+-        .from_env_lossy();
++    // Mesmerize: without RUST_LOG the daemon logs warnings and its own info lines (focus of a window, NCLK30)
++    let env_filter = EnvFilter::try_from_default_env()
++        .unwrap_or_else(|_| EnvFilter::new("warn,cosmic_notifications=info"));
+     #[cfg(feature = "systemd")]
+     if let Ok(journald) = tracing_journald::layer() {
+         trace
