@@ -5,6 +5,42 @@
 # stock compositor. start-cosmic-hdr checks its compositor before use and falls back to the
 # stock start by itself when it cannot run.
 
+# The login manager shows its next screen the moment this script ends. While the display (the virtual terminal) is
+# still held for this session's compositor, a request for it from SDDM's X11 login screen is lost when logind takes it
+# back, and Xorg then waits for ever (in VT_WAITACTIVE; logind: "Received VT_PROCESS signal without a registered
+# session"; 2 of 8 logouts in an Ubuntu 26.10 guest, 29 Dec 2026). So this script ends only when the compositor of its
+# own session has gone and the terminal is free again (5 s at most; MESMERIZE_LOGOUT_NOTE=1 writes what it saw to the journal).
+run() {
+    "$@"
+    status=$?
+    procs=/sys/fs/cgroup$(sed -n 's|^0::||p' /proc/self/cgroup 2>/dev/null)/cgroup.procs
+    n=0
+    while [ "$n" -lt 50 ] && [ -r "$procs" ]; do
+        busy=0
+        for p in $(cat "$procs" 2>/dev/null); do
+            case $(cat "/proc/$p/comm" 2>/dev/null) in cosmic-comp*) busy=1 ;; esac
+        done
+        [ "$busy" = 1 ] || break
+        sleep 0.1
+        n=$((n + 1))
+    done
+    seen=$(python3 -c '
+import fcntl, os, struct, sys, time
+def mode(fd):                       # VT_GETMODE: 0 = the kernel switches by itself, 1 = a process is asked first
+    return struct.unpack("bbhhh", fcntl.ioctl(fd, 0x5601, bytes(8)))[0]
+fd = None
+for way in (lambda: 0, lambda: os.open("/dev/tty" + sys.argv[1], os.O_RDONLY | os.O_NOCTTY)):
+    try: fd = way(); mode(fd); break
+    except (OSError, IndexError): fd = None
+if fd is None: print("terminal not readable"); sys.exit()
+start = time.time()
+while mode(fd) != 0 and time.time() - start < 5 - float(sys.argv[2]): time.sleep(0.02)
+print("terminal mode %d after %.2f s" % (mode(fd), time.time() - start))
+' "${XDG_VTNR:-}" "$((n / 10))" 2>&1)
+    [ -z "${MESMERIZE_LOGOUT_NOTE:-}" ] || logger -t start-mesmerize "logout: compositor gone after $n tenths, $seen" 2>/dev/null
+    exit "$status"
+}
+
 # Safe mode (mesmerize-safe-mode): the login entry of that name, asked for in Settings, or the desktop
 # did not come up three times in a row.
 safe=0
@@ -30,6 +66,6 @@ fi
 if [ -x /usr/bin/start-cosmic-hdr ]; then
     # Wallpaper and glass clock get ready while the desktop starts (mesmer-login-sddm-theme).
     [ -x /usr/bin/mesmer-login ] && /usr/bin/mesmer-login session
-    exec /usr/bin/start-cosmic-hdr "$@"
+    run /usr/bin/start-cosmic-hdr "$@"
 fi
-exec /usr/bin/start-cosmic "$@"
+run /usr/bin/start-cosmic "$@"

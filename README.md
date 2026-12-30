@@ -198,7 +198,25 @@ Then log out and pick **Mesmerize** in the login screen's list. Remove it with `
 - The Mesmerize login screen is inside the same package and off until you say `sudo mesmer-login on` (SDDM must be your login manager); `sudo mesmer-login off` gives back what you had.
 - Tested before publishing in a clean Fedora 45 virtual machine with SDDM, at 1920x1080 and 3840x2160 and with SELinux enforcing: install, login, lock and unlock, AMD's library, Settings, the login screen on, removal (`packaging/release/tests/foreign-guest.sh`). Not tested: Fedora's COSMIC spin (its login manager is one of the packages this one replaces), GDM as the login manager, HDR, a real AMD graphics card. Known: with SELinux enforcing the login screen may not refresh the last user's wallpaper by itself (one refused call, `mesmer-login-prepare.service`); the login itself works.
 
-An Ubuntu package is in work and will be attached to the release when it has passed the same test.
+**Ubuntu 26.10**, one package from the same release (not in any repository, so updates are a new download):
+
+```
+curl -LO https://github.com/TheAssFoundation/Mesmerize/releases/download/mesmerize-2026.12.29/mesmerize-desktop_2026.12.29-1.ubuntu26.10_amd64.deb
+curl -LO https://github.com/TheAssFoundation/Mesmerize/releases/download/mesmerize-2026.12.29/mesmerize-desktop_2026.12.29-1.ubuntu26.10_amd64.deb.sha256
+sha256sum -c mesmerize-desktop_2026.12.29-1.ubuntu26.10_amd64.deb.sha256
+sudo apt install ./mesmerize-desktop_2026.12.29-1.ubuntu26.10_amd64.deb
+mesmerize-fsr-setup                 # once, as your user: AMD's FSR library
+```
+
+Then log out and pick **Mesmerize** in the login screen's list. Remove it with `sudo apt purge mesmerize-desktop && sudo apt autoremove --purge`.
+
+- As on Fedora: the desktop lives in `/opt/mesmerize`, compiled on Ubuntu 26.10 from the same patch series; Ubuntu has no COSMIC packages of its own, so nothing has to be removed first. GNOME and KDE stay as they are.
+- The Mesmerize login screen is inside the package and off until you say `sudo mesmer-login on` (SDDM must be your login manager: `sudo apt install sddm`); `sudo mesmer-login off` gives back what you had.
+- Auto FSR is built against Khronos' Vulkan headers 1.4.370 (Ubuntu's own are older and lack one extension it asks the graphics card for); the Vulkan loader and drivers are Ubuntu's.
+- GTK 3 programs keep Ubuntu's own look: the `adw-gtk-theme` package the Arch build uses is not in Ubuntu's repositories.
+- Tested before publishing in a clean Ubuntu 26.10 virtual machine with SDDM (its X11 login screen), at 1920x1080 and 3840x2160: install, login, lock and unlock, AMD's library, Settings, logout, the login screen on, removal (31 of 31 checks at each size, `packaging/release/tests/foreign-guest.sh`), and 12 logouts in a row (`foreign-logout.py`). After the removal the packages are those from before; a few empty folders that other packages made on the way stay (`/var/lib/saned`, `/var/lib/upki`, `/var/lib/gnome-remote-desktop`, `/etc/gnome-remote-desktop`, `/etc/xml`, `/var/crash`, `/var/metrics`). Not tested: GDM as the login manager, HDR, a real AMD graphics card.
+
+Known in the Fedora and Arch packages of this release, fixed in the Ubuntu one and in the next build of the others: when SDDM runs its old X11 login screen, the screen can stay black after a logout (Xorg waits for the display that the session has not yet handed back; 2 of 8 logouts in a virtual machine). `sudo systemctl restart sddm` from a text console brings it back (it can take 90 seconds). With the Wayland login screen that Fedora's SDDM uses by default, 6 of 6 logouts came back.
 
 ### Building from source
 

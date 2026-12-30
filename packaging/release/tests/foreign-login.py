@@ -6,7 +6,8 @@ Written with AI assistance (Claude)."""
 import os, re, time
 from drive import Guest, brightness
 
-AS_KIM = "runuser -u kim -- env HOME=/home/kim XDG_RUNTIME_DIR=/run/user/1000 "
+# the user's number differs: Ubuntu's image has a user "ubuntu" as 1000, so kim is 1001 there
+AS_KIM = "runuser -u kim -- env HOME=/home/kim XDG_RUNTIME_DIR=/run/user/$(id -u kim) "
 SYS = os.environ["MZ_SYSTEM"]
 QUERY, REMOVE, LIST = {
     "fedora": ("rpm -q mesmerize-desktop mesa-dri-drivers; getenforce 2>&1", "dnf -y remove mesmerize-desktop", "rpm -qa --qf '%{name}\\n' | sort"),
@@ -27,6 +28,8 @@ def differ(a, b):
 g = Guest()
 try:
     g.check("the stock login screen runs", g.until("pgrep -af sddm-greeter", "sddm-greeter", 180))
+    # a container image has an empty /etc/resolv.conf (podman supplies its own); an installed system has this link
+    g.run("[ -s /etc/resolv.conf ] || ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf")
     time.sleep(8); g.shot("1-stock-login")
     g.check("something is on the display", brightness(g.out / "1-stock-login.ppm") > 10)
     print(g.run("grep PRETTY /etc/os-release; uname -r; " + QUERY + "; ls /usr/share/wayland-sessions /usr/share/xsessions 2>&1; systemctl --failed --no-legend"))
@@ -73,6 +76,9 @@ try:
     # really this one: its own compositor runs and it did not hand back to the previous login screen
     own = g.run("pgrep -af 'cosmic-comp|mesmer-login' | grep -v pgrep | head -5; ls /etc/sddm.conf.d/20-mesmer-login.conf 2>&1; journalctl -b --no-pager | grep -c 'Mesmerize login screen did not work'")
     g.check("it is the Mesmerize login screen", "mesmer" in own.split("/etc/sddm.conf.d")[0] and "No such file" not in own and own.strip().endswith("0"), own.strip()[-200:])
+    # and its own picture: SDDM shows its built-in screen when the theme cannot be loaded (missing Qt modules on Ubuntu, 29 Dec 2026)
+    theme = g.run("journalctl -b --no-pager | grep -a -E 'Fallback to embedded theme|module \"Qt.* is not installed' | tail -4")
+    g.check("its theme loaded, not SDDM's built-in one", theme.strip() == "", theme.strip()[-300:])
     g.check("logged in through it", g.login() > 0)
     g.check("the desktop runs again", g.until("pgrep -u kim -af cosmic-panel", "cosmic-panel", 90))
     time.sleep(20); g.shot("5-second-login")

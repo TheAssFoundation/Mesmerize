@@ -1092,3 +1092,10 @@ Review: `dist-local/recovery/review.html`
 - Glass: seen only when the private home is seeded with the owner's Glass and theme settings (shots/menu-1080-glass-seeded.png). Without the seed, no glass.
 - Live: ~/.local/bin/mesmerize-menu is now a symlink to this program; the Fuzzel wrapper is kept as mesmerize-menu.fuzzel-backup-20261230. Owner's Super press is the live check. Not packaged yet (runs from the workspace).
 - Open: search typing verified only in the nested run with EIKEYS; positive match ("set" -> Settings) not shown. Icon-size slider change not shot. Light theme font/colours follow theme_colours() only partly.
+
+## 2026-12-29 23:59 EST (AssCode chat): REL29 Ubuntu 26.10 published; logout hang found and fixed (REL29-VT)
+- Published on release mesmerize-2026.12.29: `mesmerize-desktop_2026.12.29-1.ubuntu26.10_amd64.deb` + `.sha256` (GitHub writes the `~` as a dot). Tested: 31/31 at 1080p and 4K, 12/12 logouts (dist-local/release/2026.12.29/test-ubuntu/run7, logout-final). README has the Ubuntu section. Evidence: dist-local/release/review.html.
+- Ubuntu specifics: Khronos Vulkan headers 1.4.370 fetched for Auto FSR (in-container.sh), `pacman-package-manager`, Qt modules of the login screen in pack.py, `/opt` put back in postrm, `RECIPE_FROM=` in build.sh for a recipe as released.
+- REL29-VT: start-mesmerize now ends only when the compositor is gone and the terminal is free (cause: Xorg in VT_WAITACTIVE, logind race). In the Ubuntu .deb only. packaging/mesmerize-cosmic-session is mz14-2 (not built for Arch).
+- Working practice: /dev/shm is shared; after packing remove the build image (`podman --root /dev/shm/mz-rel-SYS/store --runroot /dev/shm/mz-rel-SYS/run rmi mz-SYS-build`), after testing `foreign-guest.sh SYS REL OUT clean`. Guests and compiles in `systemd-run --user --scope -p AllowedCPUs=2-15,18-31`.
+- Next: owner's word on pushing main (other sessions' commits sit on it); next AUR update = REL29-IN (stock COSMIC parts inside) + REL29-VT for Arch; Fedora .rpm rebuild with the fix; owner's word on the login after the processor swap (INST29).

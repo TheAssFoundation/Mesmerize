@@ -27,7 +27,7 @@ for n in "${names[@]}"; do
   d=${n//\//_}; [ -e "$out/done/$d" ] && { echo "--- $n: done before"; continue; }
   read -r -a set <<< "$(awk -v n="$n" '$1 == n {$1 = ""; print}' "$here/recipes.list")"
   echo "=== $n $(date +%T)"
-  if "${P[@]}" run --rm --name "mz-build-$sys" --memory "${MEMORY:-40g}" ${CPUS:+--cpuset-cpus "$CPUS"} --userns=keep-id --user "$(id -u)" -e JOBS="${JOBS:-12}" -v "$repo:/repo:ro" -v "$R/work:/work" -v "$out:/out" \
+  if "${P[@]}" run --rm --name "mz-build-$sys" --memory "${MEMORY:-40g}" ${CPUS:+--cpuset-cpus "$CPUS"} --userns=keep-id --user "$(id -u)" -e JOBS="${JOBS:-12}" ${RECIPE_FROM:+-e RECIPE_FROM="$RECIPE_FROM"} -v "$repo:/repo:ro" -v "$R/work:/work" -v "$out:/out" \
        $img bash /repo/packaging/release/foreign/in-container.sh "$n" "${set[@]}" > "$out/logs/$d.console.log" 2>&1; then
     : > "$out/done/$d"; echo "    built"
   else

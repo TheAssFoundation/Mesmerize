@@ -99,7 +99,7 @@ NEED = {
         sound-theme-freedesktop spirv-tools switcheroo-control systemd open-sans-fonts util-linux mesa-dri-drivers
         mesa-vulkan-drivers vulkan-loader wireplumber wl-clipboard xdg-desktop-portal xdg-utils xorg-x11-server-Xwayland fd-find
         libwayland-server libwayland-client libwayland-cursor libwayland-egl libxkbcommon libxkbcommon-x11 libglvnd-egl
-        libglvnd-gles mesa-libEGL mesa-libgbm layer-shell-qt''',
+        libglvnd-gles mesa-libEGL mesa-libgbm layer-shell-qt qt6-qtvirtualkeyboard qt6-qtsvg''',
     'ubuntu': '''accountsservice acpid adw-gtk-theme alsa-utils appstream bash breeze-icon-theme curl dbus ffmpeg flatpak fontconfig
         geoclue-2.0 gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good
         gir1.2-gtklayershell-0.1 gir1.2-gtk-3.0 gvfs hicolor-icon-theme iso-codes libnotify-bin network-manager
@@ -107,7 +107,8 @@ NEED = {
         python3-gi qt6ct sound-theme-freedesktop spirv-tools switcheroo-control systemd fonts-open-sans util-linux
         libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 wireplumber wl-clipboard xdg-desktop-portal xdg-utils xwayland fd-find
         libwayland-server0 libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 libxkbcommon-x11-0 libegl1
-        libgles2 libgbm1 layer-shell-qt''',
+        libgles2 libgbm1 layer-shell-qt qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-effects
+        qml6-module-qtquick-virtualkeyboard qt6-svg-plugins''',
 }[SYS].split()
 if SYS == 'fedora':
     known = set(sh('dnf', '-q', 'repoquery', '--qf', '%{name}\n', *NEED).split())
@@ -240,7 +241,9 @@ Description: {SUMMARY}
 ''')
     (D / 'postinst').write_text('#!/bin/sh\nif [ "$1" = configure ]; then\n' + INSTALLED + 'fi\nexit 0\n')
     (D / 'prerm').write_text('#!/bin/sh\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n' + BEFORE_REMOVAL + 'fi\nexit 0\n')
-    (D / 'postrm').write_text('#!/bin/sh\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n' + REMOVED + 'fi\nexit 0\n')
+    (D / 'postrm').write_text('#!/bin/sh\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n' + REMOVED
+                                # no Ubuntu package owns /opt, so dpkg takes the emptied folder away with this package: put it back
+                                + '[ -d /opt ] || mkdir -m 755 /opt\nfi\nexit 0\n')
     for f in ('postinst', 'prerm', 'postrm'): os.chmod(D / f, 0o755)
     name = W / f'mesmerize-desktop_{VER}-1~ubuntu{codename}_amd64.deb'
     r = subprocess.run(['dpkg-deb', '--root-owner-group', '-Zzstd', '--build', str(ROOT), str(name)], text=True, capture_output=True)

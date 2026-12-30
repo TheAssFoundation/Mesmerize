@@ -59,10 +59,19 @@ fedora-install)
   ;;
 ubuntu-install)
   "${P[@]}" rm -f $c > /dev/null 2>&1 || true
-  "${P[@]}" run --name $c --pull=newer -e DEBIAN_FRONTEND=noninteractive -v "$R/test:/out" $IMG bash -ec '
+  "${P[@]}" run --name $c --pull=newer -e DEBIAN_FRONTEND=noninteractive -e UBUNTU_GREETER="${UBUNTU_GREETER-}" -v "$R/test:/out" $IMG bash -ec '
     apt-get update -qq; apt-get -y -qq dist-upgrade > /out/install-base.log 2>&1
     apt-get install -y -qq --no-install-recommends linux-image-generic initramfs-tools systemd-sysv systemd-resolved dbus udev sudo kmod \
       sddm xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev libgl1-mesa-dri mesa-vulkan-drivers fonts-noto-core passwd ca-certificates >> /out/install-base.log 2>&1
+    # What every installed Ubuntu has and this bare image lacks: packages that the ones above recommend or suggest. apt keeps
+    # such a package when it came with something else (29 stayed after the removal on 29 Dec 2026, none of them ours), and
+    # purging "locales" takes /etc/default/locale with it. With them in the base the removal check sees only what is ours.
+    apt-get install -y -qq --no-install-recommends locales bash-completion bsdextrautils dbus-user-session dmsetup fonts-urw-base35 libnss-systemd libpam-systemd \
+      libglib2.0-data qt6-svg-plugins libgcrypt20 libgpg-error-l10n libgpm2 ${UBUNTU_GREETER-} psmisc tpm-udev xdg-user-dirs xfonts-utils libcryptsetup12 libbpf1 libtss2-esys-3.0.2-0t64 libtss2-rc0t64 \
+      libtss2-tcti-cmd0t64 libtss2-tcti-device0t64 libtss2-tcti-mssim0t64 libtss2-tcti-swtpm0t64 >> /out/install-base.log 2>&1
+    # UBUNTU_GREETER=weston tries the Wayland greeter of SDDM as in the Fedora test: in this bare system it drew nothing (29 Dec 2026),
+    # so the default is the X11 greeter that the sddm package of Ubuntu uses
+    [ -z "${UBUNTU_GREETER-}" ] || { mkdir -p /etc/sddm.conf.d; printf "[General]\nDisplayServer=wayland\n[Wayland]\nCompositorCommand=weston --shell=kiosk\n" > /etc/sddm.conf.d/10-wayland.conf; }
     dpkg-query -W -f "\${Package}\n" | sort > /root/packages-before.txt; '"$FILES"' > /root/files-before.txt
     apt-get install -y /out/mesmerize-desktop_*.deb > /out/install.log 2>&1 || { tail -40 /out/install.log; exit 1; }
     tail -24 /out/install.log
@@ -94,6 +103,7 @@ ubuntu-install)
   rm -f "$R/root.img"
   "${P[@]}" unshare bash -ec 'm=$('"$(printf '%q ' "${P[@]}")"' mount '$c'); truncate -s 24G '"$R"'/root.img; mkfs.ext4 -q -F -L root -d "$m" '"$R"'/root.img; '"$(printf '%q ' "${P[@]}")"' umount '$c' > /dev/null'
   du -h "$R/root.img"
+  "${P[@]}" rm -f $c > /dev/null    # the drive has it all; the container's copy would only fill the RAM folder
   ;;
 *-boot)
   scenario=${SCENARIO:-$here/foreign-login.py}; W=${GUEST_W:-1920} H=${GUEST_H:-1080}; run=$out/boot-${W}x$H; [ ! -e "$run" ] || { echo "$run exists" >&2; exit 2; }

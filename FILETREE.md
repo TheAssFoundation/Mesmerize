@@ -230,6 +230,7 @@
 - `packaging/aur/mesmerize-desktop-bin/` — AUR recipe: PKGBUILD, .SRCINFO, mesmerize-desktop.install, mesmerize-login.install
 - `packaging/release/tests/arch-guest.sh`, `arch-login.py` — clean Arch container and virtual machine: install, login, AMD's library, login screen, removal
 - `packaging/release/foreign/` — Fedora and Ubuntu: `build.sh` (compile in a container), `in-container.sh`, `all.sh`, `recipes.list`, `fedora.setup`, `ubuntu.setup`, `pack.py` + `pack.sh` (the .rpm / .deb), `stock/` (Arch's recipes of five stock COSMIC helpers and the sound theme)
+- `packaging/release/tests/foreign-logout.py` — scenario for foreign-guest.sh: N logouts in a row, does the login screen come back every time (REL29-VT)
 - `packaging/release/tests/foreign-guest.sh`, `foreign-login.py` — the Fedora / Ubuntu release test: clean system in a container, started as a computer, login, lock, AMD's library, the login screen, removal (30 checks; `SELINUX=1` for Fedora enforcing)
 - `packaging/mesmerize-eww/`, `mesmerize-gtk-nocsd/`, `mesmerize-libdisplay-info3/`, `mesmerize-clippy-land/` — recipes for plain x86-64 builds of parts that came from elsewhere
 - `auto-fsr/session/mesmerize-fsr-setup`, `test-fsr-setup.sh` — fetches AMD's FSR library from AMD after showing the licence; its test
