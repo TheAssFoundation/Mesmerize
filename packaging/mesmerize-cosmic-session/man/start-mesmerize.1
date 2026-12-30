@@ -1,0 +1,27 @@
+.TH START\-MESMERIZE 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+start\-mesmerize \- the Mesmerize login entry: starts the desktop session
+.SH SYNOPSIS
+.B start\-mesmerize
+[\fB\-\-safe\fR]
+.SH DESCRIPTION
+This is the one login entry. It starts the session with the HDR-capable compositor when
+.B mesmerize\-cosmic\-hdr
+is installed, and otherwise with the stock COSMIC compositor. HDR stays off until it is switched on in Settings.
+.PP
+It starts the Flatpak support (
+.BR mesmer\-gtk (1)
+) and the login screen's wallpaper and clock when they are installed. It only ends when the compositor of its own session
+has gone, so the login screen can come back cleanly.
+.PP
+Normally the login manager runs this. You can also run it from a terminal to test it.
+.SH OPTIONS
+.TP
+.B \-\-safe
+Start the stock desktop, with nothing the user added (see
+.BR mesmerize\-safe\-mode (1)).
+.SH SEE ALSO
+.BR mesmerize\-safe\-mode (1),
+.BR mesmer\-gtk (1)
+.SH AUTHORS
+Mesmerize project. GPL-3.0-only. Written with AI assistance (Claude).

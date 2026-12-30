@@ -1,0 +1,69 @@
+.TH MESMERIZE\-STEP 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-step \- run one command as one visible step, so no step is ever silent
+.SH SYNOPSIS
+.B mesmerize\-step
+[\fIOPTIONS\fR] "\fILABEL\fR" \fB\-\-\fR \fICOMMAND\fR [\fIARGUMENT\fR...]
+.SH DESCRIPTION
+On a terminal, one line shows the label, a spinner and the seconds. The line becomes "done (12s)" when the command ends.
+Without a terminal there is one line at the start and one at the end, with no control characters.
+.PP
+The command's output goes to a log file. It is printed in full when the command fails, and all the time with
+.BR \-\-verbose .
+A question from the command stops the spinner and is shown with the output that led to it.
+.SH OPTIONS
+.TP
+.BI \-\-usual " SECONDS"
+How long the step normally takes. After that the line adds "still working" (default 30).
+.TP
+.BI \-\-limit " SECONDS"
+Give up after this time: the command is ended and the exit status is 124. Default: no limit.
+.TP
+.BI \-\-on\-limit " TEXT"
+What the line says when it gives up (default "gave up").
+.TP
+.B \-\-protect
+The command must not be interrupted: Ctrl+C, a closed terminal and TERM do not reach it.
+.TP
+.BI \-\-ok " N[,N]"
+Exit statuses besides 0 that are not a failure. The status is still passed on.
+.TP
+.B \-\-capture
+The command's standard output is data for the caller. It is passed on; the step is shown on standard error.
+.TP
+.BI \-\-after " SECONDS"
+Show nothing at all if the command is done before this.
+.TP
+.BI \-\-stages " NAME"
+Split the command into several lines by what it prints. NAME is
+.BR pacman ,
+or
+.B build
+(makepkg and AUR helpers). A script can also start a line itself by printing "mesmerize\-step: Label".
+.TP
+.BI \-\-log " FILE"
+Append the output to FILE. Default:
+.B $MESMERIZE_STEP_LOG
+or a new log file, which is then named.
+.TP
+.BR \-\-verbose
+Show the raw output (also
+.BR MESMERIZE_VERBOSE=1 ).
+.TP
+.BI \-\-new\-log " NAME"
+Only print the path of a new log file, for a script that runs several steps.
+.SH EXIT STATUS
+The status of the command. 128+N if signal N ended it. 124 at the limit. 127 if the command could not be started.
+With
+.B \-\-stages pacman
+also 1 when pacman reports success although the boot image or a kernel module failed to build.
+.SH EXAMPLE
+.RS
+.nf
+mesmerize\-step "Rebuilding the boot image" \-\-usual 20 \-\- mkinitcpio \-P
+.fi
+.RE
+.SH SEE ALSO
+.BR mesmerize\-update (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

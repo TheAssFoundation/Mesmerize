@@ -1,0 +1,83 @@
+.TH MESMERIZE\-WIDGETS 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-widgets \- desktop widgets drawn by eww: put them on the desktop, move, resize and edit them
+.SH SYNOPSIS
+.B mesmerize\-widgets
+[\fB\-\-config\fR \fIFOLDER\fR] [\fB\-\-layout\fR \fIFILE\fR] \fICOMMAND\fR [\fIARGS\fR]
+.br
+.B mesmerize\-widgets remind
+\fIadd DATE TEXT\fR [\fB\-\-time\fR \fIHH:MM\fR] | \fIlist\fR | \fIremove ID\fR
+.SH DESCRIPTION
+The widgets are eww windows. Which of them are shown, and where, is kept in the layout file.
+.SH COMMANDS
+.TP
+.B edit
+Edit mode: drag widgets, resize them, add and remove them, and change their settings.
+.TP
+.B finish
+End edit mode.
+.TP
+.B status
+Say whether edit mode is on.
+.TP
+.B apply [\-\-force]
+Show the desktop as the layout file describes it. With
+.B \-\-force
+every widget is opened again, also those that seem to be there.
+.TP
+.B watch
+Apply, and apply again whenever a screen appears. This is the widgets' session service.
+.TP
+.B protected
+Exit status 0 when Mesmerize's process protection looks after
+.BR watch .
+.TP
+.B list
+What is on the desktop and what can be added.
+.TP
+.B add KIND [\-\-screen N] [\-\-at X,Y]
+Put one more widget on the desktop; prints its name. Default place 40,40 on screen 0.
+.TP
+.B move ID X Y
+Move a widget: its top left corner to X Y.
+.TP
+.B resize ID WIDTH HEIGHT
+Give a widget a new width and height.
+.TP
+.B remove ID
+Take a widget off the desktop.
+.TP
+.B set ID [KEY [VALUE]]
+Show a widget's settings, or change one.
+.TP
+.B reset
+Back to the desktop the catalog starts with.
+.SH REMINDERS
+.B mesmerize\-widgets remind
+keeps reminders for the desktop calendar, in
+.IR ~/.config/mesmerize/reminders.json .
+A timed reminder shows one notification when its time comes. No widget needs to run for this.
+.TP
+.B remind add DATE TEXT [\-\-time HH:MM]
+A reminder for a day, for example
+add 2027\-01\-15 with the text dentist and the time 09:30, for example.
+.TP
+.B remind list
+All reminders, with their ids.
+.TP
+.B remind remove ID
+Remove one reminder by its id.
+.SH OPTIONS
+.TP
+.BI \-\-config " FOLDER"
+The eww configuration with the widgets. Default:
+.B $MESMERIZE_WIDGETS_CONFIG
+or the installed widgets.
+.TP
+.BI \-\-layout " FILE"
+The layout file. Default:
+.IR ~/mesmerize/widgets.json .
+.SH SEE ALSO
+.BR mesmerize\-menu (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

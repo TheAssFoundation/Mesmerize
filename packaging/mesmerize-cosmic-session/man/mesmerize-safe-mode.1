@@ -1,0 +1,48 @@
+.TH MESMERIZE\-SAFE\-MODE 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-safe\-mode \- log in with the stock desktop, and put settings back to how they come
+.SH SYNOPSIS
+.B mesmerize\-safe\-mode
+\fICOMMAND\fR [\fIARGS\fR]
+.SH DESCRIPTION
+Safe mode starts the next login with the stock desktop: no glass, no HDR, no Flux, and nothing the user added to the login
+is started. Your own settings are never touched. The desktop gets a folder of its own for its settings, which is
+gone at the next login.
+.PP
+The part of the settings you choose can be put back to how they come. The old settings are kept as a backup.
+.SH COMMANDS
+.TP
+.B status
+What is planned, and whether this session is safe mode.
+.TP
+.B next on|off
+Use safe mode at the next login, once.
+.TP
+.B reset PART
+Put PART's settings back to how they come, at the next login.
+.TP
+.B keep PART
+Leave PART's settings as they are.
+.TP
+.B backups
+What was put back so far, newest first.
+.TP
+.B restore NAME
+Have the settings of that backup back, at the next login.
+.SH PARTS
+.TP
+.B displays
+Screen settings for HDR and Auto FSR.
+.TP
+.B look
+Theme, colours, background and glass.
+.TP
+.B panel
+The panel, dock and applets.
+.TP
+.B shortcuts
+Keyboard shortcuts and window rules.
+.SH SEE ALSO
+.BR start\-mesmerize (1)
+.SH AUTHORS
+Mesmerize project. GPL-3.0-only. Written with AI assistance (Claude).

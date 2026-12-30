@@ -1,0 +1,32 @@
+.TH MESMERIZE\-UPDATE 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-update \- update this computer with every step visible
+.SH SYNOPSIS
+.B mesmerize\-update
+[\fB\-v\fR|\fB\-\-verbose\fR] [\fB\-\-mirrors\fR] [\fIOPTIONS\fR of arch\-update]
+.SH DESCRIPTION
+.B mesmerize\-update
+updates the packages, the AUR packages and the Flatpak apps. Each step that can take a while is shown on one line
+with a spinner and its seconds (see
+.BR mesmerize\-step (1)).
+.PP
+The updater is arch\-update, unchanged. Mesmerize only changes the parts that can stay silent.
+.SH OPTIONS
+.TP
+.BR \-v ", " \-\-verbose
+Show the raw output of every step.
+.TP
+.B \-\-mirrors
+Look for the fastest mirrors now, however recent the list is.
+.PP
+Any other option is passed to arch\-update.
+.SH ENVIRONMENT
+.TP
+.B MESMERIZE_UPDATE_LIB
+Folder of the update parts. Default:
+.IR /usr/lib/mesmerize/update\-lib .
+.SH SEE ALSO
+.BR mesmerize\-step (1),
+.BR mesmerize\-boot (1)
+.SH AUTHORS
+Mesmerize project. GPL-3.0-or-later. Written with AI assistance (Claude).

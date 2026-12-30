@@ -1,0 +1,47 @@
+.TH KRON\-SHUFFLE 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+kron\-shuffle \- give the video wallpaper one video after the other, in random order
+.SH SYNOPSIS
+.B kron\-shuffle
+.br
+.B kron\-shuffle plays
+.br
+.B kron\-shuffle plays
+\fINAME\fR \fIN\fR
+.br
+.B kron\-shuffle plays
+\fINAME\fR \-
+.SH DESCRIPTION
+With no command, kron\-shuffle runs as the user service of that name. It hands Flux (the video wallpaper) one video
+after the other, in random order, and starts the next one early so the change is smooth.
+.PP
+Without a configuration, it plays the videos that come with Mesmerize.
+.SH COMMANDS
+.TP
+.B plays
+Show how often each video plays before the next one.
+.TP
+.BI plays " NAME N"
+Play video NAME N times. NAME is a file name, or
+.B *
+for every video without a number of its own.
+.TP
+.BI plays " NAME " \-
+Take that back: the video uses the default again.
+.SH FILES
+.TP
+.I ~/.config/kron\-shuffle/config.json
+Keys:
+.B folder
+(where the videos are),
+.B recursive
+(look in sub\-folders), and
+.B plays
+(a map of file name to count, with
+.B "*"
+as the default). The entries here come first.
+.TP
+.I plays.json
+In a video folder: counts for its own videos, in the same form.
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

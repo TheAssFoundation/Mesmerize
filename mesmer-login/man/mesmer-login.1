@@ -1,0 +1,29 @@
+.TH MESMER\-LOGIN 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmer\-login \- the Mesmerize login screen (wallpaper video and glass) for SDDM
+.SH SYNOPSIS
+.B mesmer\-login
+\fIon\fR | \fIoff\fR | \fIclock\fR
+.SH DESCRIPTION
+The Mesmerize login screen shows the wallpaper video and the glass before you log in. It is off until you switch it on.
+.PP
+.B on
+and
+.B off
+need root and switch the SDDM login screen to Mesmerize's, or back to the previous one.
+.SH COMMANDS
+.TP
+.B on
+Use the Mesmerize login screen (as root).
+.TP
+.B off
+Use the previous login screen again (as root).
+.TP
+.B clock
+Show the glass clock.
+.PP
+The other parts run by themselves and are not for hand use: greeter, prepare, session, wallpaper, wait, boot, fallback.
+.SH SEE ALSO
+.BR start\-mesmerize (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

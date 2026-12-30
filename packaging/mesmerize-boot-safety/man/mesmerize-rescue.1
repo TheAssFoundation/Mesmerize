@@ -1,0 +1,16 @@
+.TH MESMERIZE\-RESCUE 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-rescue \- the rescue menu that puts the boot partition back
+.SH SYNOPSIS
+This program has no options. It starts from the rescue boot menu entry, or from the rescue USB stick, and asks what to do.
+.SH DESCRIPTION
+The rescue menu puts the boot partition back from
+.I /.bootbackup
+of the installed system, of one of its snapshots, or from the backup drive.
+.PP
+It only reads the system disk. It writes only to the boot partition. It runs from the rescue image, not from the
+installed system, so it works when the installed system will not start.
+.SH SEE ALSO
+.BR mesmerize\-boot (1)
+.SH AUTHORS
+Mesmerize project. GPL-3.0-only. Written with AI assistance (Claude).

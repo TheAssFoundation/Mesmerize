@@ -1,0 +1,51 @@
+.TH MESMERIZE\-BOOT 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-boot \- always a way back to a system that starts
+.SH SYNOPSIS
+.B mesmerize\-boot
+\fICOMMAND\fR [\fIARGS\fR]
+.SH DESCRIPTION
+.B mesmerize\-boot
+keeps a copy of the boot partition, checks that each snapshot would start, and offers a rescue image. Nothing it does
+deletes a snapshot. Commands that change the boot partition ask for the administrator's password.
+.SH COMMANDS
+.TP
+.B status
+Say whether there is a way back right now.
+.TP
+.B check [\-\-mark]
+Check whether each snapshot would start today. With
+.B \-\-mark
+the result is written into the snapshot list and the boot menu.
+.TP
+.B save
+Copy the boot partition to
+.IR /.bootbackup .
+Pacman does this before updates that touch the boot partition.
+.TP
+.B restore [NUMBER]
+Put the boot partition back, from the last copy or from snapshot NUMBER.
+.TP
+.B stay
+You started "Previous kernel" and want to keep it: install it again as the normal kernel.
+.TP
+.B rescue
+Build the rescue image again from the running kernel and write its boot menu entry.
+.TP
+.B usb [/dev/sdX]
+Make a rescue USB stick. This erases the stick, and the tool asks first.
+.SH FILES
+.TP
+.I /.bootbackup
+The copy of the boot partition.
+.TP
+.I /var/lib/mesmerize\-boot
+State and the rescue image.
+.TP
+.I /usr/share/doc/mesmerize\-boot\-safety/README.md
+The full description.
+.SH SEE ALSO
+.BR mesmerize\-rescue (1),
+.BR mesmerize\-update (1)
+.SH AUTHORS
+Mesmerize project. GPL-3.0-only. Written with AI assistance (Claude).

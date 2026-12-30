@@ -1,0 +1,25 @@
+.TH PDFTOLBP6030 1 "2026-12-30" "Mesmerize" "CUPS filters"
+.SH NAME
+pdftolbp6030 \- CUPS filter that prints PDF on the Canon LBP6030 family over USB
+.SH SYNOPSIS
+CUPS runs it, not you:
+.br
+.B pdftolbp6030
+\fIjob user title copies options\fR [\fIfile\fR]
+.SH DESCRIPTION
+The filter turns a PDF (as pdftopdf leaves it, one sheet per page) into the print job for the Canon LBP6030, LBP6040 and
+LBP6018L laser printers. The driver is lbp6030\-printer\-app by juliusneu (MIT). This program only connects it to CUPS.
+.PP
+Paper sizes, paper types and the queue's defaults come from the printer's PPD.
+.SH ENVIRONMENT
+.TP
+.B LBP6030_LIB
+Folder of the driver library. Default:
+.IR /usr/lib/mesmerize\-lbp6030 .
+.TP
+.B PPD
+The printer's PPD file, read for the queue's defaults.
+.SH SEE ALSO
+.BR cupsd (8)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

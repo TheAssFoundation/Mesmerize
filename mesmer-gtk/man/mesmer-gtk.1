@@ -1,0 +1,39 @@
+.TH MESMER\-GTK 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmer\-gtk \- GTK programs with the desktop's title bar and glass
+.SH SYNOPSIS
+.B mesmer\-gtk
+\fICOMMAND\fR [\fIPROGRAM\fR...]
+.SH DESCRIPTION
+Makes GTK programs use the desktop's title bar and glass, instead of their own, for programs started from now on.
+.SH COMMANDS
+.TP
+.B status
+What is covered, and whether it is on.
+.TP
+.B off [PROGRAM...]
+Programs look as their makers meant. Applies to all programs, or only to those named.
+.TP
+.B on [PROGRAM...]
+Turn the desktop's title bar and glass back on, for all programs or those named.
+.TP
+.B session
+At login: Flatpak apps (run by the session, not by you).
+.TP
+.B gtk2
+The desktop's colours for a GTK 2 program. The launcher uses this.
+.TP
+.B scan
+As root, from the package manager: finds the programs again.
+.SH FILES
+.TP
+.I ~/.config/mesmer\-gtk
+Your choices.
+.TP
+.I /var/lib/mesmer\-gtk
+Set up by the package manager.
+.SH SEE ALSO
+.BR mesmerize\-menu (1),
+.BR start\-mesmerize (1)
+.SH AUTHORS
+Mesmerize project. GPL-3.0-or-later. Written with AI assistance (Claude).

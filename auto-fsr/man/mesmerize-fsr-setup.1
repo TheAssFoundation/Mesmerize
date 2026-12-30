@@ -1,0 +1,41 @@
+.TH MESMERIZE\-FSR\-SETUP 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-fsr\-setup \- fetch AMD's FSR 4 library from AMD, after you agree to AMD's terms
+.SH SYNOPSIS
+.B mesmerize\-fsr\-setup
+[\fBinstall\fR|\fBstatus\fR|\fBremove\fR] [\fB\-\-accept\-amd\-terms\fR]
+.SH DESCRIPTION
+Displays > Auto FSR (upscaling of fullscreen games and video, and frame generation) runs AMD's closed library
+.IR amd_fidelityfx_upscaler_vk.dll .
+Mesmerize does not contain it. This tool shows where AMD's terms are, asks, downloads the file from AMD's own repository,
+checks that it is byte for byte the release Mesmerize was tested with, and puts it where the desktop looks for it.
+.PP
+Without the library the desktop works; the Auto FSR switches say the component is not installed.
+.PP
+Running it with no command means
+.BR install .
+Installing asks for the administrator's password through polkit.
+.SH COMMANDS
+.TP
+.B install
+Ask, then install the library.
+.TP
+.B status
+Say whether it is installed and intact.
+.TP
+.B remove
+Remove AMD's files again.
+.SH OPTIONS
+.TP
+.B \-\-accept\-amd\-terms
+Do not ask. For scripts: the caller has already shown the terms.
+.TP
+.B \-h, \-\-help
+Show the header of the script.
+.SH ENVIRONMENT
+.TP
+.B MESMERIZE_FSR_DIR
+Where the library is kept. Default:
+.IR /var/lib/mesmerize/fsr .
+.SH AUTHORS
+Mesmerize project. GPL-3.0-only. Written with AI assistance (Claude).
