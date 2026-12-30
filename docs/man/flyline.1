@@ -1,0 +1,69 @@
+.TH FLYLINE 1 "2026-12-30" "Bash builtin (third party)" "User Commands"
+.SH NAME
+flyline \- an enhanced line editor and suggestions for bash, loaded as a bash builtin
+.SH SYNOPSIS
+.B flyline
+[\fIOPTIONS\fR] [\fICOMMAND\fR]
+.SH DESCRIPTION
+flyline is a bash builtin that replaces bash's line editor with a richer one: suggestions from your history and
+completions, a tutorial for first-time users, a configurable editor and cursor, and mouse support. It is not written by
+Mesmerize. The Mesmerize terminal's
+.B .bashrc
+loads it with
+.BR "enable flyline" .
+.PP
+The main commands are listed by
+.BR "flyline \-\-help" :
+.TP
+.B version
+Show the version.
+.TP
+.B run\-tutorial
+Run the interactive tutorial. Pass
+.B false
+to turn the tutorial off.
+.TP
+.B editor
+Configure the inline editor.
+.TP
+.B suggestions
+Configure suggestions.
+.TP
+.B history
+Configure history (it can also read Zsh history with
+.BR \-\-load\-zsh\-history ).
+.TP
+.B key
+Manage keybindings.
+.TP
+.B mouse
+Configure mouse options.
+.TP
+.B set\-style, set\-cursor
+Colours and cursor appearance and animation.
+.TP
+.B settings
+Show the active settings and what differs from the defaults.
+.TP
+.B changelog
+Show what changed in each version.
+.SH OPTIONS
+.TP
+.B \-\-version
+Show the version.
+.TP
+.B \-\-load\-zsh\-history [PATH]
+Load Zsh history as well as Bash history.
+.TP
+.B \-\-show\-animations [true|false]
+Show or hide animations.
+.TP
+.B \-\-matrix\-animation [on|off|SECONDS]
+A background animation, always, never, or after that many seconds of no input.
+.SH SEE ALSO
+.BR bash (1)
+.SH AUTHORS
+flyline is a third-party project. See its own documentation and licence for its authors. This page is by the Mesmerize
+project; written with AI assistance (Claude), from
+.B "flyline \-\-help"
+output.

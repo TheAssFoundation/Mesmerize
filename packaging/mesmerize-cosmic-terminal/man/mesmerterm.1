@@ -1,0 +1,49 @@
+.TH MESMERTERM 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmerterm \- the Mesmerize terminal (COSMIC Terminal, changed for Mesmerize)
+.SH SYNOPSIS
+.B mesmerterm
+[\fB\-w\fR|\fB\-\-working\-directory\fR \fIDIR\fR] [\fB\-\-no\-daemon\fR] [\fB\-e\fR|\fB\-\-command\fR \fIPROGRAM\fR [\fIARGS\fR...]]
+.br
+.B mesmerterm \-\-help
+.br
+.B mesmerterm \-\-version
+.SH DESCRIPTION
+.B mesmerterm
+is the terminal for the Mesmerize desktop. It is built from the COSMIC Terminal source (GPL-3.0-only, System76) in
+.IR ~/projects/MesmerTerm .
+It draws text with ligatures and bidirectional text, and it keeps your colour schemes in the terminal's own settings.
+.PP
+Its own changes, in the working copy of that source: the application id is
+.BR org.theassfoundation.MesmerTerm ,
+and several shortcuts that used Ctrl+Shift now use plain Ctrl (Select all, Find, New tab, Paste, Close tab).
+Ctrl+Shift+C, Ctrl+Shift+N and Ctrl+Shift+Q are unchanged.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the list of options.
+.TP
+.B \-\-version
+Show the version.
+.TP
+.BR \-w ", " \-\-working\-directory " \fIDIR\fR"
+Start the terminal in folder DIR.
+.TP
+.B \-\-no\-daemon
+Start the terminal as its own process, not as a daemon.
+.TP
+.BR \-e ", " \-\-command " \fIPROGRAM\fR [\fIARGS\fR...]"
+Run PROGRAM in the terminal instead of the shell. Everything after it is passed to PROGRAM.
+.SH SHORTCUTS
+Copy, paste, find, tabs and windows use the keys of the terminal's Settings > Keyboard shortcuts page. Any of them can be
+changed there.
+.SH FILES
+.TP
+.I ~/.config/cosmic/
+Settings and colour schemes, shared with the COSMIC desktop.
+.SH SEE ALSO
+.BR mesmer\-view (1),
+.BR flyline (1)
+.SH AUTHORS
+COSMIC Terminal: System76 and its contributors (GPL-3.0-only). Mesmerize changes: Mesmerize project. Written with AI
+assistance (Claude).

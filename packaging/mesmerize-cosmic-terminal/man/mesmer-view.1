@@ -1,0 +1,47 @@
+.TH MESMER\-VIEW 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+mesmer\-view \- show files like cat, with line numbers in the terminal
+.SH SYNOPSIS
+.B mesmer\-view
+[\fIFILE\fR...]
+.br
+.B mesmer\-view \-\-run
+\fICOMMAND\fR
+.SH DESCRIPTION
+.B mesmer\-view
+prints files the way
+.BR cat (1)
+does, with numbers at the start of each line when the output goes to a terminal. Without a terminal (a pipe, a file
+redirect) it is exactly
+.BR cat .
+.PP
+The shell aliases
+.B cat
+and
+.B view
+to
+.BR mesmer\-view .
+Use
+.B /usr/bin/cat
+for the plain one.
+.SH OPTIONS
+.TP
+.B \-\-run \fICOMMAND\fR
+Run COMMAND in an interactive bash (so its aliases and functions work), and number its output the same way. The exit
+status is that of COMMAND.
+.SH ENVIRONMENT
+.TP
+.B MESMER_LINE_NUMBERS
+Set to 0 to turn the numbers off.
+.SH EXIT STATUS
+The status of
+.BR cat ,
+or of COMMAND with
+.BR \-\-run .
+.SH NOTES
+The numbers are added on the output only, when it is a terminal. They are not in the file.
+.SH SEE ALSO
+.BR cat (1),
+.BR mesmerterm (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).
