@@ -172,6 +172,7 @@ def main(argv):
     r.add_argument("--net", choices=["on", "off"])
     r.add_argument("--id", default=None, help="app name whose settings apply (default: the program's name)")
     r.add_argument("--keep-running", action="store_true", help="do not stop a copy of the program that is already running")
+    r.add_argument("--yes", action="store_true", help="skip the question when extra arguments are given")
     r.add_argument("program", nargs=argparse.REMAINDER)
     s = sub.add_parser("set", help="remember a switch for an app")
     s.add_argument("name")
@@ -198,6 +199,16 @@ def main(argv):
         print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
               file=sys.stderr)
         return 1
+    print(f"crate: about to run: {' '.join(prog)}  (network {net})", file=sys.stderr)
+    if len(prog) > 1 and not a.yes and sys.stdin.isatty():
+        print(f"crate: {len(prog) - 1} extra word(s) after the program name go to {prog[0]} as arguments.", file=sys.stderr)
+        try:
+            answer = input("crate: run this? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes"):
+            print("crate: not started", file=sys.stderr)
+            return 1
     if not a.keep_running:
         stopped, left = stop_running(prog)
         if stopped:
