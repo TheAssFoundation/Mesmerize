@@ -98,6 +98,29 @@ def box(vertical=True, spacing=GAP, **more):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL, spacing=spacing, **more)
 
 
+PLAIN_WORDS = {'app', 'editor', 'viewer', 'the', 'for', 'and', 'desktop', 'gnome', 'kde', 'x', 'program', 'tool'}
+
+
+def program_icon(info):
+    """A program's own icon. Without one: the icon of the file type it opens (its MimeType), else an installed icon
+    named after the program's own words (XDvi: its id and "DVI Viewer" give dvi, so application-x-dvi), else a plain one."""
+    icon = info.get_icon()
+    if icon is not None:
+        return icon
+    for kind in info.get_supported_types() or []:
+        return Gio.content_type_get_icon(kind)
+    theme = Gtk.IconTheme.get_default()
+    words = re.findall(r'[a-z0-9]+', ' '.join([info.get_id() or '', getattr(info, 'get_generic_name', lambda: '')() or '',
+                                              info.get_display_name() or '']).lower())
+    for word in dict.fromkeys(words):
+        if len(word) < 3 or word in PLAIN_WORDS:
+            continue
+        for candidate in (f'application-x-{word}', f'text-x-{word}', f'application-{word}', word):
+            if theme and theme.has_icon(candidate):
+                return Gio.ThemedIcon.new(candidate)
+    return Gio.ThemedIcon.new('application-x-executable')
+
+
 def icon_of(value):
     """The icon of a picker row: a GIO icon as it is, a file path, or a theme name. No icon at all gets a plain one
     (many programs have none, and the picker used to fail on them)."""
@@ -544,11 +567,11 @@ class Screen:
             for info in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()):
                 path = info.get_filename() if hasattr(info, 'get_filename') else None
                 if info.should_show() and path and info.get_display_name().lower() not in boxed_labels:
-                    everything.append((info.get_display_name(), path, info.get_icon()))
+                    everything.append((info.get_display_name(), path, program_icon(info)))
             icons = {name: icon_of(icon) for _title, name, icon in everything}
         else:
             picked = usual_applications() if now is None else list(now)
-            everything = [(one.get_display_name(), one.get_id(), one.get_icon())
+            everything = [(one.get_display_name(), one.get_id(), program_icon(one))
                           for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and one.get_id()]
             icons = {name: icon for _title, name, icon in everything}
         line, found = box(spacing=4), box(spacing=4)
