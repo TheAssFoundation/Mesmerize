@@ -1,0 +1,23 @@
+# Maintainer note: the crate tools (box for a program, its Internet switch, the app window). The repo's own tests
+# (tests/) run in a guest; this package only installs the three commands and their man pages.
+# Written with AI assistance (Claude).
+pkgname=mesmerize-crate
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Mesmerize: run programs in a box with their own Internet switch, folders and limits (bubblewrap)'
+arch=(x86_64)
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=(GPL-3.0-only)
+depends=(bubblewrap python gtk4 python-gobject systemd)
+
+build() {
+  : "${MESMERIZE_REPO:?the Mesmerize checkout}"
+  cd "$MESMERIZE_REPO/packaging/mesmerize-crate"
+  python3 -m py_compile crate crate-app
+}
+
+package() {
+  cd "$MESMERIZE_REPO/packaging/mesmerize-crate"
+  install -Dm755 crate crate-app crate-restart -t "$pkgdir/usr/bin"
+  install -Dm644 man/crate.1 man/crate-app.1 man/crate-restart.1 -t "$pkgdir/usr/share/man/man1"
+}

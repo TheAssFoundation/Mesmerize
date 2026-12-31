@@ -98,6 +98,17 @@ def box(vertical=True, spacing=GAP, **more):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL if vertical else Gtk.Orientation.HORIZONTAL, spacing=spacing, **more)
 
 
+def icon_of(value):
+    """The icon of a picker row: a GIO icon as it is, a file path, or a theme name. No icon at all gets a plain one
+    (many programs have none, and the picker used to fail on them)."""
+    if isinstance(value, Gio.Icon):
+        return value
+    name = value or ''
+    if name.startswith('/'):
+        return Gio.FileIcon.new(Gio.File.new_for_path(name))
+    return Gio.ThemedIcon.new(name or 'application-x-executable')
+
+
 def text(words, style='', **more):
     label = Gtk.Label(label=words, xalign=0, **more)
     label.set_ellipsize(Pango.EllipsizeMode.END)
@@ -534,8 +545,7 @@ class Screen:
                 path = info.get_filename() if hasattr(info, 'get_filename') else None
                 if info.should_show() and path and info.get_display_name().lower() not in boxed_labels:
                     everything.append((info.get_display_name(), path, info.get_icon()))
-            icons = {name: icon if isinstance(icon, Gio.Icon) else Gio.FileIcon.new(Gio.File.new_for_path(icon)) if icon.startswith('/')
-                     else Gio.ThemedIcon.new(icon or 'application-x-executable') for _title, name, icon in everything}
+            icons = {name: icon_of(icon) for _title, name, icon in everything}
         else:
             picked = usual_applications() if now is None else list(now)
             everything = [(one.get_display_name(), one.get_id(), one.get_icon())
