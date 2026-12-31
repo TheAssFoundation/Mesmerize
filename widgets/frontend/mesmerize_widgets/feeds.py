@@ -900,7 +900,11 @@ class Crates(Feed):
         shown = {}
         for name, chosen in self.mine():
             picks = chosen.get('apps')
-            names = list(boxed) if picks is None else [one for one in picks if one in boxed]   # None: all of them
+            hidden = set(chosen.get('hidden') or [])          # what the owner took off the widget; every other crate app shows
+            if picks is None:
+                names = [one for one in boxed if one not in hidden]
+            else:
+                names = [one for one in picks if one in boxed] + [one for one in boxed if one not in picks and one not in hidden]
             names_on = bool(chosen.get('names', True))
             shown[name] = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
                             'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on', 'names': names_on}

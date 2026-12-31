@@ -457,7 +457,8 @@ class Screen:
                 self.outputs(rows, one['title'], now[key], lambda value, key=key: choose(key, value))
             elif kind_of == 'apps':
                 self.applications(rows, one['title'], now[key], lambda value, key=key: choose(key, value),
-                                  crates=kind.name == 'crates')
+                                  crates=kind.name == 'crates', hidden=now.get('hidden') or (),
+                                  hide=lambda value: choose('hidden', value))
             else:
                 self.lookup(rows, one, now[key], lambda value, key=key: choose(key, value))
         if kind.name == 'crates':
@@ -559,14 +560,18 @@ class Screen:
             line.pack_start(entry, False, False, 0)
             rows.pack_start(line, False, False, 0)
 
-    def applications(self, rows, title, now, chosen, crates=False):
+    def applications(self, rows, title, now, chosen, crates=False, hidden=(), hide=None):
         """The programs in the widget, and under them every program there is: a click adds it, typing makes the list shorter.
         For crates, the apps of the crate app window instead."""
         from .feeds import application, usual_applications, crate_apps, crate_add
         if crates:
             # The boxed apps first, then every installed program that is not boxed yet; a program is put in the box on click.
             boxed = crate_apps()
-            picked = [one['name'] for one in boxed] if now is None else list(now)
+            everyone = [one['name'] for one in boxed]
+            off = set(hidden or ())
+            # Shown: the chosen ones, plus every crate app not taken off the widget (a new app shows at once)
+            picked = [name for name in everyone if name not in off] if now is None else \
+                list(now) + [name for name in everyone if name not in now and name not in off]
             labels = {one['name']: one['label'] for one in boxed}
             boxed_labels = {one['label'].lower() for one in boxed}
             everything = [(one['label'], one['name'], one['icon']) for one in sorted(boxed, key=lambda one: one['label'].lower())]
@@ -624,6 +629,7 @@ class Screen:
             found.show_all()
 
         def change(name, more):
+            """Shown apps are `picked`; the crate apps not shown go into `hidden`, so a new crate app still appears."""
             if crates and more and name.startswith('/'):          # an installed program or a file: put it in crate first
                 made = crate_add(name)
                 if not made:
@@ -637,6 +643,8 @@ class Screen:
             elif not more and name in picked:
                 picked.remove(name)
             chosen(list(picked))
+            if crates and hide is not None:
+                hide(sorted(set(everyone) - set(picked)))
 
             def after():                    # not while the button that was pressed is still at it
                 search.set_text('')

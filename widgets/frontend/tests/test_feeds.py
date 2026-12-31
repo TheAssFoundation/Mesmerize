@@ -63,9 +63,9 @@ class Feeds(unittest.TestCase):
             def shown(**settings):
                 return [one['id'] for one in feeds.Crates(Server(self.folder, 'crates', **settings)).value()['crates-1']]
             self.assertEqual(shown(), ['a', 'b'])
-            self.assertEqual(shown(apps=[]), [])
-            self.assertEqual(shown(apps=['c']), [])          # not a crate app: nothing shown
-            self.assertEqual(shown(apps=['b']), ['b'])
+            self.assertEqual(shown(apps=[], hidden=['a', 'b']), [])   # every crate app taken off: nothing shown
+            self.assertEqual(shown(apps=['c'], hidden=['a', 'b']), [])  # not a crate app: nothing shown
+            self.assertEqual(shown(apps=['b'], hidden=['a']), ['b'])
         layout = Server(self.folder, 'crates').layout
         layout.set(layout.widgets[0], 'apps', [])
 
@@ -81,6 +81,16 @@ class Feeds(unittest.TestCase):
             on = feeds.Crates(Server(self.folder, 'crates')).value()['crates-1']
             off = feeds.Crates(Server(self.folder, 'crates', names=False)).value()['crates-1']
         self.assertEqual((on[0]['names'], off[0]['names']), (True, False))
+
+    def test_a_new_crate_app_shows_unless_taken_off(self):
+        boxed = [{'name': 'a', 'label': 'A', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/a'], 'running': 0},
+                 {'name': 'new', 'label': 'New', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/n'], 'running': 0}]
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
+            def shown(**settings):
+                return [one['id'] for one in feeds.Crates(Server(self.folder, 'crates', **settings)).value()['crates-1']]
+            self.assertEqual(shown(apps=['a']), ['a', 'new'])               # dropped in after the list was made: shows
+            self.assertEqual(shown(apps=['a'], hidden=['new']), ['a'])      # taken off: stays off
+            self.assertEqual(shown(hidden=['a']), ['new'])                  # no list yet: all but the hidden ones
 
     def test_crate_add_returns_the_name_crate_app_printed(self):
         done = mock.Mock(returncode=0, stdout='brave-browser\n')
