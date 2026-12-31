@@ -419,7 +419,8 @@ class Screen:
             elif kind_of == 'outputs':
                 self.outputs(rows, one['title'], now[key], lambda value, key=key: choose(key, value))
             elif kind_of == 'apps':
-                self.applications(rows, one['title'], now[key], lambda value, key=key: choose(key, value))
+                self.applications(rows, one['title'], now[key], lambda value, key=key: choose(key, value),
+                                  crates=kind.name == 'crates')
             else:
                 self.lookup(rows, one, now[key], lambda value, key=key: choose(key, value))
         if len(editor.screens) > 1:
@@ -515,14 +516,24 @@ class Screen:
             line.pack_start(entry, False, False, 0)
             rows.pack_start(line, False, False, 0)
 
-    def applications(self, rows, title, now, chosen):
-        """The programs in the widget, and under them every program there is: a click adds it, typing makes the list shorter."""
-        from .feeds import application, usual_applications
-        picked, line, found = usual_applications() if now is None else list(now), box(spacing=4), box(spacing=4)
+    def applications(self, rows, title, now, chosen, crates=False):
+        """The programs in the widget, and under them every program there is: a click adds it, typing makes the list shorter.
+        For crates, the apps of the crate app window instead."""
+        from .feeds import application, usual_applications, crate_apps
+        if crates:
+            boxed = crate_apps()
+            picked = [one['name'] for one in boxed] if now is None else list(now)
+            labels = {one['name']: one['label'] for one in boxed}
+            everything = [(one['label'], one['name'], one['icon']) for one in sorted(boxed, key=lambda one: one['label'].lower())]
+            icons = {name: Gio.FileIcon.new(Gio.File.new_for_path(icon)) if icon.startswith('/') else Gio.ThemedIcon.new(icon or 'application-x-executable')
+                     for _title, name, icon in everything}
+        else:
+            picked = usual_applications() if now is None else list(now)
+            everything = [(one.get_display_name(), one.get_id(), one.get_icon())
+                          for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and one.get_id()]
+            icons = {name: icon for _title, name, icon in everything}
+        line, found = box(spacing=4), box(spacing=4)
         search = Gtk.Entry(placeholder_text='Type to search', primary_icon_name='system-search-symbolic')
-        everything = [(one.get_display_name(), one.get_id(), one.get_icon())
-                      for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and one.get_id()]
-        icons = {name: icon for _title, name, icon in everything}
         size = round(24 * self.editor.text)
 
         def row(words, name):
@@ -541,7 +552,7 @@ class Screen:
         def show():
             clear(line)
             for name in picked:
-                about = application(name)
+                about = {'name': labels[name]} if crates and name in labels else (None if crates else application(name))
                 if about:
                     inside = row(about['name'], name)
                     inside.pack_end(button('Remove', lambda name=name: change(name, False), 'choice', height=30), False, False, 0)

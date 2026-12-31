@@ -148,3 +148,9 @@ tooltip label { padding: 4px 8px; font-size: 18px; }
 tooltip label, .tray menu label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 .tray menuitem { padding: 6px 10px; border-radius: 8px; }
 .tray menuitem:hover { background-color: rgba(255, 255, 255, 0.18); }
+
+// crates: each app's Internet switch under its tile; an app with Internet off is drawn a little quieter
+.net { padding: 0 6px; border-radius: 6px; min-height: 18px; }
+.net-on { color: #8fd694; }
+.net-off { color: rgba(255, 255, 255, 0.45); }
+.crate-off .app-icon { opacity: 0.55; }

@@ -475,6 +475,20 @@ def bwrap_argv(net, program, dbus="off", home="private", userns="off", folders=(
     return argv + ["--"] + list(program), [r]
 
 
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "mesmerize/crate"
+
+
+def box_pid(name):
+    """The pid of this app's box (bwrap) if it is running now, else None. Written by `crate run` when the box starts and
+    removed when it ends. The pid is checked to be a bwrap box before it counts, so a reused pid does not count."""
+    try:
+        pid = int((STATE / f"{name}.pid").read_text().strip())
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    return pid if cmd and os.path.basename(cmd[0]) == b"bwrap" and b"--die-with-parent" in cmd else None
+
+
 def list_apps(as_json):
     """The apps in the app window: settings, whether approved, whether running. Read-only."""
     rows = []
@@ -493,7 +507,7 @@ def list_apps(as_json):
         rows.append({"name": p.stem, "label": cur["label"] or p.stem, "icon": cur["icon"], "command": cur["command"],
                      "net": cur["net"], "dbus": cur["dbus"], "home": cur["home"], "userns": cur["userns"],
                      "mem": cur["mem"], "cpu": cur["cpu"], "tasks": cur["tasks"], "folders": cur["folders"],
-                     "approved": approved, "running": len(running_instances(cur["command"]))})
+                     "approved": approved, "running": 1 if box_pid(p.stem) else 0})
     if as_json:
         print(json.dumps(rows, indent=1))
     else:
@@ -706,16 +720,26 @@ def main(argv):
             return 1
     print(f"crate: {name} with {describe(cur)}", file=sys.stderr)
     child = subprocess.Popen(cmd, pass_fds=fds)
+    STATE.mkdir(parents=True, exist_ok=True)
+    pid_file = STATE / f"{name}.pid"
+    pid_file.write_text(f"{child.pid}\n")
     try:
-        child.wait(timeout=4)
-    except subprocess.TimeoutExpired:
-        return child.wait()  # still running after 4 s: it is the boxed copy, keep following it
-    # it ended at once: most likely it handed over to a copy that is still running outside the box
-    others = [p for p in running_instances(prog) if p != child.pid]
-    print(f"crate: {name} ended within 4 s (exit {child.returncode})"
-          + (f"; a copy is still running outside the box (pids {others}). Stop it and start again." if others else ""),
-          file=sys.stderr)
-    return child.returncode
+        try:
+            child.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            return child.wait()  # still running after 4 s: it is the boxed copy, keep following it
+        # it ended at once: most likely it handed over to a copy that is still running outside the box
+        others = [p for p in running_instances(prog) if p != child.pid]
+        print(f"crate: {name} ended within 4 s (exit {child.returncode})"
+              + (f"; a copy is still running outside the box (pids {others}). Stop it and start again." if others else ""),
+              file=sys.stderr)
+        return child.returncode
+    finally:
+        try:
+            if pid_file.read_text().strip() == str(child.pid):
+                pid_file.unlink()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

@@ -89,11 +89,12 @@
       "title": "Drives", "about": "How full they are; a click opens one",
       "icon": "drive-harddisk-symbolic", "size": [300, 200], "min": [260, 190]
     },
-    "shortcuts": {
-      "title": "Shortcuts", "about": "Programs you pick, one click away",
-      "icon": "view-app-grid-symbolic", "size": [40, 110], "min": [32, 98], "each": ["apps", 72, 4],
+    "crates": {
+      "title": "Crates", "about": "Your apps in boxes, one click away, with Internet on or off",
+      "icon": "security-high-symbolic", "size": [40, 140], "min": [32, 126],
+      "each": ["apps", 84, 4],
       "settings": [
-        {"key": "apps", "title": "Programs", "type": "apps", "default": null},
+        {"key": "apps", "title": "Apps in boxes", "type": "apps", "default": null},
         {"key": "names", "title": "Names", "type": "switch", "default": true}
       ]
     },

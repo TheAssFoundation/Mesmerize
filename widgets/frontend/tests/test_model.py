@@ -255,7 +255,7 @@ class Places(unittest.TestCase):
         layout.hold(layout.widgets[0])
         self.assertEqual((layout.widgets[0].w, layout.widgets[0].h), (400, 500))
 
-    def test_more_shortcuts_take_more_room(self):
+    def test_more_crates_take_more_room(self):
         data = {'version': 1, 'widgets': {'keys': {'size': [40, 100], 'min': [30, 90], 'each': ['apps', 70, 4], 'settings': [
             {'key': 'apps', 'title': 'Programs', 'type': 'apps', 'default': []}]}}}
         layout = Layout('x', Catalog.from_data(data, 'x'), [])

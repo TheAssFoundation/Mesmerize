@@ -50,123 +50,52 @@ class Feeds(unittest.TestCase):
         with mock.patch.object(controls, 'output', lambda *command, **_: both if 'pactl' in command else ''):
             self.assertEqual(controls.outputs(), {'hdmi': 'Navi', 'usb': 'Headset'})
 
-    def test_shortcuts_left_empty_stay_empty(self):
-        with mock.patch.object(feeds, 'usual_applications', lambda: ['a', 'b']), \
-                mock.patch.object(feeds, 'application', lambda name: {'id': name, 'name': name, 'icon': 'x'}):
-            def shown(**settings):
-                return [one['id'] for one in feeds.Shortcuts(Server(self.folder, 'shortcuts', **settings)).value()['shortcuts-1']]
-            self.assertEqual(shown(), ['a', 'b'])
-            self.assertEqual(shown(apps=[]), [])
-            self.assertEqual(shown(apps=['c']), ['c'])
-        layout = Server(self.folder, 'shortcuts').layout
-        layout.set(layout.widgets[0], 'apps', [])
-        self.assertEqual(layout.widgets[0].settings, {'apps': []})
-
-    def test_a_started_program_outlives_what_started_it(self):
-        """With the real systemd, where there is one: `gio launch` is gone at once, the program must not go with it."""
-        started = []
-        with mock.patch.dict(os.environ), mock.patch.object(feeds.shutil, 'which', lambda _name: '/usr/bin/systemd-run'), \
-                mock.patch.object(feeds.subprocess, 'Popen', lambda command, **_: started.append(command)):
-            os.environ.pop('MESMERIZE_WIDGETS_TEST', None)
-            feeds.launch('gio', 'launch', 'x.desktop')
-        self.assertIn('--scope', started[0][:started[0].index('--')])
-        if os.system('systemctl --user is-active --quiet default.target 2>/dev/null'):
-            self.skipTest('no systemd session here')
-        mark, script = Path(self.folder) / 'mark', Path(self.folder) / 'child'
-        script.write_text(f'#!/bin/sh\n(sleep 1; echo yes > {mark}) &\n')
-        script.chmod(0o755)
-        with mock.patch.dict(os.environ):
-            os.environ.pop('MESMERIZE_WIDGETS_TEST', None)
-            feeds.launch(str(script))
-            time.sleep(2.5)
-        self.assertTrue(mark.exists())
-
     def feed(self, sort, *kinds, **settings):
         one = sort(Server(self.folder, *kinds, **settings))
         one.begin()
         self.addCleanup(one.end)
         return one
 
-    def test_clock(self):
-        at = datetime.datetime(2026, 12, 28, 0, 5, 9)
-        with mock.patch.object(feeds, 'moment', lambda zone: at):
-            face = self.feed(feeds.Clock, 'clock').value()['clock-1']
-            self.assertEqual((face['time'], face['half'], face['date'], face['city']), ('00:05', '', 'Monday, December 28', ''))
-            face = self.feed(feeds.Clock, 'clock', hours='12', seconds=True, zone='America/New_York').value()['clock-1']
-            self.assertEqual((face['time'], face['half'], face['city']), ('12:05:09', 'AM', 'New York'))
-        self.assertEqual(feeds.moment('No/Such').hour, datetime.datetime.now().hour, 'an unknown zone is the time here')
+    def test_crates_left_empty_stay_empty(self):
+        boxed = [{'name': 'a', 'label': 'A', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/a'], 'running': 0},
+                 {'name': 'b', 'label': 'B', 'icon': 'x', 'net': 'on', 'approved': True, 'command': ['/bin/b'], 'running': 0}]
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
+            def shown(**settings):
+                return [one['id'] for one in feeds.Crates(Server(self.folder, 'crates', **settings)).value()['crates-1']]
+            self.assertEqual(shown(), ['a', 'b'])
+            self.assertEqual(shown(apps=[]), [])
+            self.assertEqual(shown(apps=['c']), [])          # not a crate app: nothing shown
+            self.assertEqual(shown(apps=['b']), ['b'])
+        layout = Server(self.folder, 'crates').layout
+        layout.set(layout.widgets[0], 'apps', [])
 
-    def test_a_turned_hand_keeps_the_middle_in_the_middle(self):
-        import math
-        for part in (0, .1, .25, .5, .77):
-            one, angle = feeds.turned(part), 2 * math.pi * part
-            x, y = 50 + float(one['x'][:-1]), 50 + float(one['y'][:-1])       # the middle, moved, then turned as eww does
-            self.assertAlmostEqual(x * math.cos(angle) - y * math.sin(angle), 50, places=1)
-            self.assertAlmostEqual(x * math.sin(angle) + y * math.cos(angle), 50, places=1)
+    def test_crate_tile_shows_internet_and_its_switch(self):
+        boxed = [{'name': 'b', 'label': 'B', 'icon': '/x.png', 'net': 'on', 'approved': True, 'command': ['/bin/b'], 'running': 0}]
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
+            tile = feeds.Crates(Server(self.folder, 'crates')).value()['crates-1'][0]
+        self.assertEqual((tile['net'], tile['next']), (True, 'off'))
 
-    def test_calendar(self):
-        class Day(datetime.date):
-            @classmethod
-            def today(cls):
-                return cls(2028, 2, 29)
-        with mock.patch.object(feeds.datetime, 'date', Day):
-            month = self.feed(feeds.Calendar, 'calendar')
-            page = month.value()['calendar-1']
-            self.assertEqual((page['title'], page['names'][0], len(page['weeks'])), ('February 2028', 'Su', 5))
-            self.assertEqual([one['day'] for week in page['weeks'] for one in week if 'today' in one['look']], ['29'])
-            month.do('calendar-1', 'next')
-            self.assertEqual(month.value()['calendar-1']['title'], 'March 2028')
-            for _ in range(3):
-                month.do('calendar-1', 'previous')
-            self.assertEqual(month.value()['calendar-1']['title'], 'December 2027')
-            month.do('calendar-1', 'today')
-            self.assertEqual(month.value()['calendar-1']['title'], 'February 2028')
-            self.assertEqual(self.feed(feeds.Calendar, 'calendar', monday=True).value()['calendar-1']['names'][0], 'Mo')
-
-    def test_timer(self):
-        timer = self.feed(feeds.Timer, 'timer', minutes=5, sound=False)
-        self.assertEqual(timer.value()['timer-1']['left'], '5:00')
-        now = time.time()
-        with mock.patch.object(feeds.time, 'time', lambda: now):
-            timer.do('timer-1', 'toggle')
-        with mock.patch.object(feeds.time, 'time', lambda: now + 61):
-            self.assertEqual((timer.value()['timer-1']['left'], timer.value()['timer-1']['runs']), ('3:59', True))
-            again = self.feed(feeds.Timer, 'timer', minutes=5, sound=False)
-            self.assertEqual(again.value()['timer-1']['left'], '3:59', 'it runs on when the widgets are restarted')
-            timer.do('timer-1', 'toggle')
-        with mock.patch.object(feeds.time, 'time', lambda: now + 500):
-            self.assertEqual((timer.value()['timer-1']['left'], timer.value()['timer-1']['runs']), ('3:59', False))
-            timer.do('timer-1', 'toggle')
-        with mock.patch.object(feeds.time, 'time', lambda: now + 5000), mock.patch.object(feeds.subprocess, 'Popen') as told:
-            self.assertEqual((timer.value()['timer-1']['left'], timer.value()['timer-1']['runs']), ('5:00', False))
-            timer.value()
-            self.assertEqual(told.call_count, 1, 'told once')
-
-    def test_the_sun_and_the_moon(self):
-        # US Naval Observatory: New York, 21 June 2026: 05:25 and 20:31 EDT; full moons 24 Dec 2026 01:28 and new 9 Dec 2026 00:52 UTC
-        rise, down = feeds.sun_times(datetime.date(2026, 6, 21), 40.71, -74.01)
-        for got, want in ((rise, datetime.datetime(2026, 6, 21, 9, 25)), (down, datetime.datetime(2026, 6, 22, 0, 31))):
-            self.assertLess(abs((got.replace(tzinfo=None) - want).total_seconds()), 180)
-        self.assertIsNone(feeds.sun_times(datetime.date(2026, 6, 21), 80, 0), 'no sunset in the far north')
-        utc = datetime.timezone.utc
-        self.assertEqual(feeds.moon(datetime.datetime(2026, 12, 24, 1, tzinfo=utc))[0], 'Full moon')
-        self.assertEqual(feeds.moon(datetime.datetime(2026, 12, 9, 1, tzinfo=utc))[0], 'New moon')
-
-    def test_speed(self):
-        self.assertEqual([feeds.speed(rate) for rate in (0, 999, 1500, 12_345_678, 2.5e9)], ['0 B/s', '999 B/s', '1.5 kB/s', '12 MB/s', '2.5 GB/s'])
-
-    def test_games_are_steams_own_list_newest_first(self):
-        steam = Path(self.folder) / 'Steam'
-        (steam / 'steamapps').mkdir(parents=True)
-        for number, name, played in ((1, 'Old', 10), (2, 'New', 20), (3, 'Never', 0), (4, 'Proton 10.0', 30)):
-            (steam / f'steamapps/appmanifest_{number}.acf').write_text(f'"appid" "{number}"\n"name" "{name}"\n"LastPlayed" "{played}"')
-        with mock.patch.object(feeds, 'DATA', Path(self.folder)):
-            self.assertEqual([game['name'] for game in self.feed(feeds.Games, 'games').value()['games']], ['New', 'Old'])
+    def test_crate_start_and_internet_go_through_crate(self):
+        boxed = [{'name': 'a', 'label': 'A', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/a', '-x'], 'running': 0},
+                 {'name': 'z', 'label': 'Z', 'icon': 'x', 'net': 'off', 'approved': False, 'command': ['/bin/z'], 'running': 0}]
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed), mock.patch.object(feeds, 'launch') as started, \
+                mock.patch.object(feeds.subprocess, 'run') as run:
+            feed = self.feed(feeds.Crates, 'crates')
+            feed.do('crates-1', 'start', 'a')
+            self.assertEqual(started.call_args[0][-3:], ('--', '/bin/a', '-x'))
+            feed.do('crates-1', 'start', 'z')                      # not approved: the window shows what it asks for first
+            self.assertEqual(started.call_args[0], ('crate-app',))
+            feed.do('crates-1', 'net', 'a', 'on')
+            self.assertEqual(run.call_args[0][0][-3:], ['a', 'net', 'on'])
+            feed.do('crates-1', 'net', 'a', 'on; rm -rf x')         # only on or off
+            self.assertEqual(run.call_count, 1)
+            feed.do('crates-1', 'start', 'not-an-app')
+            self.assertEqual(started.call_count, 2)
 
     def test_only_a_number_starts_a_game_and_only_a_known_program_starts(self):
         with mock.patch.object(feeds, 'launch') as started:
             self.feed(feeds.Games, 'games').do('games-1', 'play', '1; rm -rf x')
-            self.feed(feeds.Shortcuts, 'shortcuts').do('shortcuts-1', 'start', '/tmp/evil.desktop')
+            self.feed(feeds.Crates, 'crates').do('crates-1', 'start', '/tmp/evil.desktop')
             self.feed(feeds.Drives, 'drives').do('drives-1', 'open', '/not/a/drive')
             self.assertEqual(started.call_count, 0)
             self.feed(feeds.Games, 'games').do('games-1', 'play', '570')

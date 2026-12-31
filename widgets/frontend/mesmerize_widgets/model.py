@@ -20,6 +20,7 @@ GAP = 16                # widgets side by side leave this much between them
 FONT = 16               # the size of text all other sizes in eww.scss are counted from, at a widget's normal size
 SMALLEST = 14        # pixels: the smallest text in a widget at that size (0.875em in eww.scss)
 ANCHORS = ('top left', 'top right', 'bottom left', 'bottom right')
+KIND_ALIASES = {'shortcuts': 'crates'}   # older layout files: the shortcuts widget is called crates now
 RESIZE = ('both', 'width', 'height', 'none')
 
 
@@ -189,6 +190,8 @@ class Layout:
         if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('widgets'), list):
             raise Problem(f'{path}: "version" must be 1 and "widgets" a list')
         for entry in data['widgets']:
+            if isinstance(entry, dict) and entry.get('kind') in KIND_ALIASES:      # the shortcuts widget is now crates
+                entry['kind'] = KIND_ALIASES[entry['kind']]
             name = entry.get('id') if isinstance(entry, dict) else None
             if not isinstance(name, str) or not name or not isinstance(entry.get('kind'), str):
                 raise Problem(f'{path}: every widget needs an "id" and a "kind", this one does not: {entry!r}')

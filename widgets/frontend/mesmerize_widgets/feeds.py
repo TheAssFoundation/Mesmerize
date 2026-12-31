@@ -867,20 +867,49 @@ def picture_css(name):
     return f"-gtk-icontheme('{re.sub('[^A-Za-z0-9._+-]', '', name)}')"
 
 
-class Shortcuts(Feed):
-    name, kinds, every = 'shortcuts', ('shortcuts',), 60
+CRATE = os.environ.get('MESMERIZE_CRATE') or shutil.which('crate') or '/usr/local/bin/crate'
+
+
+def crate_apps():
+    """The apps of the crate app window, as the crate command lists them (settings and state only; nothing is started)."""
+    try:
+        done = subprocess.run([CRATE, 'apps', '--json'], capture_output=True, text=True, timeout=20)
+        return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+class Crates(Feed):
+    """Your apps in boxes (crate), one click away. A tile shows whether its Internet is on, and its switch turns it on or
+    off; a running app restarts with the new setting. An approved app starts in its box. An app that is not approved yet
+    opens the crate app window, where what it asks for is shown first."""
+    name, kinds, every = 'crates', ('crates',), 20
 
     def value(self):
+        boxed = {one['name']: one for one in crate_apps()}
         shown = {}
         for name, chosen in self.mine():
-            apps = chosen.get('apps')
-            apps = usual_applications() if apps is None else apps       # an empty list is somebody's choice, too
-            shown[name] = [{**one, 'css': picture_css(one['icon'])} for one in map(application, apps) if one][:8]
+            picks = chosen.get('apps')
+            names = list(boxed) if picks is None else [one for one in picks if one in boxed]   # None: all of them
+            shown[name] = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
+                            'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on'}
+                           for one in names][:8]
         return shown
 
     def do(self, name, what, *rest):
-        if what == 'start' and rest and application(rest[0]):
-            launch('gio', 'launch', Gio.DesktopAppInfo.new(rest[0]).get_filename())
+        boxed = {one['name']: one for one in crate_apps()}
+        if not rest or rest[0] not in boxed:
+            return
+        app = boxed[rest[0]]
+        if what == 'start':
+            if app['approved']:
+                launch(CRATE, 'run', '--id', app['name'], '--', *app['command'])
+            else:
+                launch('crate-app')
+        elif what == 'net' and len(rest) > 1 and rest[1] in ('on', 'off'):
+            subprocess.run([CRATE, 'set', app['name'], 'net', rest[1]], capture_output=True, timeout=20)
+            if app['running'] and app['approved']:
+                launch(CRATE, 'run', '--id', app['name'], '--', *app['command'])   # the running copy is replaced
 
 
 class Games(Feed):
@@ -921,7 +950,7 @@ class Games(Feed):
 
 def feeds():
     from .controls import Controls
-    return (Settings, Clock, Calendar, Timer, Weather, Sky, System, Traffic, Drives, Music, Wallpaper, Photo, Shortcuts, Games, Controls)
+    return (Settings, Clock, Calendar, Timer, Weather, Sky, System, Traffic, Drives, Music, Wallpaper, Photo, Crates, Games, Controls)
 
 
 class Server:

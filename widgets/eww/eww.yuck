@@ -14,7 +14,7 @@
 (deflisten music :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub music")
 (deflisten film :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub wallpaper")
 (deflisten photo :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub photo")
-(deflisten shortcuts :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub shortcuts")
+(deflisten crates :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub crates")
 (deflisten games :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub games")
 (deflisten controls :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub controls")
 
@@ -235,16 +235,21 @@
             (centerbox (label :class "small" :halign "start" :limit-width 18 :text {drive.name}) (label) (label :class "tiny" :halign "end" :text {drive.more}))
             (meter :part {drive.part})))))))
 
-(defwindow shortcuts [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
-  :geometry (geometry :x "40px" :y "40px" :width "300px" :height "100px" :anchor "top right")
-  (card :id id :kind "shortcuts"
-    (label :class "quiet" :wrap true :visible {arraylength(shortcuts[id] ?: "[]") == 0} :text "Empty. Its programs are in its settings.")
-    (box :space-evenly true :visible {arraylength(shortcuts[id] ?: "[]") > 0}
-      (for app in {shortcuts[id] ?: "[]"}
-        (button :class "app" :timeout "2s" :tooltip {app.name} :onclick "\"$MESMERIZE_WIDGETS_FEED\" do shortcuts ${id} start '${app.id}'"
-          (box :orientation "v" :space-evenly false
-            (box :class "app-icon" :halign "center" :style "background-image: ${app.css};")
-            (label :class "tiny" :visible {set[id]?.names ?: true} :limit-width 11 :text {replace(app.name, "^Mesmerize ", "")})))))))
+(defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
+  :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
+  (card :id id :kind "crates"
+    (label :class "quiet" :wrap true :visible {arraylength(crates[id] ?: "[]") == 0} :text "Empty. Its apps are chosen in its settings.")
+    (box :space-evenly true :visible {arraylength(crates[id] ?: "[]") > 0}
+      (for app in {crates[id] ?: "[]"}
+        (box :orientation "v" :space-evenly false :class {app.net ? "crate crate-on" : "crate crate-off"}
+          (button :class "app" :timeout "2s" :tooltip {app.name} :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} start '${app.id}'"
+            (box :orientation "v" :space-evenly false
+              (box :class "app-icon" :halign "center" :style "background-image: ${app.css};")
+              (label :class "tiny" :visible {set[id]?.names ?: true} :limit-width 11 :text {replace(app.name, "^Mesmerize ", "")})))
+          (button :class {app.net ? "net net-on" : "net net-off"} :timeout "2s"
+                  :tooltip {app.net ? "Internet is on. Click to turn it off; a running app restarts." : "Internet is off. Click to turn it on; a running app restarts."}
+                  :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} net '${app.id}' ${app.next}"
+            (label :class "tiny" :text {app.net ? "Internet on" : "Internet off"})))))))
 
 (defwindow games [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "380px" :height "190px" :anchor "top right")
