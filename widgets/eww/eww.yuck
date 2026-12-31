@@ -238,17 +238,17 @@
 (defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
   (card :id id :kind "crates"
-    (box :class "drop-hint" :orientation "v" :space-evenly false :halign "center" :valign "center" :visible {arraylength(crates[id].apps ?: "[]") == 0}
+    (box :class "drop-hint" :orientation "v" :space-evenly false :halign "center" :valign "center" :visible {arraylength(crates[id] ?: "[]") == 0}
       (box :class "drop-folder")
       (label :class "quiet" :wrap true :text "Drop a program or a .desktop file here, or use Settings"))
     (box :space-evenly false
-      (box :space-evenly true :hexpand true :visible {arraylength(crates[id].apps ?: "[]") > 0}
-        (for app in {crates[id].apps ?: "[]"}
+      (box :space-evenly true :hexpand true :visible {arraylength(crates[id] ?: "[]") > 0}
+        (for app in {crates[id] ?: "[]"}
           (box :orientation "v" :space-evenly false :class {app.net ? "crate crate-on" : "crate crate-off"}
             (button :class "app" :timeout "2s" :tooltip {app.name} :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} start '${app.id}'"
               (box :orientation "v" :space-evenly false
                 (box :class "app-icon" :halign "center" :style "background-image: ${app.css};")
-                (label :class "tiny" :visible {crates[id].names ?: true} :limit-width 11 :text {replace(app.name, "^Mesmerize ", "")})))
+                (label :class "tiny" :visible {app.names ?: true} :limit-width 11 :text {replace(app.name, "^Mesmerize ", "")})))
             (button :class {app.net ? "net net-on" : "net net-off"} :timeout "2s"
                     :tooltip {app.net ? "Internet is on. Click to turn it off; a running app restarts." : "Internet is off. Click to turn it on; a running app restarts."}
                     :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} net '${app.id}' ${app.next}"

@@ -61,7 +61,7 @@ class Feeds(unittest.TestCase):
                  {'name': 'b', 'label': 'B', 'icon': 'x', 'net': 'on', 'approved': True, 'command': ['/bin/b'], 'running': 0}]
         with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
             def shown(**settings):
-                return [one['id'] for one in feeds.Crates(Server(self.folder, 'crates', **settings)).value()['crates-1']['apps']]
+                return [one['id'] for one in feeds.Crates(Server(self.folder, 'crates', **settings)).value()['crates-1']]
             self.assertEqual(shown(), ['a', 'b'])
             self.assertEqual(shown(apps=[]), [])
             self.assertEqual(shown(apps=['c']), [])          # not a crate app: nothing shown
@@ -72,7 +72,7 @@ class Feeds(unittest.TestCase):
     def test_crate_tile_shows_internet_and_its_switch(self):
         boxed = [{'name': 'b', 'label': 'B', 'icon': '/x.png', 'net': 'on', 'approved': True, 'command': ['/bin/b'], 'running': 0}]
         with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
-            tile = feeds.Crates(Server(self.folder, 'crates')).value()['crates-1']['apps'][0]
+            tile = feeds.Crates(Server(self.folder, 'crates')).value()['crates-1'][0]
         self.assertEqual((tile['net'], tile['next']), (True, 'off'))
 
     def test_crate_names_switch_reaches_the_tile(self):
@@ -80,7 +80,7 @@ class Feeds(unittest.TestCase):
         with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
             on = feeds.Crates(Server(self.folder, 'crates')).value()['crates-1']
             off = feeds.Crates(Server(self.folder, 'crates', names=False)).value()['crates-1']
-        self.assertEqual((on['names'], off['names']), (True, False))
+        self.assertEqual((on[0]['names'], off[0]['names']), (True, False))
 
     def test_crate_add_returns_the_name_crate_app_printed(self):
         done = mock.Mock(returncode=0, stdout='brave-browser\n')
