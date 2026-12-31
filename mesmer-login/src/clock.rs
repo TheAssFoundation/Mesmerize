@@ -23,7 +23,7 @@ use smithay_client_toolkit::{
 };
 use std::{
     ffi::{CString, OsStr, OsString},
-    os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    os::{fd::AsRawFd, unix::ffi::OsStrExt, unix::net::UnixDatagram},
     path::PathBuf,
     process::Command,
     time::{Duration, SystemTime},
@@ -96,6 +96,16 @@ enum Shape {
     Placed(u32, u32, i32, i32),
 }
 
+/// The box of a widget being dragged, as Mesmer Widgets sends it: its distances from the top left corner.
+#[derive(Clone, Debug, PartialEq)]
+struct Live {
+    display: String,
+    left: f64,
+    top: f64,
+    w: f64,
+    h: f64,
+}
+
 struct Face {
     output: wl_output::WlOutput,
     /// Which screen this is, in the order they came: the number a layout file may use for it.
@@ -130,6 +140,10 @@ struct Clock {
     stamp: Option<SystemTime>,
     /// The time zone this process was started with, to come back to when a widget has none.
     zone: Option<OsString>,
+    /// The socket Mesmer Widgets sends drags and changes over (see `receive`).
+    line: Option<UnixDatagram>,
+    /// The box a drag said last. Until the layout file is read again, the clock is drawn there.
+    live: Option<Live>,
 }
 
 /// The layout file: the one the desktop's widgets keep, in the config folder that applies here.
@@ -279,6 +293,22 @@ fn alive<T>(result: Result<T, wayland_client::backend::WaylandError>) -> Result<
     }
 }
 
+/// The socket Mesmer Widgets tells drags over: in its runtime folder, the same as the widgets' own (desk.runtime).
+fn bind_line() -> Option<UnixDatagram> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(format!("/tmp/mesmerize-widgets-{}", unsafe { libc::getuid() })),
+    };
+    let folder = base.join("mesmerize-widgets");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).ok()?;
+    let path = folder.join("mesmerize-clock.sock");
+    let _ = std::fs::remove_file(&path);
+    let line = UnixDatagram::bind(&path).ok()?;
+    line.set_nonblocking(true).ok()?;
+    Some(line)
+}
+
 pub fn run() -> Result<(), String> {
     let conn = crate::connect(Duration::from_secs(20)).ok_or("no compositor")?;
     let (globals, mut queue) = registry_queue_init::<Clock>(&conn).map_err(|e| e.to_string())?;
@@ -301,6 +331,8 @@ pub fn run() -> Result<(), String> {
         panel: panel_look(),
         stamp: stamp(),
         zone: std::env::var_os("TZ"),
+        line: bind_line(),
+        live: None,
     };
     loop {
         let changed = stamp();
@@ -325,10 +357,17 @@ pub fn run() -> Result<(), String> {
         }
         if let Some(guard) = queue.prepare_read() {
             // Not longer than a tick: the layout file is looked at, and the clock may be set or the computer may have slept.
-            let mut fd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            let ready = unsafe { libc::poll(&mut fd, 1, wait.min(TICK).as_millis() as i32) };
-            if ready > 0 && !alive(guard.read())? {
+            // A drag from Mesmer Widgets wakes it at once, through the socket.
+            let mut fds = [
+                libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: clock.line.as_ref().map_or(-1, |line| line.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            ];
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait.min(TICK).as_millis() as i32) };
+            if ready > 0 && fds[0].revents != 0 && !alive(guard.read())? {
                 return Ok(());
+            }
+            if ready > 0 {
+                clock.receive();
             }
         }
         queue.dispatch_pending(&mut clock).map_err(|e| e.to_string())?;
@@ -337,7 +376,6 @@ pub fn run() -> Result<(), String> {
 
 impl Clock {
     fn draw(&mut self, i: usize, time: &str, line: &str) {
-        let Some(font) = digits::Font2::new(&self.font, self.index) else { return };
         let face = &mut self.faces[i];
         let (true, Some(scale)) = (face.configured, face.scale) else { return };
         let (time, line) = if face.hidden { ("", "") } else { (time, line) };
@@ -345,6 +383,8 @@ impl Clock {
         if face.shown.as_ref() == Some(&state) || face.size.0 == 0 || face.size.1 == 0 {
             return;
         }
+        // the font is parsed only when something is drawn: a move of the surface must not parse it again
+        let Some(font) = digits::Font2::new(&self.font, self.index) else { return };
         let pixels = |v: u32| ((u64::from(v) * u64::from(scale) + 60) / 120).max(1) as usize;
         let (w, h) = (pixels(face.size.0), pixels(face.size.1));
         let size = (h as f64 * SIZE / HEIGHT) as f32;
@@ -389,8 +429,13 @@ impl Clock {
                 Shape::Default(w, h, top)
             }
             Plan::Nothing => Shape::Hidden,
-            Plan::Spot(spot, _) => {
-                if !self.is_mine(spot, face) {
+            Plan::Spot(stored, _) => {
+                // while a drag is on, the box the drag says (the layout file is written only on the drop)
+                let spot = match &self.live {
+                    Some(live) => Spot { display: live.display.clone(), screen: stored.screen, top: true, left: true, x: live.left, y: live.top, w: live.w, h: live.h },
+                    None => stored.clone(),
+                };
+                if !self.is_mine(&spot, face) {
                     return Shape::Hidden;
                 }
                 let (screen_w, screen_h) = (f64::from(logical.0), f64::from(logical.1));
@@ -399,6 +444,39 @@ impl Clock {
                 let top = if spot.top { spot.y } else { screen_h - spot.y - h };
                 Shape::Placed(w as u32, h as u32, top.round() as i32, left.round() as i32)
             }
+        }
+    }
+
+    /// What Mesmer Widgets sends: a box while its widget is dragged, or `reload` after a change (the file is read again).
+    fn receive(&mut self) {
+        let mut buffer = [0u8; 4096];
+        loop {
+            let Some(line) = self.line.as_ref() else { return };
+            match line.recv(&mut buffer) {
+                Ok(n) => self.hear(&buffer[..n]),
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn hear(&mut self, bytes: &[u8]) {
+        let Ok(message) = serde_json::from_slice::<Value>(bytes) else { return };
+        if message.get("reload").is_some() {
+            self.live = None;
+            self.stamp = stamp();
+            self.plan = read_plan();
+        } else if let Some(numbers) = message.get("box").and_then(Value::as_array) {
+            let n: Vec<f64> = numbers.iter().filter_map(Value::as_f64).collect();
+            if n.len() != 4 {
+                return;
+            }
+            let display = message.get("display").and_then(Value::as_str).unwrap_or_default().to_string();
+            self.live = Some(Live { display, left: n[0], top: n[1], w: n[2].max(1.0), h: n[3].max(1.0) });
+        } else {
+            return;
+        }
+        for i in 0..self.faces.len() {
+            self.arrange(i);
         }
     }
 
@@ -429,7 +507,7 @@ impl Clock {
                 face.hidden = false;
             }
         }
-        face.shown = None;
+        // no redraw here: the drawn state is kept by size, so a move only moves the surface
         face.layer.commit();
     }
 }
