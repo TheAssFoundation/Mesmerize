@@ -879,6 +879,16 @@ def crate_apps():
         return []
 
 
+def crate_add(path):
+    """Put a program or a .desktop file in crate (crate-app --add, no window). Returns the crate name, or None."""
+    tool = shutil.which('crate-app') or str(HOME / '.local/bin/crate-app')
+    try:
+        done = subprocess.run([sys.executable, '-I', tool, '--add', path], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
 class Crates(Feed):
     """Your apps in boxes (crate), one click away. A tile shows whether its Internet is on, and its switch turns it on or
     off; a running app restarts with the new setting. An approved app starts in its box. An app that is not approved yet
@@ -891,9 +901,10 @@ class Crates(Feed):
         for name, chosen in self.mine():
             picks = chosen.get('apps')
             names = list(boxed) if picks is None else [one for one in picks if one in boxed]   # None: all of them
-            shown[name] = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
-                            'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on'}
-                           for one in names][:8]
+            apps = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
+                     'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on'}
+                    for one in names][:8]
+            shown[name] = {'apps': apps, 'names': bool(chosen.get('names', True))}
         return shown
 
     def do(self, name, what, *rest):

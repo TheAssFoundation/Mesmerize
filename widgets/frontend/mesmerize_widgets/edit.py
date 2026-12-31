@@ -246,6 +246,9 @@ class Screen:
         self.canvas.connect('button-release-event', self.on_release)
         self.canvas.connect('motion-notify-event', self.on_motion)
         self.canvas.connect('leave-notify-event', self.on_leave)
+        self.canvas.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new('text/uri-list', 0, 0)], Gdk.DragAction.COPY)
+        self.canvas.connect('drag-motion', self.on_drag_files)
+        self.canvas.connect('drag-data-received', self.on_drop_files)
         self.sheet.add(self.canvas)
         self.sheet.show_all()
 
@@ -519,14 +522,20 @@ class Screen:
     def applications(self, rows, title, now, chosen, crates=False):
         """The programs in the widget, and under them every program there is: a click adds it, typing makes the list shorter.
         For crates, the apps of the crate app window instead."""
-        from .feeds import application, usual_applications, crate_apps
+        from .feeds import application, usual_applications, crate_apps, crate_add
         if crates:
+            # The boxed apps first, then every installed program that is not boxed yet; a program is put in the box on click.
             boxed = crate_apps()
             picked = [one['name'] for one in boxed] if now is None else list(now)
             labels = {one['name']: one['label'] for one in boxed}
+            boxed_labels = {one['label'].lower() for one in boxed}
             everything = [(one['label'], one['name'], one['icon']) for one in sorted(boxed, key=lambda one: one['label'].lower())]
-            icons = {name: Gio.FileIcon.new(Gio.File.new_for_path(icon)) if icon.startswith('/') else Gio.ThemedIcon.new(icon or 'application-x-executable')
-                     for _title, name, icon in everything}
+            for info in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()):
+                path = info.get_filename() if hasattr(info, 'get_filename') else None
+                if info.should_show() and path and info.get_display_name().lower() not in boxed_labels:
+                    everything.append((info.get_display_name(), path, info.get_icon()))
+            icons = {name: icon if isinstance(icon, Gio.Icon) else Gio.FileIcon.new(Gio.File.new_for_path(icon)) if icon.startswith('/')
+                     else Gio.ThemedIcon.new(icon or 'application-x-executable') for _title, name, icon in everything}
         else:
             picked = usual_applications() if now is None else list(now)
             everything = [(one.get_display_name(), one.get_id(), one.get_icon())
@@ -534,6 +543,7 @@ class Screen:
             icons = {name: icon for _title, name, icon in everything}
         line, found = box(spacing=4), box(spacing=4)
         search = Gtk.Entry(placeholder_text='Type to search', primary_icon_name='system-search-symbolic')
+        note = text('', 'about')
         size = round(24 * self.editor.text)
 
         def row(words, name):
@@ -575,6 +585,14 @@ class Screen:
             found.show_all()
 
         def change(name, more):
+            if crates and more and name.startswith('/'):          # an installed program or a file: put it in crate first
+                made = crate_add(name)
+                if not made:
+                    note.set_text('Could not put that program in its box. Try another one.')
+                    return
+                note.set_text('')
+                labels.update({one['name']: one['label'] for one in crate_apps()})
+                name = made
             if more and name not in picked and len(picked) < MOST_PROGRAMS:
                 picked.append(name)
             elif not more and name in picked:
@@ -598,6 +616,24 @@ class Screen:
         rows.pack_start(line, False, False, 0)
         rows.pack_start(text('Click a program to add it'), False, False, 0)
         rows.pack_start(search, False, False, 0)
+        if crates:
+            def open_file(*_):
+                dialog = Gtk.FileChooserDialog(title='Choose a program or a .desktop file', transient_for=rows.get_toplevel(),
+                                               action=Gtk.FileChooserAction.OPEN)
+                dialog.add_buttons('Cancel', Gtk.ResponseType.CANCEL, 'Add', Gtk.ResponseType.OK)
+                apps = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'applications')
+                if os.path.isdir(apps):
+                    dialog.set_current_folder(apps)
+
+                def answered(chooser, response):
+                    path = chooser.get_filename() if response == Gtk.ResponseType.OK else None
+                    chooser.destroy()
+                    if path:
+                        change(path, True)
+                dialog.connect('response', answered)
+                dialog.show()
+            rows.pack_start(button('Open a file...', open_file, 'choice', height=30), False, False, 0)
+        rows.pack_start(note, False, False, 0)
         view = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, overlay_scrolling=False)
         view.add(found)
         view.set_size_request(-1, min(round(230 * self.editor.text), self.area()[1] // 3))
@@ -625,6 +661,32 @@ class Screen:
             self.point(CURSORS[hover[1]])
             self.canvas.queue_draw()
         return True
+
+    def on_drag_files(self, _canvas, context, x, y, time):
+        """Files come over a crates widget (drop on it in edit mode); anywhere else is refused."""
+        name, _part = self.at(x, y)
+        widget = self.editor.layout.get(name) if name else None
+        Gdk.drag_status(context, Gdk.DragAction.COPY if widget is not None and widget.kind == 'crates' else 0, time)
+        return True
+
+    def on_drop_files(self, _canvas, context, x, y, data, _info, time):
+        """A program or a .desktop file dropped on a crates widget goes into its box and onto the widget."""
+        from .feeds import crate_add, crate_apps
+        name, _part = self.at(x, y)
+        widget = self.editor.layout.get(name) if name else None
+        if widget is None or widget.kind != 'crates':
+            Gtk.drag_finish(context, False, False, time)
+            return
+        paths = [GLib.filename_from_uri(uri)[0] for uri in data.get_uris() if uri.startswith('file:')]
+        added = [made for made in (crate_add(path) for path in paths) if made]
+        if added:
+            current = self.editor.layout.settings_of(widget).get('apps')
+            if current is None:                                  # None means every boxed app: keep them all, and add
+                current = [one['name'] for one in crate_apps()]
+            self.editor.before()
+            self.editor.layout.set(widget, 'apps', current + [one for one in added if one not in current][:8])
+            self.editor.changed()
+        Gtk.drag_finish(context, bool(added), False, time)
 
     def on_leave(self, *_):
         if not self.editor.held and self.hover:

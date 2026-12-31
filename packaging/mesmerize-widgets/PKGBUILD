@@ -2,7 +2,7 @@
 # The widgets are drawn by a stock eww; the source is widgets/ of the Mesmerize repository.
 pkgname=mesmerize-widgets
 pkgver=0.7.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Mesmerize: desktop widgets you drag, resize and set up with the mouse (drawn by eww)'
 arch=(x86_64)
 url='https://github.com/TheAssFoundation/Mesmerize'

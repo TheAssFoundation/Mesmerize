@@ -7,6 +7,7 @@
 #   crate-app                       open the window
 #   crate-app --screenshot FILE     save the window as a PNG and quit (for the evidence pages)
 #   crate-app --screenshot FILE --settings NAME   the same, with that app's hamburger menu open
+#   crate-app --add FILE            add a program or .desktop file to crate without a window: prints the crate name
 # Uses the crate command beside this file (or on PATH). Written with AI assistance (Claude).
 import json, os, re, shlex, subprocess, sys
 from pathlib import Path
@@ -403,7 +404,33 @@ def save_png(widget, path):
     texture.save_to_png(path)
 
 
+def add_program(path):
+    """Add a program or a .desktop file to crate, no window. Returns (crate name or None, what to tell the owner)."""
+    if path.endswith(".desktop"):
+        name, icon, words = read_desktop(path)
+        if not words:
+            return None, f"{Path(path).name} has no program to start."
+        label = name or Path(path).stem
+    else:
+        if not os.access(path, os.X_OK) or Path(path).is_dir():
+            return None, f"{Path(path).name} is not a program or a .desktop file."
+        icon, words, label = "", [path], Path(path).name
+    existing = {x["name"] for x in list_apps()}
+    base = slug(label or Path(words[0]).name)
+    name, n = base, 2
+    while name in existing:
+        name, n = f"{base}-{n}", n + 1
+    code, _, err = crate("app", "add", name, "--label", label, "--icon", icon or "", "--", *words)
+    if code != 0:
+        return None, (err.strip().splitlines() or ["not added"])[-1]
+    return name, f"Added {label} as {name}."
+
+
 def main(argv):
+    if "--add" in argv:
+        found, told = add_program(argv[argv.index("--add") + 1])
+        print(found or told, file=sys.stdout if found else sys.stderr)
+        return 0 if found else 1
     shot = None
     open_menu = None
     if "--screenshot" in argv:
