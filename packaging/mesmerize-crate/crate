@@ -16,9 +16,14 @@ from pathlib import Path
 CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 BOXHOME_ROOT = DATA / "crate/homes"  # a private home per app: ~/.local/share/crate/homes/NAME
-DEFAULT = {"net": "off", "dbus": "off", "home": "private", "userns": "off", "folders": [], "approved": "",
+DEFAULT = {"net": "off", "dbus": "off", "home": "private", "userns": "off", "browser_sandbox": "on", "folders": [], "approved": "",
            "mem": "16G", "cpu": "800", "tasks": "4096", "command": [], "label": "", "icon": ""}
-CHOICES = {"net": ("on", "off"), "dbus": ("on", "off"), "userns": ("on", "off"), "home": ("private", "shared")}
+CHOICES = {"net": ("on", "off"), "dbus": ("on", "off"), "userns": ("on", "off"), "home": ("private", "shared"),
+           "browser_sandbox": ("on", "off")}
+# Chromium browsers: when their own sandbox is switched off (browser_sandbox off) they get these switches. Their own sandbox
+# cannot start inside a box (it needs mounts and a setuid helper the box forbids), so the box is the only sandbox then.
+CHROMIUM = {"brave", "brave-browser", "chromium", "chromium-browser", "chrome", "google-chrome", "google-chrome-stable"}
+CHROMIUM_FLAGS = ("--no-sandbox", "--test-type")   # --test-type: hides Chromium's warning about the unsupported flag
 # resource limits: memory (e.g. 16G, 512M, or off), CPU in percent of one core (800 = 8 cores, or off), tasks (or off)
 LIMIT_RE = {"mem": r"off|[0-9]+[MG]", "cpu": r"off|[0-9]+", "tasks": r"off|[0-9]+"}
 REFUSED_FOLDERS = {"/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/mnt", "/opt", "/proc", "/root",
@@ -79,12 +84,21 @@ def _write(name, cur):
     folders = "[" + ", ".join(json.dumps(x) for x in cur["folders"]) + "]"
     lines = [f"# Crate settings for {name} (written by crate set, crate folder and the first-start approval)",
              f'net = "{cur["net"]}"', f'dbus = "{cur["dbus"]}"', f'home = "{cur["home"]}"',
-             f'userns = "{cur["userns"]}"', f"folders = {folders}", f'approved = "{cur["approved"]}"',
+             f'userns = "{cur["userns"]}"', f'browser_sandbox = "{cur["browser_sandbox"]}"', f"folders = {folders}",
+             f'approved = "{cur["approved"]}"',
              f'mem = "{cur["mem"]}"', f'cpu = "{cur["cpu"]}"', f'tasks = "{cur["tasks"]}"',
              f"command = {json.dumps(cur['command'])}", f"label = {json.dumps(cur['label'])}",
              f"icon = {json.dumps(cur['icon'])}"]
     p.write_text("\n".join(lines) + "\n")
     return p
+
+
+def with_browser_flags(prog, cur):
+    """A Chromium browser with its own sandbox switched off starts with CHROMIUM_FLAGS (the words it was not given already).
+    Other programs are left as they are."""
+    if cur.get("browser_sandbox") != "off" or Path(prog[0]).name not in CHROMIUM:
+        return prog
+    return list(prog) + [flag for flag in CHROMIUM_FLAGS if flag not in prog]
 
 
 def save(name, key, value):
@@ -669,6 +683,7 @@ def main(argv):
     name = _safe_name(a.id or Path(prog[0]).name)
     settings = load(name)
     cur = dict(settings, net=a.net or settings["net"], dbus=a.dbus or settings["dbus"])
+    prog = with_browser_flags(prog, cur)
     if shutil.which("bwrap") is None:
         print("crate: bubblewrap (bwrap) is not installed, so the program was NOT started. Install it: pacman -S bubblewrap",
               file=sys.stderr)
