@@ -19,10 +19,10 @@
 (deflisten controls :initial "{}" "\"$MESMERIZE_WIDGETS_FEED\" sub controls")
 
 ; The card every widget is on. "id-NAME" is how the module that moves windows knows them.
-(defwidget card [id kind]
+(defwidget card [id kind ?valign]
   (box :class "card id-${id} ${kind} ${set[id]?.solid ?: false ? "solid" : ""}" :orientation "v" :space-evenly false
     (scroll :class "fits" :vscroll true :hscroll true :vexpand true :hexpand true       ; scrolls only when there is no room for it all
-      (box :valign "center" :orientation "v" :space-evenly false (children)))))
+      (box :valign {valign ?: "center"} :orientation "v" :space-evenly false (children)))))
 
 ; An icon as large as the text around it says
 (defwidget icon [name ?class]
@@ -237,7 +237,7 @@
 
 (defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
-  (card :id id :kind "crates"
+  (card :id id :kind "crates" :valign "start"
     (eventbox :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop '{}'"     ; a program or .desktop file dropped on the widget
       (box :orientation "v" :space-evenly false
         (box :class "burger-row" :orientation "h" :space-evenly false :halign "start" :valign "start" :hexpand false :vexpand false

@@ -358,16 +358,8 @@ class CrateWindow(Gtk.ApplicationWindow):
         return True
 
     def add_path(self, path):
-        if path.endswith(".desktop"):
-            name, icon, words = read_desktop(path)
-            if not words:
-                self.say(f"{Path(path).name} has no program to start.")
-                return False
-            return self.add_words(name or Path(path).stem, icon, words)
-        if not os.access(path, os.X_OK) or Path(path).is_dir():
-            self.say(f"{Path(path).name} is not a program or a .desktop file.")
-            return False
-        return self.add_words(Path(path).name, "", [path])
+        label, icon, words = start_words(path)
+        return self.add_words(label, icon, words)
 
     def on_drop(self, target, value, x, y):
         path = value.get_path() if value else None
@@ -409,17 +401,26 @@ def save_png(widget, path):
     texture.save_to_png(path)
 
 
-def add_program(path):
-    """Add a program or a .desktop file to crate, no window. Returns (crate name or None, what to tell the owner)."""
+def start_words(path):
+    """How a dropped file starts: (label, icon, words). Nothing is refused: crate's box is what isolates a program and the
+    approval shows what it asks for, so this only decides the start. A .desktop file starts with its Exec words, or with
+    `gio launch` when it has none (or they do not parse). A program starts itself; any other file or folder opens with xdg-open."""
     if path.endswith(".desktop"):
-        name, icon, words = read_desktop(path)
+        try:
+            name, icon, words = read_desktop(path)
+        except (OSError, ValueError):
+            name, icon, words = "", "", []
         if not words:
-            return None, f"{Path(path).name} has no program to start."
-        label = name or Path(path).stem
-    else:
-        if not os.access(path, os.X_OK) or Path(path).is_dir():
-            return None, f"{Path(path).name} is not a program or a .desktop file."
-        icon, words, label = "", [path], Path(path).name
+            words = ["gio", "launch", path]
+        return name or Path(path).stem, icon, words
+    if os.path.isfile(path) and os.access(path, os.X_OK):
+        return Path(path).name, "", [path]
+    return Path(path).name, "", ["xdg-open", path]
+
+
+def add_program(path):
+    """Add anything dropped on the widget to crate, no window. Returns (crate name, what to tell the owner)."""
+    label, icon, words = start_words(path)
     existing = {x["name"] for x in list_apps()}
     base = slug(label or Path(words[0]).name)
     name, n = base, 2
