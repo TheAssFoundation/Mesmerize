@@ -105,6 +105,11 @@ pub fn run() -> Result<(), String> {
         copy_tree(&Path::new(CONFIG).join(name), &own.join("config/cosmic").join(name));
     }
     let _ = std::fs::copy(Path::new(RUN).join("outputs.ron"), own.join("state/cosmic-comp/outputs.ron"));
+    // the place of the glass clock, as prepare copied it from the desktop's widgets
+    if Path::new(CONFIG).join("mesmerize/widgets.json").is_file() {
+        let _ = std::fs::create_dir_all(own.join("config/mesmerize"));
+        let _ = std::fs::copy(Path::new(CONFIG).join("mesmerize/widgets.json"), own.join("config/mesmerize/widgets.json"));
+    }
 
     let command = |program: &str| {
         let mut command = Command::new(program);

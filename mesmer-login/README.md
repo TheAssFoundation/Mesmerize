@@ -2,9 +2,14 @@
 
 The glass clock of the Mesmerize desktop, and a login screen that turns into the desktop.
 
-* `mesmer-login clock` puts the time (digits only) in the top middle of every screen. It draws only the *shape* of the
-  digits; Mesmerize's compositor turns it into glass of the material chosen in Settings, over whatever is behind it.
-  12 or 24 hours follow the clock in the panel.
+* `mesmer-login clock` puts the time in the top middle of every screen (digits only, as before). It draws only the
+  *shape* of the digits; Mesmerize's compositor turns it into glass of the material chosen in Settings, over whatever is
+  behind it. 12 or 24 hours follow the clock in the panel.
+* **The Clock widget of Mesmer Widgets is this clock.** When the desktop's widgets file (`~/.config/mesmerize/widgets.json`,
+  the `clock` entry) is there, the clock is where it says, the size it says, with its settings: 12 or 24 hours, seconds,
+  a date line, a city (`Time in` and the city name). Edit mode moves and resizes it; the file is read again about once a
+  second. No `clock` entry means no clock. The login screen gets a copy of that one entry (`prepare`, as root), so the
+  clock there is where the desktop's is.
 * **Login screen** (`mesmer-login-sddm-theme` for SDDM): the last user's video wallpaper and the same clock, drawn by the
   same compositor as the desktop, with the form of sddm-astronaut-theme on top.
 * **After the password** the form fades, the picture stays, the desktop's compositor takes over the display with the

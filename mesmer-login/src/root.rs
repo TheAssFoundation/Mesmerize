@@ -25,6 +25,19 @@ use std::{
 const SDDM_STATE: &str = "/var/lib/sddm/state.conf";
 const SDDM_CONF: &str = "/etc/sddm.conf.d/20-mesmer-login.conf";
 const SHIPPED_CONF: &str = "/usr/share/mesmer-login/sddm.conf";
+/// The clock entry of a layout file of the desktop's widgets, as a file of its own. `None` when the file is not one.
+fn clock_entry(data: &[u8]) -> Option<Vec<u8>> {
+    let value: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let clock: Vec<serde_json::Value> = value
+        .get("widgets")?
+        .as_array()?
+        .iter()
+        .filter(|one| one.get("kind").and_then(serde_json::Value::as_str) == Some("clock"))
+        .cloned()
+        .collect();
+    serde_json::to_vec_pretty(&serde_json::json!({"version": 1, "widgets": clock})).ok()
+}
+
 /// Starts of the computer since the last login with this login screen.
 const TRIES: &str = "/var/lib/mesmer-login/tries";
 /// A setting is a few lines; nothing larger is taken over.
@@ -187,7 +200,9 @@ pub fn prepare() -> Result<(), String> {
         let picture = picture_path(&picture).map(String::from);
         let file = picture.as_ref().and_then(|path| open_file(Path::new(path)));
         let cursors = open_cursors(&user.home, &config);
-        (settings, outputs, video.map(|file| (source, file)), picture.zip(file), cursors)
+        // the desktop's widgets, for the place of the glass clock (copied below, the clock entry only)
+        let widgets = std::fs::read(user.home.join(".config/mesmerize/widgets.json")).ok();
+        (settings, outputs, video.map(|file| (source, file)), picture.zip(file), cursors, widgets)
     })?;
 
     if let Some((_, file)) = &found.3 {
@@ -218,6 +233,19 @@ pub fn prepare() -> Result<(), String> {
             let _ = to.parent().map(std::fs::create_dir_all);
             std::fs::write(&to, data).map_err(|e| fail(&to, e))?;
         }
+    }
+    // The clock of the desktop, where the desktop has it: only its entry, so that the login screen shows it in the same place.
+    if let Some(data) = &found.5
+        && let Some(text) = clock_entry(data)
+    {
+        let dir = Path::new(CONFIG).join("mesmerize");
+        let to = dir.join("widgets.json");
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::os::unix::fs::chown(&dir, Some(0), Some(sddm.gid)))
+            .and_then(|()| std::fs::write(&to, text))
+            .and_then(|()| std::fs::set_permissions(&to, Permissions::from_mode(0o640)))
+            .and_then(|()| std::os::unix::fs::chown(&to, Some(0), Some(sddm.gid)))
+            .map_err(|e| fail(&to, e))?;
     }
     if found.1.len() < LARGEST as usize && !found.1.is_empty() {
         let to = run.join("outputs.ron");

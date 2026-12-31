@@ -35,7 +35,8 @@ fn coverage(font: &Font2, text: &str, size: f32, w: usize, h: usize) -> Vec<f32>
     let f = font.0.as_scaled(PxScale::from(f.scale().y * em));
     let digit = ('0'..='9').map(|c| f.h_advance(font.0.glyph_id(c))).fold(0.0, f32::max);
     let (dot, gap) = (size * 0.12, size * 0.08);
-    let wide = |c: char| if c == ':' { dot + 2.0 * gap } else { digit };
+    // digits and the colon take the same room whatever they are, so the time does not jump; letters take their own
+    let wide = |c: char| if c == ':' { dot + 2.0 * gap } else if c.is_ascii_digit() { digit } else { f.h_advance(font.0.glyph_id(c)) };
     let total: f32 = text.chars().map(wide).sum();
     let bounds = |c: char| font.0.outline_glyph(font.0.glyph_id(c).with_scale(f.scale())).map(|o| o.px_bounds());
     let tall = bounds('0').map_or(size * 0.7, |b| b.height());
@@ -55,7 +56,7 @@ fn coverage(font: &Font2, text: &str, size: f32, w: usize, h: usize) -> Vec<f32>
             }
         } else {
             let id = font.0.glyph_id(c);
-            let left = x + (digit - f.h_advance(id)) / 2.0;
+            let left = if c.is_ascii_digit() { x + (digit - f.h_advance(id)) / 2.0 } else { x };
             let glyph = id.with_scale_and_position(f.scale(), ab_glyph::point(left, base));
             if let Some(outline) = font.0.outline_glyph(glyph) {
                 let b = outline.px_bounds();
@@ -170,6 +171,49 @@ pub fn map(font: &Font2, text: &str, size: f32, w: usize, h: usize) -> Vec<u8> {
     out
 }
 
+/// Share of the box the digits take when a line (a date, a city) is shown under them.
+pub const LINE_SHARE: f32 = 0.70;
+/// Size of that line as a part of the digits' size.
+pub const LINE_SIZE: f32 = 0.30;
+
+/// How wide `text` is at `size`, laid out as `coverage` does.
+pub fn width(font: &Font2, text: &str, size: f32) -> f32 {
+    let f = font.0.as_scaled(PxScale::from(size));
+    let em = font.0.units_per_em().map_or(1.0, |units| font.0.height_unscaled() / units);
+    let f = font.0.as_scaled(PxScale::from(f.scale().y * em));
+    let digit = ('0'..='9').map(|c| f.h_advance(font.0.glyph_id(c))).fold(0.0, f32::max);
+    let (dot, gap) = (size * 0.12, size * 0.08);
+    text.chars()
+        .map(|c| if c == ':' { dot + 2.0 * gap } else if c.is_ascii_digit() { digit } else { f.h_advance(font.0.glyph_id(c)) })
+        .sum()
+}
+
+/// `size`, or smaller when `text` would not fit in `w` px with a margin.
+pub fn fit(font: &Font2, text: &str, size: f32, w: usize) -> f32 {
+    let wide = width(font, text, size);
+    let room = w as f32 * 0.88;
+    if wide <= room || wide <= 0.0 { size } else { size * room / wide }
+}
+
+/// The whole map of the clock, `w` x `h` px: `time` in digits of `size` (the font size) and, when `line` is not empty,
+/// that line under them in a smaller size. Empty `time` (a widget that is not shown) gives a clear map.
+pub fn layout(font: &Font2, time: &str, line: &str, size: f32, w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    if time.is_empty() || w == 0 || h == 0 {
+        return out;
+    }
+    let top = if line.is_empty() { h } else { (h as f32 * LINE_SHARE).round() as usize };
+    let size = if line.is_empty() { size } else { size * LINE_SHARE };
+    let block = map(font, time, fit(font, time, size, w), w, top.max(1));
+    out[..block.len()].copy_from_slice(&block);
+    if !line.is_empty() && top < h {
+        let rows = h - top;
+        let part = map(font, line, fit(font, line, size * LINE_SIZE / LINE_SHARE, w), w, rows);
+        out[top * w * 4..].copy_from_slice(&part);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +228,30 @@ mod tests {
 
     fn font() -> Option<Vec<u8>> {
         std::fs::read("/usr/share/fonts/noto/NotoSans-Bold.ttf").ok()
+    }
+
+    /// The maps of a few boxes as files (u32 width, u32 height, then the map), for a look at them:
+    /// `CLOCK_SHOTS=DIR cargo test -- --ignored shots`.
+    #[test]
+    #[ignore = "writes pictures of the clock's maps: CLOCK_SHOTS=DIR"]
+    fn shots() {
+        let Ok(dir) = std::env::var("CLOCK_SHOTS") else { return };
+        let Some(data) = font() else { return };
+        let font = Font2::new(&data, 0).unwrap();
+        let cases = [
+            ("12:34:56 PM", "Thursday, December 31 · Tokyo", 150usize, 440usize),
+            ("12:34", "", 150, 440),
+            ("23:59:59", "Thursday, December 31", 100, 260),
+            ("7:05 PM", "Thursday, December 31", 150, 240),
+        ];
+        for (n, (time, line, h, w)) in cases.into_iter().enumerate() {
+            let size = h as f32 * 0.20 / 0.19;
+            let map = layout(&font, time, line, size, w, h);
+            let mut out = (w as u32).to_le_bytes().to_vec();
+            out.extend((h as u32).to_le_bytes());
+            out.extend(map);
+            std::fs::write(format!("{dir}/shot-{n}.raw"), out).unwrap();
+        }
     }
 
     #[test]
