@@ -1,5 +1,12 @@
 # Mesmerize session log
 
+## 2026-12-31 08:32 EST · MWID36: Mesmer Widgets is an application of its own (installed, desktop 1.61, pushed)
+- Source now in ~/Documents/mesmer-widgets = github.com/TheAssFoundation/mesmer-widgets (was eww-edit-mode), tag v0.8.0. widgets/, packaging/mesmerize-eww and packaging/mesmerize-widgets are gone here; packaging/mesmer-widgets pins a commit of the new repository (_commit). To ship a change: commit and push there, set _commit and pkgrel here, build-package-sandbox.sh, desktop-local.sh.
+- Engine by hand: /usr/lib/mesmer-widgets/mesmer-engine -c /usr/share/mesmerize/widgets ping|state (there is no /usr/bin/eww any more).
+- Tests: in mesmer-widgets/frontend with MESMERIZE_REPO and MW set, tests/desktop/bench.sh OUT tests/desktop/run.sh (private_net).
+- Owner confirmed CRATE36-MENU ("10 of 10"). eww upstream is no longer followed. NOT pushed: 84dc73f3f (BELL31) and records.
+- Next: owner's look at the widgets and the AssCode card; CRATE-FRONT (idea); WGT31-WEDGE.
+
 ## 2026-12-31 07:56 EST · CRATE36-MENU: boxes from the Super menu (installed, desktop 1.59, pushed 9d7f4fa5f)
 - Middle click in the Super menu starts a program in a box and puts it on the crates widget; right click has "Open in a box" and the Internet switch; the widget's settings explain it. crate 0.1.0-12, menu 0.1.0-3, widgets 0.7.0-28.
 - Test: dist-local/open32/run.sh NAME PW PH SCALE 70 menu.sh with INSTALLED=1, EIKEYS=dist-local/open32/eikeys-btn (middle, right), private_net; LIST=sizes.steps for the sizes.
