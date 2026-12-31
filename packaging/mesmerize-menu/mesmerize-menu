@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Mesmerize menu: the Super key's launcher. A centred layer-shell pane (GTK4 + gtk4-layer-shell) with an icon grid,
-# a search field, and a hamburger menu at the upper left for the icon size and the window size.
+# a search field, and a hamburger menu at the upper left for the icon size and the window size. Dragging a side or a
+# corner changes the window size too, up to the whole screen; it is saved when the button is let go.
 # The layer surface keeps GTK's default namespace (gtk-layer-shell), which the compositor gives glass.
 # A second start while it is open closes it (the pid file identifies this menu only).
 # Usage: mesmerize-menu            open (or close, when open)
@@ -29,6 +30,7 @@ if __name__ == "__main__" and "--list" not in sys.argv[1:]:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import menu_core as core  # noqa: E402
 
+import cairo  # noqa: E402
 import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
@@ -44,7 +46,7 @@ class Menu(Gtk.Application):
         super().__init__(application_id="net.mesmerize.Menu", flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.settings = core.load_settings(SETTINGS)
         self.rows = core.read_entries()
-        self.win = None
+        self.win = self.frame = None
 
     # --- window --------------------------------------------------------------------------------------------
     def do_activate(self):
@@ -63,7 +65,7 @@ class Menu(Gtk.Application):
         self._had_focus = False
         win.connect("notify::is-active", self.on_active_changed)
         # no anchors: the compositor centres the pane on the screen, both ways
-        win.set_default_size(self.settings["width"], self.settings["height"])
+        win.set_default_size(*core.fit(self.settings, self.screen()))
         win.add_css_class("mz-menu")
         self.win = win
 
@@ -82,6 +84,7 @@ class Menu(Gtk.Application):
         self.search = Gtk.SearchEntry(placeholder_text="Search", hexpand=True)
         self.search.connect("search-changed", self.on_search)
         self.search.connect("activate", self.on_search_activate)
+        self.search.connect("stop-search", lambda _e: self.win.close())  # Escape: the search field takes it first
         top.append(self.search)
 
         scroller = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
@@ -102,6 +105,7 @@ class Menu(Gtk.Application):
         key.connect("key-pressed", self.on_key)
         win.add_controller(key)
         win.connect("close-request", self.on_close)
+        win.connect("map", self.on_map)
         self.write_pid()
         win.present()
         self.search.grab_focus()
@@ -133,7 +137,7 @@ class Menu(Gtk.Application):
         grid = Gtk.Grid(column_spacing=10, row_spacing=10, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
         pop.set_child(grid)
         self.scales = {}
-        rows = [("icon_size", "Icon size", 48, 160, 4), ("width", "Width", 600, 2400, 20), ("height", "Height", 400, 1500, 20)]
+        rows = [("icon_size", "Icon size", 48, 160, 4), ("width", "Width", 600, self.screen()[0], 20), ("height", "Height", 400, self.screen()[1], 20)]
         for i, (key, text, lo, hi, step) in enumerate(rows):
             grid.attach(Gtk.Label(label=text, xalign=0), 0, i, 1, 1)
             spin = Gtk.SpinButton.new_with_range(lo, hi, step)
@@ -145,6 +149,10 @@ class Menu(Gtk.Application):
         reset = Gtk.Button(label="Reset sizes")
         reset.connect("clicked", self.on_reset)
         grid.attach(reset, 0, len(rows), 2, 1)
+        hint = Gtk.Label(label="You can also drag any edge or corner of the launcher to resize it, up to the whole screen.",
+                         wrap=True, max_width_chars=30, xalign=0)
+        hint.add_css_class("dim-label")
+        grid.attach(hint, 0, len(rows) + 1, 2, 1)
         return pop
 
     # --- behaviour -----------------------------------------------------------------------------------------
@@ -171,8 +179,133 @@ class Menu(Gtk.Application):
     def apply_settings(self):
         for img in self.images:
             img.set_pixel_size(self.settings["icon_size"])
-        self.win.set_default_size(self.settings["width"], self.settings["height"])
-        self.win.set_size_request(self.settings["width"], self.settings["height"])
+        self.show_size(*core.fit(self.settings, self.screen()))
+
+    def show_size(self, width, height):
+        self.win.set_default_size(width, height)
+        self.win.set_size_request(width, height)
+
+    # --- dragging a border -----------------------------------------------------------------------------------
+    def screen(self):
+        """Size of the screen the menu is on (the first one until it is shown)."""
+        display = Gdk.Display.get_default()
+        surface = self.win.get_surface() if self.win else None
+        monitor = display.get_monitor_at_surface(surface) if surface else None
+        monitor = monitor or display.get_monitors().get_item(0)
+        if not monitor:
+            return (core.LIMITS["width"][1], core.LIMITS["height"][1])
+        g = monitor.get_geometry()
+        return (g.width, g.height)
+
+    def on_map(self, win):
+        win.get_surface().connect("enter-monitor", self.on_monitor)
+        win.get_surface().connect("layout", lambda *_: self.frame_region())
+        self.add_frame()
+
+    def on_monitor(self, _surface, _monitor):
+        # which screen it is on is known only now
+        width, height = self.screen()
+        self._setting_busy = True
+        self.scales["width"].set_range(600, max(600, width))
+        self.scales["height"].set_range(400, max(400, height))
+        self._setting_busy = False
+        if (self.win.get_width(), self.win.get_height()) != core.fit(self.settings, (width, height)):
+            self.apply_settings()
+
+    CURSORS = {(1, 0): "ew-resize", (-1, 0): "ew-resize", (0, 1): "ns-resize", (0, -1): "ns-resize",
+               (1, 1): "nwse-resize", (-1, -1): "nwse-resize", (1, -1): "nesw-resize", (-1, 1): "nesw-resize"}
+
+    def add_frame(self):
+        """The border one can take hold of: a second, empty window over the whole screen that takes clicks only on the
+        menu's border. The menu itself moves on the screen when its size changes (it stays centred), and the compositor
+        then reports the pointer from the old place or the new one, so a drag measured in it jumps. This one never moves."""
+        self._edge = None
+        frame = self.frame = Gtk.Window(application=self, decorated=False, title="Mesmerize menu border")
+        frame.add_css_class("mz-frame")
+        LayerShell.init_for_window(frame)
+        LayerShell.set_namespace(frame, "mesmerize-menu-border")  # a name the compositor gives no glass
+        LayerShell.set_layer(frame, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(frame, LayerShell.KeyboardMode.NONE)
+        for side in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM, LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
+            LayerShell.set_anchor(frame, side, True)
+        # a window that draws nothing at all is never shown: one pixel in the corner, 1/255 strong, is enough
+        dot = Gtk.Box(halign=Gtk.Align.START, valign=Gtk.Align.START, width_request=1, height_request=1, can_target=False)
+        dot.add_css_class("mz-dot")
+        frame.set_child(dot)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self.on_pointer)
+        frame.add_controller(motion)
+        drag = Gtk.GestureDrag(button=1)
+        drag.connect("drag-begin", self.on_edge_begin)
+        drag.connect("drag-update", self.on_edge_update)
+        drag.connect("drag-end", self.on_edge_end)
+        frame.add_controller(drag)
+        frame.connect("map", lambda f: f.get_surface().connect("layout", lambda *_: self.frame_region()))
+        frame.present()
+
+    def menu_rect(self):
+        """Where the menu is in the frame window: centred."""
+        w, h = self.win.get_width(), self.win.get_height()
+        return ((self.frame.get_width() - w) / 2, (self.frame.get_height() - h) / 2, w, h)
+
+    def frame_region(self):
+        GLib.idle_add(self._frame_region)  # after GTK has set its own region for the new size
+
+    def _frame_region(self):
+        surface = self.frame.get_surface() if self.frame else None
+        if surface:
+            x, y, w, h = (round(v) for v in self.menu_rect())
+            o, e = core.OUTSIDE, core.EDGE
+            region = cairo.Region(cairo.RectangleInt(x - o, y - o, w + 2 * o, h + 2 * o))
+            region.subtract(cairo.RectangleInt(x + e, y + e, max(0, w - 2 * e), max(0, h - 2 * e)))
+            surface.set_input_region(region)
+            self.frame.queue_draw()  # it is sent with the next picture only
+            if os.environ.get("MZ_MENU_DEBUG"):
+                print(f"mesmerize-menu: border around {x},{y} {w}x{h}", file=sys.stderr, flush=True)
+        return False
+
+    def on_pointer(self, _ctl, x, y):
+        if not self._edge:
+            left, top, w, h = self.menu_rect()
+            self.frame.set_cursor_from_name(self.CURSORS.get(core.edge_at(x - left, y - top, w, h)))
+
+    def on_edge_begin(self, drag, x, y):
+        left, top, w, h = self.menu_rect()
+        edge = core.edge_at(x - left, y - top, w, h)
+        if edge == (0, 0):
+            drag.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        self._edge = edge
+        self._size = (w, h)
+        self._grip = [size / 2 - abs(p - room / 2)
+                      for p, size, room in ((x, w, self.frame.get_width()), (y, h, self.frame.get_height()))]
+
+    def on_edge_update(self, drag, off_x, off_y):
+        if not self._edge:
+            return
+        _ok, x, y = drag.get_start_point()
+        size = list(self._size)
+        room = (self.frame.get_width(), self.frame.get_height())
+        for i, (pointer, key) in enumerate(((x + off_x, "width"), (y + off_y, "height"))):
+            if self._edge[i]:
+                size[i] = min(core.clamp(key, core.drag_length(pointer, room[i], self._grip[i])), room[i])
+        if os.environ.get("MZ_MENU_DEBUG"):
+            print(f"mesmerize-menu: drag at {x + off_x:.0f},{y + off_y:.0f} -> {size}", file=sys.stderr, flush=True)
+        if tuple(size) != self._size:
+            self._size = tuple(size)
+            self.show_size(*size)
+
+    def on_edge_end(self, _drag, _off_x, _off_y):
+        if not self._edge:
+            return
+        self._setting_busy = True
+        for i, key in enumerate(("width", "height")):
+            if self._edge[i]:
+                self.settings[key] = self._size[i]
+                self.scales[key].set_value(self._size[i])
+        self._setting_busy = False
+        self._edge = None
+        core.save_settings(SETTINGS, self.settings)
 
     def filter_child(self, child):
         return child._mz_row in self.visible
@@ -239,12 +372,20 @@ class Menu(Gtk.Application):
         prov.load_from_string(css)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        # the desktop's theme (a user stylesheet, stronger than a program's) asks for glass behind every window: not here
+        clear = Gtk.CssProvider()
+        clear.load_from_string("window.mz-frame { background: none; box-shadow: none; backdrop-filter: none; }"
+                               " window.mz-frame .mz-dot { background: rgba(0, 0, 0, 0.004); }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), clear, Gtk.STYLE_PROVIDER_PRIORITY_USER + 10)
 
     # --- toggle ----------------------------------------------------------------------------------------------
     def write_pid(self):
         PID_FILE.write_text(str(os.getpid()))
 
     def on_close(self, _win):
+        if self.frame:
+            GLib.idle_add(lambda frame=self.frame: frame.destroy())  # after the menu itself has gone
+            self.frame = None
         try:
             if PID_FILE.read_text().strip() == str(os.getpid()):
                 PID_FILE.unlink()

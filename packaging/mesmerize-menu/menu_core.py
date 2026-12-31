@@ -7,7 +7,8 @@ from pathlib import Path
 
 SETTINGS_ID = "com.system76.CosmicSettings"  # the main Settings entry: always first
 DEFAULTS = {"icon_size": 96, "width": 1100, "height": 720}
-LIMITS = {"icon_size": (48, 160), "width": (600, 2400), "height": (400, 1500)}
+LIMITS = {"icon_size": (48, 160), "width": (600, 7680), "height": (400, 4320)}
+EDGE, OUTSIDE, CORNER = 12, 8, 28  # px that resize: inside and outside the border, and how near a corner takes both sides
 THEME_ROOT = Path.home() / ".config/cosmic"
 DESKTOP_DIRS = [Path("/usr/share/applications"), Path.home() / ".local/share/applications"]  # later = wins
 
@@ -72,6 +73,29 @@ def filter_entries(rows, query):
 def clamp(name, value):
     lo, hi = LIMITS[name]
     return max(lo, min(hi, int(value)))
+
+
+def edge_at(x, y, w, h):
+    """Which border the place (counted from the window's upper left corner) is on, as (dx, dy) with -1, 0 or 1 each:
+    (1, 0) right side, (-1, -1) top left corner, (0, 0) not on a border."""
+    inside = min(x, y, w - x, h - y)
+    if not -OUTSIDE <= inside < EDGE:
+        return (0, 0)
+    dx = -1 if x < CORNER else 1 if x > w - CORNER else 0
+    dy = -1 if y < CORNER else 1 if y > h - CORNER else 0
+    return (dx, dy)
+
+
+def drag_length(pointer, screen, grip):
+    """The new width (or height) while a border is dragged. The window stays centred, so both sides move and the border is
+    half the length from the middle. pointer: its place on the screen; screen: the screen's length; grip: how far inside
+    the border it was taken (negative: outside)."""
+    return round(2 * (abs(pointer - screen / 2) + grip))
+
+
+def fit(settings, screen):
+    """The size to show on a screen of (width, height): the saved one, never larger than the screen."""
+    return tuple(max(1, min(settings[k], s)) for k, s in zip(("width", "height"), screen))
 
 
 def load_settings(path):

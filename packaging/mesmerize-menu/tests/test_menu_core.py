@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Tests of the menu's pure logic (no display). Run: python3 -m unittest discover -s packaging/mesmerize-menu/tests -v
 # Written with AI assistance (Claude).
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -73,6 +73,24 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(core.load_settings(p), core.DEFAULTS)
 
 
+class DragTest(unittest.TestCase):
+    def test_edges_and_corners(self):
+        at = lambda x, y: core.edge_at(x, y, 1000, 700)
+        self.assertEqual([at(2, 350), at(998, 350), at(500, 2), at(500, 698)], [(-1, 0), (1, 0), (0, -1), (0, 1)])
+        self.assertEqual([at(3, 20), at(980, 3), at(5, 690), at(995, 695)], [(-1, -1), (1, -1), (-1, 1), (1, 1)])
+        self.assertEqual([at(500, 350), at(20, 20), at(-9, 350), at(500, 709)], [(0, 0)] * 4)
+        self.assertEqual([at(-5, 350), at(1005, 705)], [(-1, 0), (1, 1)])  # a little outside counts too
+
+    def test_length_follows_the_pointer_on_both_sides(self):
+        # a 1000 wide window on a 1920 wide screen, taken 4 inside its border; the pointer then goes 50 outwards
+        self.assertEqual(core.drag_length(1456 + 50, 1920, 4), 1100)
+        self.assertEqual(core.drag_length(464 - 50, 1920, 4), 1100)
+        self.assertEqual(core.drag_length(1456 - 50, 1920, 4), 900)
+
+    def test_never_larger_than_the_screen(self):
+        self.assertEqual(core.fit({"width": 5000, "height": 700}, (2743, 1543)), (2743, 700))
+
+
 class ThemeTest(unittest.TestCase):
     def test_dark_theme_colours_read(self):
         with tempfile.TemporaryDirectory() as t:
@@ -121,6 +139,10 @@ class PidTest(unittest.TestCase):
             p = subprocess.Popen([sys.executable, str(script)])
             try:
                 pf.write_text(str(p.pid))
+                for _ in range(200):  # the new process shows our name only once it has started the script
+                    if core.pid_is_our_menu(p.pid):
+                        break
+                    time.sleep(0.01)
                 self.assertTrue(core.stop_open_menu(pf, os.getpid()))
                 p.wait(timeout=10)
                 self.assertEqual(p.returncode, -15)
