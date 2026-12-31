@@ -1,5 +1,12 @@
 # Mesmerize session log
 
+## 2026-12-31 07:32 EST · TEXTOPEN31, OPENWITH31, STACKLIST31, CRATESHIP31, EWWUP31 (installed, desktop 1.58)
+- Files mz8, HDR mz45 (compositor + never-stack), Settings mz10 (patch 0032), crate 0.1.0-11 (now inside the desktop package), eww 0.6.0-4, widgets 0.7.0-27. Pushed as 1e480a594.
+- NOT pushed: 84dc73f3f (Notification Bell, BELL31) waits for the owner's click test; so the BACKLOG and SESSION changes after it are local too. After the test: git push origin main.
+- Tests: dist-local/open32/run.sh NAME PW PH SCALE SECONDS [client] (private_net): dbl.sh = double click per file type (LIST=types.sh), drop.sh = drops on the widget; dist-local/auto-stack/run.sh with never.scen, yard-focus.scen, never-settings.scen.
+- eww offer: https://github.com/elkowar/eww/issues/1469. Back to 1.57: dist-local/desktop-local/build-57-install.sh (not tried).
+- Next: owner logs out and in and looks; then CRATE36 (crate in the Super menu).
+
 ## 2026-12-31 06:10 EST · CRATENAME31: the crate window is called Crate Yard (crate 0.1.0-10, desktop 1.56 installed)
 - Owner confirmed the bigger message text and the copy button (CRATECOPY31).
 - Next: crate sign-off by the owner, then CRATE36 (crate in the Super menu).
