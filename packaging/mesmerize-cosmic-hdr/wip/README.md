@@ -30,3 +30,9 @@ Test: `auto-fsr/tests/pointer-plane-guest.sh`. **Whoever builds a newer mesmeriz
 A program's second window becomes a tab of the first (BACKLOG STACK29). `cosmic-comp/` applies on glass-and-pointer (35062474c), `cosmic-settings/`
 on film-frames plus the accessibility patch 0024. Also as branches in the cosmic-hdr checkout: `mesmerize/auto-stack` and
 `mesmerize/auto-stack-settings`. Package mz43 is mz42 with these two. Not in it: TILE29-1 (another session's, not finished).
+
+## never-stack (31 December 2026): tested off the real display, package mz45
+Programs whose windows never become tabs (BACKLOG STACKLIST31): store key `auto_stack_exceptions` in com.system76.CosmicComp, a list of app
+ids, at first only `net.mesmerize.Crate` (Crate Yard). Applies on auto-stack (95c96fe9e) plus no-focus-nav; the list in Settings is patch 0032 of the
+cosmic-settings series. Tests: `dist-local/auto-stack/never.scen`, `never-settings.scen`. Package mz45 is mz44 with these two.
+**Whoever builds a newer mesmerize-cosmic-hdr: include it.** Not in it: TILE29-1.

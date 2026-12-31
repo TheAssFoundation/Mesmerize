@@ -1,0 +1,366 @@
+From b72d0b34d923f3cbf737c605289a395e01a338d5 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:30:20 +0000
+Subject: [PATCH] Window management: a list of programs that never stack
+
+A list right under the stacking switch. It opens as a dropdown, shows the programs by name, and adds and removes them.
+Written to com.system76.CosmicComp/v1/auto_stack_exceptions, which the compositor follows at once.
+
+Written with AI assistance (Claude).
+---
+ .../src/pages/desktop/window_management.rs    | 254 +++++++++++++++++-
+ i18n/en/cosmic_settings.ftl                   |   5 +
+ 2 files changed, 246 insertions(+), 13 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/desktop/window_management.rs b/cosmic-settings/src/pages/desktop/window_management.rs
+index 7dac7d1b0..1fe5a55d5 100644
+--- a/cosmic-settings/src/pages/desktop/window_management.rs
++++ b/cosmic-settings/src/pages/desktop/window_management.rs
+@@ -20,6 +20,9 @@ pub enum Message {
+     ShowMinimizeButton(bool),
+     SetEdgeSnapThreshold(u32),
+     SetAutoStack(bool),
++    ShowNeverStack(bool),
++    AddNeverStack(usize),
++    RemoveNeverStack(usize),
+     Surface(surface::Action<crate::app::Message>),
+     SetDecorationPreference(DecorationPreference),
+ }
+@@ -31,9 +34,117 @@ pub struct Page {
+     show_active_hint: bool,
+     edge_snap_threshold: u32,
+     auto_stack: bool,
++    never_stack: NeverStack,
+     decoration_preference: DecorationPreference,
+ }
+ 
++/// The programs whose windows never become tabs by themselves (the compositor's `auto_stack_exceptions`: app ids).
++#[derive(Default)]
++struct NeverStack {
++    ids: Vec<String>,
++    open: bool,
++    /// Installed programs; read when the list is opened.
++    programs: Vec<Program>,
++    /// What the list shows: a name and the ids it stands for.
++    listed: Vec<Program>,
++    /// What can be added, and its names for the dropdown.
++    others: Vec<Program>,
++    other_names: Vec<String>,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++struct Program {
++    name: String,
++    /// The id of its windows: the name of its desktop file (Wayland) and its window class (X11), if that is another one.
++    ids: Vec<String>,
++}
++
++impl Program {
++    fn has(&self, id: &str) -> bool {
++        self.ids.iter().any(|own| own.eq_ignore_ascii_case(id))
++    }
++}
++
++impl NeverStack {
++    fn new(ids: Vec<String>) -> Self {
++        let mut list = Self {
++            ids,
++            ..Default::default()
++        };
++        list.sort_out();
++        list
++    }
++
++    fn sort_out(&mut self) {
++        let (listed, others): (Vec<_>, Vec<_>) = self
++            .programs
++            .iter()
++            .cloned()
++            .partition(|program| self.ids.iter().any(|id| program.has(id)));
++        // ids no installed program has keep their place in the list, by their id
++        let unknown = self
++            .ids
++            .iter()
++            .filter(|id| !listed.iter().any(|program| program.has(id)))
++            .map(|id| Program {
++                name: id.clone(),
++                ids: vec![id.clone()],
++            })
++            .collect::<Vec<_>>();
++        self.listed = listed.into_iter().chain(unknown).collect();
++        self.other_names = others.iter().map(|program| program.name.clone()).collect();
++        self.others = others;
++    }
++
++    fn add(&mut self, index: usize) {
++        if let Some(program) = self.others.get(index) {
++            self.ids.extend(program.ids.iter().cloned());
++            self.sort_out();
++        }
++    }
++
++    fn remove(&mut self, index: usize) {
++        if let Some(program) = self.listed.get(index).cloned() {
++            self.ids.retain(|id| !program.has(id));
++            self.sort_out();
++        }
++    }
++}
++
++/// Every installed program that has windows, by name.
++fn installed_programs() -> Vec<Program> {
++    use cosmic::desktop::fde;
++
++    let locales = fde::get_languages_from_env();
++    let mut seen = std::collections::HashSet::new();
++    let mut programs = Vec::new();
++    // the user's own desktop files come before the system's of the same name
++    for entry in fde::Iter::new(fde::default_paths()).entries(Some(&locales)) {
++        if !seen.insert(entry.id().to_ascii_lowercase())
++            || entry.no_display()
++            || entry.desktop_entry("Hidden") == Some("true")
++            || entry.exec().is_none()
++        {
++            continue;
++        }
++        let mut ids = vec![entry.id().to_string()];
++        if let Some(class) = entry.startup_wm_class()
++            && !class.is_empty()
++            && !class.eq_ignore_ascii_case(entry.id())
++        {
++            ids.push(class.to_string());
++        }
++        programs.push(Program {
++            name: entry
++                .name(&locales)
++                .map_or_else(|| entry.id().to_string(), |name| name.to_string()),
++            ids,
++        });
++    }
++    programs.sort_by_key(|program| program.name.to_lowercase());
++    programs
++}
++
+ impl Default for Page {
+     fn default() -> Self {
+         let comp_config = cosmic_config::Config::new("com.system76.CosmicComp", 1).unwrap();
+@@ -58,6 +169,13 @@ impl Default for Page {
+         // on unless switched off, as in the compositor
+         let auto_stack = comp_config.get("auto_stack").unwrap_or(true);
+ 
++        // as in the compositor: one program until the user changes the list
++        let never_stack = NeverStack::new(
++            comp_config
++                .get("auto_stack_exceptions")
++                .unwrap_or_else(|_| vec!["net.mesmerize.Crate".to_string()]),
++        );
++
+         let decoration_preference = comp_config
+             .get("decoration_preference")
+             .inspect_err(|err| {
+@@ -78,12 +196,22 @@ impl Default for Page {
+             show_active_hint,
+             edge_snap_threshold,
+             auto_stack,
++            never_stack,
+             decoration_preference,
+         }
+     }
+ }
+ 
+ impl Page {
++    fn save_never_stack(&self) {
++        if let Err(err) = self
++            .comp_config
++            .set("auto_stack_exceptions", &self.never_stack.ids)
++        {
++            error!(?err, "Failed to set config 'auto_stack_exceptions'");
++        }
++    }
++
+     pub fn update(&mut self, message: Message) -> cosmic::iced::Task<crate::app::Message> {
+         match message {
+             Message::SuperKey(id) => {
+@@ -130,6 +258,21 @@ impl Page {
+                     error!(?err, "Failed to set config 'edge_snap_threshold'");
+                 }
+             }
++            Message::ShowNeverStack(open) => {
++                if open {
++                    self.never_stack.programs = installed_programs();
++                    self.never_stack.sort_out();
++                }
++                self.never_stack.open = open;
++            }
++            Message::AddNeverStack(index) => {
++                self.never_stack.add(index);
++                self.save_never_stack();
++            }
++            Message::RemoveNeverStack(index) => {
++                self.never_stack.remove(index);
++                self.save_never_stack();
++            }
+             Message::SetAutoStack(value) => {
+                 self.auto_stack = value;
+                 if let Err(err) = self.comp_config.set("auto_stack", value) {
+@@ -186,6 +329,10 @@ pub fn window_management() -> Section<crate::pages::Message> {
+         edge_gravity = fl!("edge-gravity");
+         auto_stack = fl!("auto-stack");
+         auto_stack_desc = fl!("auto-stack", "desc");
++        never_stack = fl!("never-stack");
++        never_stack_desc = fl!("never-stack", "desc");
++        never_stack_add = fl!("never-stack", "add");
++        never_stack_remove = fl!("never-stack", "remove");
+         decoration_preference = fl!("decoration-preference");
+         decoration_preference_desc = fl!("decoration-preference", "desc");
+     });
+@@ -195,7 +342,7 @@ pub fn window_management() -> Section<crate::pages::Message> {
+         .view::<Page>(move |_binder, page, section| {
+             let descriptions = &section.descriptions;
+ 
+-            settings::section()
++            let mut list = settings::section()
+                 .title(&section.title)
+                 .add(settings::item::builder(&descriptions[super_key]).control(
+                     widget::dropdown::popup_dropdown(
+@@ -223,21 +370,63 @@ pub fn window_management() -> Section<crate::pages::Message> {
+                         .toggler(page.auto_stack, Message::SetAutoStack),
+                 )
+                 .add(
+-                    settings::item::builder(&descriptions[decoration_preference])
+-                        .description(&descriptions[decoration_preference_desc])
+-                        .toggler(
+-                            page.decoration_preference == DecorationPreference::ServerSide,
+-                            |is_enabled| {
+-                                Message::SetDecorationPreference(if is_enabled {
+-                                    DecorationPreference::ServerSide
++                    settings::item::builder(&descriptions[never_stack])
++                        .description(&descriptions[never_stack_desc])
++                        .control(
++                            widget::button::text(page.never_stack.listed.len().to_string())
++                                .trailing_icon(widget::icon::from_name(if page.never_stack.open {
++                                    "pan-up-symbolic"
+                                 } else {
+-                                    DecorationPreference::ClientSide
+-                                })
++                                    "pan-down-symbolic"
++                                }))
++                                .on_press(Message::ShowNeverStack(!page.never_stack.open)),
++                        ),
++                );
++
++            if page.never_stack.open {
++                for (index, program) in page.never_stack.listed.iter().enumerate() {
++                    list = list.add(
++                        settings::item::builder(&program.name).control(
++                            widget::button::icon(widget::icon::from_name("edit-delete-symbolic"))
++                                .tooltip(&descriptions[never_stack_remove])
++                                .on_press(Message::RemoveNeverStack(index)),
++                        ),
++                    );
++                }
++                list = list.add(
++                    settings::item::builder(&descriptions[never_stack_add]).control(
++                        widget::dropdown::popup_dropdown(
++                            &page.never_stack.other_names,
++                            None,
++                            Message::AddNeverStack,
++                            cosmic::iced::window::Id::RESERVED,
++                            Message::Surface,
++                            |a| {
++                                crate::app::Message::PageMessage(
++                                    crate::pages::Message::WindowManagement(a),
++                                )
+                             },
+                         ),
+-                )
+-                .apply(Element::from)
+-                .map(crate::pages::Message::WindowManagement)
++                    ),
++                );
++            }
++
++            list.add(
++                settings::item::builder(&descriptions[decoration_preference])
++                    .description(&descriptions[decoration_preference_desc])
++                    .toggler(
++                        page.decoration_preference == DecorationPreference::ServerSide,
++                        |is_enabled| {
++                            Message::SetDecorationPreference(if is_enabled {
++                                DecorationPreference::ServerSide
++                            } else {
++                                DecorationPreference::ClientSide
++                            })
++                        },
++                    ),
++            )
++            .apply(Element::from)
++            .map(crate::pages::Message::WindowManagement)
+         })
+ }
+ 
+@@ -316,6 +505,45 @@ mod tests {
+     use super::*;
+     use shortcuts::action::System;
+ 
++    fn program(name: &str, ids: &[&str]) -> Program {
++        Program {
++            name: name.into(),
++            ids: ids.iter().map(|id| id.to_string()).collect(),
++        }
++    }
++
++    #[test]
++    fn programs_go_in_and_out_of_the_never_stack_list() {
++        let mut list = NeverStack::new(vec!["NET.mesmerize.crate".into(), "gone.App".into()]);
++        list.programs = vec![
++            program("Crate Yard", &["net.mesmerize.Crate"]),
++            program("Steam", &["steam", "SteamClass"]),
++            program("Text", &["org.text"]),
++        ];
++        list.sort_out();
++        let names = |list: &NeverStack| {
++            list.listed
++                .iter()
++                .map(|program| program.name.clone())
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(names(&list), ["Crate Yard", "gone.App"]);
++        assert_eq!(list.other_names, ["Steam", "Text"]);
++
++        list.add(0);
++        assert_eq!(names(&list), ["Crate Yard", "Steam", "gone.App"]);
++        assert!(list.ids.contains(&"SteamClass".to_string()));
++
++        list.remove(1); // Steam, with both of its ids
++        list.remove(0); // Crate Yard, whatever the case of its id
++        assert_eq!(list.ids, ["gone.App"]);
++        list.remove(0);
++        assert!(list.ids.is_empty() && list.listed.is_empty());
++        list.remove(5);
++        list.add(99);
++        assert!(list.ids.is_empty());
++    }
++
+     #[test]
+     fn every_super_key_choice_is_shown_again() {
+         for (action, index) in [
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index eaa1b68e9..36314cf99 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -565,6 +565,11 @@ super-key = Super key action
+ auto-stack = Stack windows of the same program
+     .desc = A new window opens as a tab of the one already open on the workspace.
+ 
++never-stack = Programs that never stack
++    .desc = Their windows always open on their own.
++    .add = Add a program
++    .remove = Take this program off the list
++
+ decoration-preference = Use system window headers when possible
+     .desc = Applications may use their own window headers in some cases
+ 
+-- 
+2.98.0
+

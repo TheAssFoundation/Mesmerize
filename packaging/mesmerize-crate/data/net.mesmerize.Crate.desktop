@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Crate Yard
+GenericName=Boxed programs
+Comment=Run programs in a box, with their own Internet switch, folders and limits
+Exec=crate-app
+Icon=package-x-generic
+Terminal=false
+Categories=System;Security;
+Keywords=crate;box;sandbox;bubblewrap;
+StartupNotify=true
+SingleMainWindow=true

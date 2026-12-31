@@ -161,10 +161,16 @@ class CrateWindow(Gtk.ApplicationWindow):
         while (child := self.flow.get_first_child()) is not None:
             self.flow.remove(child)
         self.cards = {}
+        self.menus = {}
         for a in self.apps:
             self.flow.append(self.make_card(a))
         self.stack.set_visible_child_name("apps" if self.apps else "empty")
         return False
+
+    def refresh_idle(self):
+        """Read the list again, unless a settings menu is open (that would close it)."""
+        if not any(m.get_active() for m in self.menus.values()):
+            self.refresh()
 
     def make_card(self, a):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=12, margin_bottom=12,
@@ -484,13 +490,25 @@ def main(argv):
         shot = argv[i + 1]
     if "--settings" in argv:
         open_menu = argv[argv.index("--settings") + 1]
-    app = Gtk.Application(application_id="net.mesmerize.Crate", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    # One window: starting Crate Yard again brings the open one to the front (a picture for the evidence is a copy of its own).
+    flags = Gio.ApplicationFlags.NON_UNIQUE if shot else Gio.ApplicationFlags.HANDLES_COMMAND_LINE
+    app = Gtk.Application(application_id="net.mesmerize.Crate", flags=flags)
+
+    def show(a, wanted):
+        win = a.get_active_window() or CrateWindow(a)
+        win.refresh_idle()
+        win.present()
+        if wanted and not shot and wanted in win.menus:
+            GLib.timeout_add(400, lambda: (win.menus[wanted].popup(), False)[1] if wanted in win.menus else False)
+
+    def command_line(a, line):      # runs in the copy that has the window, with the words of the new start
+        words = line.get_arguments()[1:]
+        show(a, words[words.index("--settings") + 1] if "--settings" in words[:-1] else None)
+        return 0
 
     def activate(a):
         win = CrateWindow(a)
         win.present()
-        if open_menu and not shot and open_menu in win.menus:
-            GLib.timeout_add(400, lambda: (win.menus[open_menu].popup(), False)[1])
         if shot:
             def take():
                 if open_menu and open_menu in win.menus:
@@ -507,11 +525,12 @@ def main(argv):
                 return False
             GLib.timeout_add(1500, take)
 
-    app.connect("activate", activate)
+    app.connect("activate", activate if shot else lambda a: show(a, None))
+    app.connect("command-line", command_line)
     quit_action = Gio.SimpleAction.new("quit", None)
     quit_action.connect("activate", lambda *_: app.quit())
     app.add_action(quit_action)
-    return app.run([sys.argv[0]])
+    return app.run([sys.argv[0]] + ([] if shot else argv))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,67 @@
+From dfc4cfc550624aed54d88282b4175f85659cc95a Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:19:50 +0000
+Subject: [PATCH 2/3] feat: name buttons and sliders for screen readers
+
+An icon-only button and a slider had no accessible name, so a screen reader read out nothing. They now take the text they
+show, or their :tooltip when they show none.
+
+Written with AI assistance (Claude).
+---
+ CHANGELOG.md                                 |  1 +
+ crates/eww/src/widgets/widget_definitions.rs | 23 ++++++++++++++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 91489da..bc285b9 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -38,6 +38,7 @@ All notable changes to eww will be listed here, starting at changes since versio
+ - Add keyboard support for button presses (By: julianschuler)
+ - Support empty string for safe access operator (By: ModProg)
+ - Give the values of `{}` placeholders to commands as `$1`, `$2`, ... too, safe from being read as shell code
++- Name buttons and sliders for screen readers: their text, or their tooltip when they show none
+ - Add `log` function calls to simplexpr (By: topongo)
+ - Add `:lines` and `:wrap-mode` properties to label widget (By: vaporii)
+ - Add `value-pos` to scale widget (By: ipsvn)
+diff --git a/crates/eww/src/widgets/widget_definitions.rs b/crates/eww/src/widgets/widget_definitions.rs
+index e859b27..6bed9a4 100644
+--- a/crates/eww/src/widgets/widget_definitions.rs
++++ b/crates/eww/src/widgets/widget_definitions.rs
+@@ -204,6 +204,14 @@ pub(super) fn resolve_widget_attrs(bargs: &mut BuilderArgs, gtk_widget: &gtk::Wi
+         // @prop tooltip - tooltip text (on hover)
+         prop(tooltip: as_string) {
+             gtk_widget.set_tooltip_text(Some(&tooltip));
++            // a screen reader (Orca) needs a name for every control. The name is the text the button
++            // shows (its labels, in order), and the tooltip when it shows none (icon-only buttons, sliders).
++            if let Some(a11y) = gtk_widget.accessible() {
++                let mut shown = Vec::new();
++                visible_label_texts(&gtk_widget, &mut shown);
++                let name = if shown.is_empty() { tooltip.to_string() } else { shown.join(" ") };
++                a11y.set_name(&name);
++            }
+         },
+         // @prop visible - visibility of the widget
+         prop(visible: as_bool = true) {
+@@ -1435,3 +1443,18 @@ fn connect_first_map<W: IsA<gtk::Widget>, F: Fn(&W) + 'static>(widget: &W, func:
+         }
+     }));
+ }
++
++/// The text of every label inside a widget, in order (the words a button shows).
++fn visible_label_texts(widget: &gtk::Widget, out: &mut Vec<String>) {
++    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
++        let text = label.text().to_string();
++        if !text.trim().is_empty() {
++            out.push(text.trim().to_string());
++        }
++    }
++    if let Some(container) = widget.downcast_ref::<gtk::Container>() {
++        for child in container.children() {
++            visible_label_texts(&child, out);
++        }
++    }
++}
+-- 
+2.98.0
+

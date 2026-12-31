@@ -22,7 +22,7 @@ mesmerize-cosmic-files
 mesmerize-cosmic-applets
 mesmerize-desktop-parts
 mesmerize-apps
-mesmerize-cosmic-hdr        PKGVER=1.12.0+hdr1.mz43 PKGREL=1 COSMIC_HDR_REPO=file:///repo/upstream/cosmic-hdr COSMIC_HDR_COMP=95c96fe9e0a64150129e32cdf6a25708e5100236 COSMIC_HDR_SMITHAY=7065e6418f1050dd4ae212dd0cafccf3cc3183fd COSMIC_HDR_SETTINGS=5d2a51e7f524ede7534fd46f41c7dd4d6d54edb8
+mesmerize-cosmic-hdr        PKGVER=1.12.0+hdr1.mz43 PKGREL=1 COSMIC_HDR_REPO=file:///repo/upstream/cosmic-hdr COSMIC_HDR_COMP=95c96fe9e0a64150129e32cdf6a25708e5100236 COSMIC_HDR_SMITHAY=7065e6418f1050dd4ae212dd0cafccf3cc3183fd COSMIC_HDR_SETTINGS=ac6e70228243b0e2bd6828084fab6735946e7e5a
 # Stock COSMIC parts the desktop uses unchanged (Arch's own recipes, see stock/README.md)
 stock/cosmic-randr
 stock/cosmic-idle

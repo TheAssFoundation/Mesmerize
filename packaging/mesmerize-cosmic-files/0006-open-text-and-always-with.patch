@@ -1,0 +1,564 @@
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:30:20 +0000
+Subject: [PATCH] Open: text by what is inside, and "always open with this
+ program"
+
+- A file no program claims (.bak, .old, an unknown ending) opens in the text editor when there is text in it. For the
+  rest the "Open with" dialog asks. Before, xdg-open handed such files to a web browser.
+- The "Open with" dialog has a checkbox that remembers the program for the type of file.
+- A default program for a type that no program claims by itself was written down but never used. It is now.
+- A default program that is not installed any more no longer hides the system's default.
+
+Written with AI assistance (Claude).
+---
+ i18n/de/cosmic_files.ftl    |   1 +
+ i18n/en/cosmic_files.ftl    |   1 +
+ i18n/es/cosmic_files.ftl    |   1 +
+ i18n/fr/cosmic_files.ftl    |   1 +
+ i18n/it/cosmic_files.ftl    |   1 +
+ i18n/nl/cosmic_files.ftl    |   1 +
+ i18n/pl/cosmic_files.ftl    |   1 +
+ i18n/pt-BR/cosmic_files.ftl |   1 +
+ i18n/sv/cosmic_files.ftl    |   1 +
+ src/app.rs                  | 142 ++++++++++++++++++++++++++----------
+ src/mime_app.rs             |  53 ++++++++++++++
+ src/mime_icon.rs            |  71 ++++++++++++++++++
+ 12 files changed, 236 insertions(+), 39 deletions(-)
+
+diff --git a/i18n/de/cosmic_files.ftl b/i18n/de/cosmic_files.ftl
+index 6dc520d..ab4be80 100644
+--- a/i18n/de/cosmic_files.ftl
++++ b/i18n/de/cosmic_files.ftl
+@@ -88,6 +88,7 @@ save-file = Datei speichern
+ ## Öffnen-mit-Dialog
+ 
+ open-with-title = Wie möchtest du „{ $name }“ öffnen?
++open-with-always = Diesen Dateityp immer mit diesem Programm öffnen
+ browse-store = { $store } durchsuchen
+ other-apps = Andere Anwendungen
+ related-apps = Ähnliche Anwendungen
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index 7ca26fd..ab76eba 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -96,6 +96,7 @@ save-file = Save file
+ 
+ ## Open With Dialog
+ open-with-title = How do you want to open "{$name}"?
++open-with-always = Always open this type of file with this program
+ browse-store = Browse {$store}
+ other-apps = Other applications
+ related-apps = Related applications
+diff --git a/i18n/es/cosmic_files.ftl b/i18n/es/cosmic_files.ftl
+index 4794c10..b6eaf19 100644
+--- a/i18n/es/cosmic_files.ftl
++++ b/i18n/es/cosmic_files.ftl
+@@ -94,6 +94,7 @@ save-file = Guardar archivo
+ ## Open With Dialog
+ 
+ open-with-title = ¿Cómo quiere abrir "{ $name }"?
++open-with-always = Abrir siempre este tipo de archivo con este programa
+ browse-store = Explorar { $store }
+ other-apps = Otras aplicaciones
+ related-apps = Aplicaciones relacionadas
+diff --git a/i18n/fr/cosmic_files.ftl b/i18n/fr/cosmic_files.ftl
+index fe06d06..1e19594 100644
+--- a/i18n/fr/cosmic_files.ftl
++++ b/i18n/fr/cosmic_files.ftl
+@@ -92,6 +92,7 @@ save-file = Enregistrer le fichier
+ ## Open With Dialog
+ 
+ open-with-title = Comment souhaitez-vous ouvrir "{ $name }" ?
++open-with-always = Toujours ouvrir ce type de fichier avec ce programme
+ browse-store = Parcourir { $store }
+ 
+ ## Permanently delete Dialog
+diff --git a/i18n/it/cosmic_files.ftl b/i18n/it/cosmic_files.ftl
+index 17abad0..43b9888 100644
+--- a/i18n/it/cosmic_files.ftl
++++ b/i18n/it/cosmic_files.ftl
+@@ -94,6 +94,7 @@ save-file = Salva file
+ ## Open With Dialog
+ 
+ open-with-title = Come vuoi aprire il file "{ $name }"?
++open-with-always = Apri sempre questo tipo di file con questo programma
+ browse-store = Cerca in { $store }
+ other-apps = Altre applicazioni
+ related-apps = Applicazioni simili
+diff --git a/i18n/nl/cosmic_files.ftl b/i18n/nl/cosmic_files.ftl
+index 51d3ccb..e85f85b 100644
+--- a/i18n/nl/cosmic_files.ftl
++++ b/i18n/nl/cosmic_files.ftl
+@@ -92,6 +92,7 @@ save-file = Bestand opslaan
+ ## Open With Dialog
+ 
+ open-with-title = Hoe wilt u “{ $name }” openen?
++open-with-always = Dit type bestand altijd met dit programma openen
+ browse-store = { $store } verkennen
+ other-apps = Andere toepassingen
+ related-apps = Gerelateerde toepassingen
+diff --git a/i18n/pl/cosmic_files.ftl b/i18n/pl/cosmic_files.ftl
+index 2a1a8d8..8a065e0 100644
+--- a/i18n/pl/cosmic_files.ftl
++++ b/i18n/pl/cosmic_files.ftl
+@@ -90,6 +90,7 @@ save-file = Zapisz plik
+ ## Open With Dialog
+ 
+ open-with-title = Czym chcesz otworzyć „{ $name }”?
++open-with-always = Zawsze otwieraj ten typ pliku tym programem
+ browse-store = Przeglądaj { $store }
+ other-apps = Inne aplikacje
+ related-apps = Pokrewne aplikacje
+diff --git a/i18n/pt-BR/cosmic_files.ftl b/i18n/pt-BR/cosmic_files.ftl
+index 6c45ec6..b064fdb 100644
+--- a/i18n/pt-BR/cosmic_files.ftl
++++ b/i18n/pt-BR/cosmic_files.ftl
+@@ -93,6 +93,7 @@ save-file = Salvar arquivo
+ ## Open With Dialog
+ 
+ open-with-title = Como deseja abrir "{ $name }"?
++open-with-always = Sempre abrir este tipo de arquivo com este programa
+ browse-store = Procurar em { $store }
+ other-apps = Outros aplicativos
+ related-apps = Aplicativos relacionados
+diff --git a/i18n/sv/cosmic_files.ftl b/i18n/sv/cosmic_files.ftl
+index 0919b8a..d835d2c 100644
+--- a/i18n/sv/cosmic_files.ftl
++++ b/i18n/sv/cosmic_files.ftl
+@@ -70,6 +70,7 @@ save-file = Spara fil
+ ## Öppna med dialogruta
+ 
+ open-with-title = Hur vill du öppna "{ $name }"?
++open-with-always = Öppna alltid den här filtypen med det här programmet
+ browse-store = Bläddra i { $store }
+ 
+ ## Byt namn dialogruta
+diff --git a/src/app.rs b/src/app.rs
+index 37c85c5..3906411 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -413,6 +413,7 @@ pub enum Message {
+     OpenInNewTab(Option<Entity>),
+     OpenInNewWindow(Option<Entity>),
+     OpenItemLocation(Option<Entity>),
++    OpenWithAlways(bool),
+     OpenWithBrowse,
+     OpenWithDialog(Option<Entity>),
+     OpenWithSelection(usize),
+@@ -586,7 +587,11 @@ pub enum DialogPage {
+     OpenWith {
+         path: PathBuf,
+         mime: mime_guess::Mime,
++        /// there is text in the file: the text editors are offered first
++        is_text: bool,
+         selected: usize,
++        /// remember the program for this type
++        always: bool,
+         store_opt: Option<Arc<MimeApp>>,
+         search_app_name: String,
+     },
+@@ -810,6 +815,31 @@ impl App {
+         }
+     }
+ 
++    /// Ask which program opens a file.
++    fn open_with_dialog(&mut self, path: PathBuf, mime: Mime) -> Task<Message> {
++        let is_text = mime_icon::has_text_inside(&path);
++        let store_opt = "x-scheme-handler/mime"
++            .parse::<Mime>()
++            .ok()
++            .and_then(|mime| self.mime_app_cache.get(&mime).first().cloned());
++        let dialog = self.push_dialog(
++            DialogPage::OpenWith {
++                path,
++                mime,
++                is_text,
++                selected: 0,
++                always: false,
++                store_opt,
++                search_app_name: String::new(),
++            },
++            Some(CONFIRM_OPEN_WITH_BUTTON_ID.clone()),
++        );
++        Task::batch([
++            dialog,
++            widget::text_input::focus(self.dialog_text_input.clone()),
++        ])
++    }
++
+     fn open_file(&mut self, paths: &[impl AsRef<Path>]) -> Task<Message> {
+         let mut tasks = Vec::new();
+ 
+@@ -870,6 +900,28 @@ impl App {
+                 continue;
+             }
+ 
++            // An ending that says nothing, or one that also belongs to something else (.ts is TypeScript and a kind of
++            // film): what is inside decides.
++            let (texts, paths): (Vec<_>, Vec<_>) =
++                if mime == "application/octet-stream" || mime.type_() == mime_guess::mime::VIDEO {
++                    paths
++                        .into_iter()
++                        .partition(|path| mime_icon::has_text_inside(path))
++                } else {
++                    (Vec::new(), paths)
++                };
++            let (not_opened, paths) = if texts.is_empty()
++                || self.launch_from_mime_cache(&mime_guess::mime::TEXT_PLAIN, &texts)
++            {
++                (Vec::new(), paths)
++            } else {
++                (texts, paths)
++            };
++            let paths = [not_opened, paths].concat();
++            if paths.is_empty() {
++                continue;
++            }
++
+             // Try mime apps, which should be faster than xdg-open
+             if self.launch_from_mime_cache(&mime, &paths) {
+                 continue;
+@@ -884,7 +936,28 @@ impl App {
+                 }
+             }
+ 
++            // No program for this type. Text goes to the text editor whatever the file is called (.bak, .old, .orig).
++            let (texts, paths): (Vec<_>, Vec<_>) = paths
++                .into_iter()
++                .partition(|path| mime_icon::has_text_inside(path));
++            let mut paths = paths;
++            if !texts.is_empty()
++                && !self.launch_from_mime_cache(&mime_guess::mime::TEXT_PLAIN, &texts)
++            {
++                paths.extend(texts);
++            }
++
++            // For the rest: ask which program, and offer to remember it. (xdg-open would hand the file to a web browser.)
++            #[cfg(feature = "desktop")]
++            if !self.mime_app_cache.apps().is_empty() {
++                for path in paths {
++                    tasks.push(self.open_with_dialog(path, mime.clone()));
++                }
++                continue;
++            }
++
+             // Fall back to using open crate
++            #[allow(unreachable_code)]
+             for path in paths {
+                 match open::that_detached(&path) {
+                     Ok(()) => {
+@@ -3247,12 +3320,15 @@ impl Application for App {
+                         DialogPage::OpenWith {
+                             path,
+                             mime,
++                            is_text,
+                             selected,
++                            always,
+                             search_app_name,
+                             ..
+                         } => {
++                            let mut remember = None;
+                             let mut available_apps =
+-                                self.mime_app_cache.get_apps_for_mime(&mime, true);
++                                self.mime_app_cache.get_apps_for_file(&mime, is_text, true);
+                             available_apps.retain(|(app, _)| {
+                                 app.name
+                                     .to_lowercase()
+@@ -3261,6 +3337,9 @@ impl Application for App {
+                             });
+ 
+                             if let Some((app, _)) = available_apps.get(selected) {
++                                if always {
++                                    remember = Some(app.id.clone());
++                                }
+                                 if let Some(mut command) =
+                                     app.command(&[&path]).and_then(|v| v.into_iter().next())
+                                 {
+@@ -3292,6 +3371,9 @@ impl Application for App {
+                                     );
+                                 }
+                             }
++                            if let Some(id) = remember {
++                                self.mime_app_cache.set_default(mime, id);
++                            }
+                         }
+                         DialogPage::PermanentlyDelete { paths } => {
+                             tasks.push(self.operation(Operation::PermanentlyDelete { paths }));
+@@ -3855,6 +3937,11 @@ impl Application for App {
+                         .map(|parent| self.open_tab(Location::Path(parent), true, Some(vec![path])))
+                 }));
+             }
++            Message::OpenWithAlways(value) => {
++                if let Some(DialogPage::OpenWith { always, .. }) = self.dialog_pages.front_mut() {
++                    *always = value;
++                }
++            }
+             Message::OpenWithBrowse => match self.dialog_pages.pop_front() {
+                 Some((
+                     DialogPage::OpenWith {
+@@ -3899,24 +3986,8 @@ impl Application for App {
+                         let Some(path) = item.path_opt() else {
+                             continue;
+                         };
+-                        return Task::batch([
+-                            self.push_dialog(
+-                                DialogPage::OpenWith {
+-                                    path: path.clone(),
+-                                    mime: item.mime.clone(),
+-                                    selected: 0,
+-                                    store_opt: "x-scheme-handler/mime"
+-                                        .parse::<mime_guess::Mime>()
+-                                        .ok()
+-                                        .and_then(|mime| {
+-                                            self.mime_app_cache.get(&mime).first().cloned()
+-                                        }),
+-                                    search_app_name: String::new(),
+-                                },
+-                                Some(CONFIRM_OPEN_WITH_BUTTON_ID.clone()),
+-                            ),
+-                            widget::text_input::focus(self.dialog_text_input.clone()),
+-                        ]);
++                        let (path, mime) = (path.clone(), item.mime.clone());
++                        return self.open_with_dialog(path, mime);
+                     }
+                 }
+             }
+@@ -5104,23 +5175,7 @@ impl Application for App {
+                         .cloned()
+                     {
+                         match item_from_path(&path, IconSizes::default()) {
+-                            Ok(item) => {
+-                                return self.push_dialog(
+-                                    DialogPage::OpenWith {
+-                                        path,
+-                                        mime: item.mime,
+-                                        selected: 0,
+-                                        store_opt: "x-scheme-handler/mime"
+-                                            .parse::<mime_guess::Mime>()
+-                                            .ok()
+-                                            .and_then(|mime| {
+-                                                self.mime_app_cache.get(&mime).first().cloned()
+-                                            }),
+-                                        search_app_name: String::new(),
+-                                    },
+-                                    None,
+-                                );
+-                            }
++                            Ok(item) => return self.open_with_dialog(path, item.mime),
+                             Err(err) => {
+                                 log::warn!(
+                                     "failed to get item for path {}: {}",
+@@ -5980,10 +6035,11 @@ impl Application for App {
+             DialogPage::OpenWith {
+                 path,
+                 mime,
++                is_text,
+                 selected,
++                always,
+                 store_opt,
+                 search_app_name,
+-                ..
+             } => {
+                 let name = match path.file_name() {
+                     Some(file_name) => file_name.to_str(),
+@@ -5991,7 +6047,8 @@ impl Application for App {
+                 };
+ 
+                 let mut column = widget::list_column();
+-                let mut available_apps = self.mime_app_cache.get_apps_for_mime(mime, true);
++                let mut available_apps =
++                    self.mime_app_cache.get_apps_for_file(mime, *is_text, true);
+                 available_apps.retain(|(app, _)| {
+                     app.name
+                         .to_lowercase()
+@@ -6072,7 +6129,9 @@ impl Application for App {
+                             Message::DialogUpdate(DialogPage::OpenWith {
+                                 path: path.clone(),
+                                 mime: mime.clone(),
++                                is_text: *is_text,
+                                 selected: *selected,
++                                always: *always,
+                                 store_opt: store_opt.clone(),
+                                 search_app_name,
+                             })
+@@ -6092,7 +6151,12 @@ impl Application for App {
+                         } else {
+                             Length::Shrink
+                         }
+-                    }));
++                    }))
++                    .control(
++                        widget::checkbox(*always)
++                            .label(fl!("open-with-always"))
++                            .on_toggle(Message::OpenWithAlways),
++                    );
+ 
+                 if let Some(app) = store_opt {
+                     dialog = dialog.tertiary_action(
+diff --git a/src/mime_app.rs b/src/mime_app.rs
+index 2785f48..c8d18a9 100644
+--- a/src/mime_app.rs
++++ b/src/mime_app.rs
+@@ -254,6 +254,17 @@ impl MimeAppCache {
+         &self,
+         mime_type: &Mime,
+         include_other: bool,
++    ) -> Vec<(&Arc<MimeApp>, MimeAppMatch)> {
++        self.get_apps_for_file(mime_type, false, include_other)
++    }
++
++    /// As `get_apps_for_mime`; for a file with text in it, whatever its type, the text editors come right after the
++    /// programs of its type.
++    pub fn get_apps_for_file(
++        &self,
++        mime_type: &Mime,
++        is_text: bool,
++        include_other: bool,
+     ) -> Vec<(&Arc<MimeApp>, MimeAppMatch)> {
+         let mut results = Vec::new();
+         let mut dedupe = FxHashSet::default();
+@@ -293,6 +304,15 @@ impl MimeAppCache {
+             }
+         }
+ 
++        if is_text {
++            results.extend(
++                self.get(&mime_guess::mime::TEXT_PLAIN)
++                    .iter()
++                    .filter(|&mime_app| dedupe.insert(&mime_app.id))
++                    .map(|mime_app| (mime_app, MimeAppMatch::Related)),
++            );
++        }
++
+         if include_other {
+             results.extend({
+                 let mut apps = self
+@@ -332,6 +352,20 @@ impl MimeAppCache {
+         let mut list = cosmic_mime_apps::List::default();
+         let paths = cosmic_mime_apps::list_paths();
+         list.load_from_paths(&paths);
++        // The first list that names a type wins above, also when the program it names is not installed (any more). The
++        // defaults of the later lists (the system's) follow, so that one of them still counts then.
++        for path in &paths {
++            let mut later = cosmic_mime_apps::List::default();
++            later.load_from_paths(std::slice::from_ref(path));
++            for (mime, apps) in later.default_apps {
++                let known = list.default_apps.entry(mime).or_default();
++                for app in apps {
++                    if !known.contains(&app) {
++                        known.push(app);
++                    }
++                }
++            }
++        }
+         let locales = fde::get_languages_from_env();
+         let desktop_entries = fde::Iter::new(fde::default_paths()).entries(Some(&locales));
+         let mime_icon_cache = mime_icon::MIME_ICON_CACHE.lock().unwrap();
+@@ -432,6 +466,25 @@ impl MimeAppCache {
+             }
+         }
+ 
++        // A type that no program claims by itself, but that has a default program: the user's choice counts too.
++        for (mime, defaults) in &list.default_apps {
++            let installed = defaults.iter().any(|default| {
++                let default = default.strip_suffix(".desktop").unwrap_or(default.as_ref());
++                self.apps.iter().any(|app| app.id == default)
++            });
++            if !installed {
++                continue;
++            }
++            let mime = match shared_mime_info.unalias_mime_type(mime) {
++                Some(unaliased) if unaliased != *mime => {
++                    aliased_mimes.insert(unaliased.clone(), mime.clone());
++                    unaliased
++                }
++                _ => mime.clone(),
++            };
++            self.cache.entry(mime).or_default();
++        }
++
+         // Fetch defaults and sort apps by their default precedence.
+         for (mime, mut apps) in std::mem::take(&mut self.cache).into_iter() {
+             let defaults = list.default_app_for(&mime);
+diff --git a/src/mime_icon.rs b/src/mime_icon.rs
+index 26d899d..05a197b 100644
+--- a/src/mime_icon.rs
++++ b/src/mime_icon.rs
+@@ -132,3 +132,74 @@ pub fn is_mime_subclass_of(mime_type: &Mime, base: &Mime) -> bool {
+         .shared_mime_info
+         .mime_type_subclass(mime_type, base)
+ }
++
++/// Whether a file holds text, going by its first bytes and not by its name: `notes.bak`, `script.old`, `LICENSE.orig`,
++/// a file with an ending nobody knows.
++pub fn has_text_inside(path: impl AsRef<Path>) -> bool {
++    use std::io::Read;
++
++    const LOOK_AT: u64 = 8192;
++    let path = path.as_ref();
++    // only ordinary files: reading a pipe or a device could wait for ever
++    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
++        return false;
++    }
++    let mut start = Vec::with_capacity(LOOK_AT as usize);
++    match fs::File::open(path) {
++        Ok(file) => {
++            if file.take(LOOK_AT).read_to_end(&mut start).is_err() {
++                return false;
++            }
++        }
++        Err(_) => return false,
++    }
++    bytes_are_text(&start)
++}
++
++fn bytes_are_text(bytes: &[u8]) -> bool {
++    // UTF-16 with its mark
++    if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
++        return bytes.len() % 2 == 0 && bytes.len() > 2;
++    }
++    // no control characters but tab, line ends, form feed, backspace and escape (coloured logs)
++    let plain = bytes
++        .iter()
++        .all(|byte| !matches!(byte, 0..=7 | 0x0b | 0x0e..=0x1a | 0x1c..=0x1f | 0x7f));
++    if !plain {
++        return false;
++    }
++    match std::str::from_utf8(bytes) {
++        Ok(_) => true,
++        // cut in the middle of a letter at the end of what was read
++        Err(err) if err.error_len().is_none() => true,
++        // an older encoding such as Latin-1: mostly plain letters, with a few others
++        Err(_) => bytes.iter().filter(|byte| !byte.is_ascii()).count() * 10 < bytes.len() * 3,
++    }
++}
++
++#[cfg(test)]
++mod text_tests {
++    use super::{bytes_are_text, has_text_inside};
++
++    #[test]
++    fn text_is_told_from_the_rest() {
++        assert!(bytes_are_text(b"#!/bin/bash\necho hi\n"));
++        assert!(bytes_are_text(b""));
++        assert!(bytes_are_text("na\u{ef}ve \u{1f600}\r\n".as_bytes()));
++        assert!(bytes_are_text(&"caf\u{e9}".as_bytes()[..4])); // cut inside the last letter
++        assert!(bytes_are_text(b"caf\xe9 au lait\n")); // Latin-1
++        assert!(bytes_are_text(b"\x1b[31mred\x1b[0m\n"));
++        assert!(bytes_are_text(b"\xff\xfeh\0i\0"));
++        assert!(!bytes_are_text(b"\x7fELF\x02\x01\x01\0"));
++        assert!(!bytes_are_text(b"\x89PNG\r\n\x1a\n\0\0"));
++        assert!(!bytes_are_text(b"\xff\xd8\xff\xe0\0\x10JFIF"));
++        assert!(!bytes_are_text(&[0x80, 0x91, 0xa2, 0xb3, 0xc4, 0xd5]));
++    }
++
++    #[test]
++    fn only_ordinary_files_are_read() {
++        assert!(!has_text_inside("/dev/zero"));
++        assert!(!has_text_inside("/"));
++        assert!(!has_text_inside("/nonexistent"));
++    }
++}
+-- 
+2.98.0
+

@@ -36,6 +36,10 @@ Mesmerize, and hide where those programs are missing. Not for X11.
 | [`frontend/`](frontend) | the program: layout, edit mode, the data feeds (Python, GTK 3) |
 | [`frontend/native/eww-place.c`](frontend/native/eww-place.c) | a GTK module loaded into eww (`GTK_MODULES`): moves and resizes windows that are already open. eww itself is unchanged |
 
+Dropping a program on the crates widget needs an eww that hands the dropped name over as `$1`, which 0.6.0 does not do yet: patch in
+[`packaging/mesmerize-eww/0002-values-as-shell-arguments.patch`](https://github.com/TheAssFoundation/Mesmerize/blob/main/packaging/mesmerize-eww/0002-values-as-shell-arguments.patch).
+With a stock eww a drop does nothing; `{}` in its place would let a file's name run commands.
+
 Your own widgets can be edited the same way: see "A new widget" in [frontend/README.md](frontend/README.md).
 
 This is the `widgets` folder of Mesmerize, published on its own; changes are made there and copied here.
