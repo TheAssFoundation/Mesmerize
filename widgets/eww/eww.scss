@@ -155,9 +155,10 @@ tooltip label, .tray menu label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 .net-off { color: rgba(255, 255, 255, 0.45); }
 .crate-off .app-icon { opacity: 0.55; }
 
-.burger { padding: 10px 8px; }
+.burger { padding: 4px 4px; }
 .burger .bar { min-width: 18px; min-height: 2px; margin: 2px 0; background-color: rgba(255, 255, 255, 0.85); border-radius: 1px; }
-.burger-button { min-width: 36px; }
+.burger-button { min-width: 28px; min-height: 28px; margin: 4px; padding: 0; }
+.burger-row { margin: 0; }
 
 .drop-hint { border: 2px dashed rgba(255, 255, 255, 0.35); border-radius: 14px; padding: 12px 16px; margin: 6px; }
 .drop-folder { min-width: 48px; min-height: 48px; margin-bottom: 6px; opacity: 0.7; background-repeat: no-repeat; background-position: center;
@@ -172,4 +173,3 @@ tooltip label, .tray menu label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 .crates-grid.size-small .app-icon { min-width: 32px; min-height: 32px; background-size: 32px 32px; }
 .crates-grid.size-medium .app-icon { min-width: 48px; min-height: 48px; background-size: 48px 48px; }
 .crates-grid.size-large .app-icon { min-width: 64px; min-height: 64px; background-size: 64px 64px; }
-.crates-grid .burger-button { min-width: 28px; min-height: 28px; margin-left: 4px; }

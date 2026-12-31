@@ -523,6 +523,7 @@ def list_apps(as_json):
             approved = False
         rows.append({"name": p.stem, "label": cur["label"] or p.stem, "icon": cur["icon"], "command": cur["command"],
                      "net": cur["net"], "dbus": cur["dbus"], "home": cur["home"], "userns": cur["userns"],
+                     "browser_sandbox": cur["browser_sandbox"],
                      "mem": cur["mem"], "cpu": cur["cpu"], "tasks": cur["tasks"], "folders": cur["folders"],
                      "approved": approved, "running": 1 if box_pid(p.stem) else 0})
     if as_json:

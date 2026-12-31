@@ -185,7 +185,7 @@ class CrateWindow(Gtk.ApplicationWindow):
         switch_row("Browser's own sandbox",
                    "Off: Chromium browsers (Brave, Chrome) start without their own sandbox, and the box is their only one. "
                    "Their own sandbox cannot start inside a box yet.",
-                   a["browser_sandbox"] == "on", lambda on: self.change(a, "browser_sandbox", "on" if on else "off"))
+                   a.get("browser_sandbox", "on") == "on", lambda on: self.change(a, "browser_sandbox", "on" if on else "off"))
         switch_row("Own private home",
                    "Off gives the app your real home folder. Shown as a warning on each start.",
                    a["home"] == "private", lambda on: self.change(a, "home", "private" if on else "shared"))
