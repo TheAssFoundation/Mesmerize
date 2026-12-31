@@ -9,7 +9,7 @@
 # cosmic-panel is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-panel
 pkgver=1.12.0.mz5
-pkgrel=1
+pkgrel=2
 epoch=1
 pkgdesc='Desktop panel (Mesmerize; from COSMIC Panel by System76: the middle applets can live in a popout)'
 arch=(x86_64)
@@ -65,4 +65,8 @@ check() {
 package() {
   cd cosmic-panel
   just rootdir="$pkgdir" install
+  # one button for the menu in the dock: the launcher's and the app library's both open ../mesmerize-menu
+  local dock="$pkgdir/usr/share/cosmic/com.system76.CosmicPanel.Dock/v1/plugins_center"
+  sed -i 's/"com.system76.CosmicPanelLauncherButton", *//' "$dock"
+  ! grep CosmicPanelLauncherButton "$dock" && grep -q CosmicPanelAppButton "$dock"
 }

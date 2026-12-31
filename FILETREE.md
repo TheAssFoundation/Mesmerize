@@ -75,10 +75,10 @@
     - `0001-mesmerize-theme-follow.patch`: format-patch series of `cosmic-settings-daemon` mesmerize/gtk-twin over epoch-1.12.0 (GTK twin, GTK by name, KDE/Qt follow)
 - `scripts/build-package.sh`: makepkg for one folder under packaging/ (argument: the folder name) in RAM inside a capped systemd scope; output in dist-local/<name>-<pkgver>-<pkgrel>/
 - `dist-local/protection-page/`: Process protection page round: review.html, recovery-stub.py (SIMULATED supervisor for UI tests), steps-*.txt, run-*/ nested screenshots and logs, build logs
-- `dist-local/acc30/`: ACC30 evidence (old-/new- nested pictures of the screen reader switch, 30 Dec 2026); the patch is `packaging/mesmerize-cosmic-hdr/cosmic-settings/0025-…patch`
+- `dist-local/acc30/`: ACC30 evidence (old-/new- nested pictures of the screen reader switch, 30 Dec 2026); the patch is `packaging/mesmerize-cosmic-hdr/cosmic-settings/0028-…patch`
 - `dist-local/accessibility29/`: ACC29 evidence: review.html (the page to read), ledger-stub.py (SIMULATED supervisor for the Accessibility tests), snapshot.sh (copies the private config each second), steps-*.txt (nested UI steps), final/, layout/, all/ (pictures)
 - `dist-local/mesmerize-cosmic-hdr-mz40-6/`: the repacked HDR package with the ACC29 Settings (SHA256SUMS, repack.log); mz40-5 stays in dist-local/mesmerize-cosmic-hdr-mz40-5/ for undo
-- `packaging/mesmerize-cosmic-hdr/cosmic-settings/0024-accessibility-screen-reader-switch-uses-the-process-protection-part.patch`: screen reader switch on the Accessibility page uses the Process protection part calls (ACC29)
+- `packaging/mesmerize-cosmic-hdr/cosmic-settings/0024-0031`: Recovery switches, video frame generation, screen reader switch (0026, 0028), stacking switch, Focus navigation removed, power button dropdown, one Mesmerize menu choice
 - `packaging/mesmerize-cosmic-files/0002-iced-tiny-skia-no-panic-on-resize.patch`: desktop icons survive a display scale change
 - `packaging/mesmerize-cosmic-hdr/cosmic-settings/0004-…patch`: the Process protection page in Settings
 
@@ -124,7 +124,7 @@
   - dist-local/auto-hdr/package-mz18/: the built package, logs, receipt
 - dist-local/glass-sweep/: labradorite sweep evidence (review.html, sweep.webm, desktop.webm, toggle.png) and its nested tests (run.sh, client.sh, ap.sh, seed.sh)
 - dist-local/glass-perf/: cheaper stones, pointer materials, Flux popup: evidence (review.html, *.webm, *.png), nested tests (run.sh, client.sh, run2.sh, client2.sh, seed.sh), compare.py and sheet.py for pictures
-- `packaging/mesmerize-branding/`: rebrand.py (Mesmerize's name in a COSMIC source tree), make-icons.py + icons/ (Assle), repack-hdr.sh (new Settings into a built HDR package), README (what is renamed, kept, credited)
+- `packaging/mesmerize-branding/`: rebrand.py (Mesmerize's name in a COSMIC source tree), make-logo.py + source/ + icons/mesmerize-logo.* (the logo), repack-hdr.sh (new Settings into a built HDR package), README (what is renamed, kept, credited)
 - `packaging/mesmerize-apps/`: one recipe, ten packages: the stock applications under Mesmerize's name
 - `packaging/mesmerize-settings/`: Settings package (cosmic-hdr settings + our patches, linked from mesmerize-cosmic-hdr/cosmic-settings)
 - `packaging/mesmerize-artwork/`: wallpapers (PAINTINGS.tsv, crop.py), icon theme, theme bundles
@@ -243,8 +243,15 @@
 - `dist-local/release/review.html` — evidence page of the release; `dist-local/release/2026.12.29/` — archive, manifest, test output
 - `scripts/desktop-local.sh` — the one desktop package for this computer from the parts in dist-local/desktop-local/parts (a given part file replaces its part); `dist-local/desktop-local/install.sh`, `undo.sh` — root part and the way back
 
+packaging/mesmerize-switcher/        Alt+Tab (ALTTAB32): carousel of live window cards; PKGBUILD, README, man page, user unit
+packaging/mesmerize-switcher/src/app.rs       windows in the order used, their live copies, keys, mouse, the hang guard
+packaging/mesmerize-switcher/src/carousel.rs  where each card is; unit tests   gl.rs drawing   buffers.rs text.rs icons.rs (from Pivot, MIT)   ipc.rs next/previous
 packaging/mesmerize-menu/            Mesmerize launcher (MENU31): grid, search, settings, Super toggle
-packaging/mesmerize-menu/mesmerize-menu   the launcher (GTK4 + gtk4-layer-shell, Python); ~/.local/bin/mesmerize-menu links here
+packaging/mesmerize-menu/mesmerize-menu   the launcher (GTK4 + gtk4-layer-shell, Python)
+packaging/mesmerize-menu/PKGBUILD         its package; data/ = hidden entries that send the old COSMIC names to the menu
+packaging/mesmerize-apps/menu-page.svg    picture on the last first-start page
 packaging/mesmerize-menu/menu_core.py     list of programs, settings file, theme colours, toggle's pid check (no display needed)
-packaging/mesmerize-menu/tests/test_menu_core.py  12 unit tests of menu_core
+packaging/mesmerize-menu/tests/test_menu_core.py  16 unit tests of menu_core
+dist-local/settings31/            OPEN31 evidence (review.html), new-user test (fresh-run.sh), settings source bundle
+dist-local/crate31/               crate window, crates widget and Brave tests with a real pointer (run.sh)
 dist-local/menu31/                         nested-compositor test client scripts, steps, screenshots (shots/), toggle-result.txt

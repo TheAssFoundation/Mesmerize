@@ -1,5 +1,33 @@
 # Mesmerize session log
 
+## 2026-12-31 05:16 EST · OPEN31: menu packaged, one Settings series, crate and widget checks done (installed, desktop 1.55)
+- Settings patches live only in packaging/mesmerize-cosmic-hdr/cosmic-settings (0001-0031, tree eef0d95ab00e, recorded in series.tsv); packaging/mesmerize-settings links to them. Never build Settings from plain diffs: that is how three features got lost on 30 Dec. Local checkout fast-forwarded to 5d2a51e7f; its old loose edits (same content) are in its git stash.
+- mesmerize-menu is a part of the one desktop package; desktop-local.sh no longer needs --drop.
+- Tests: dist-local/settings31/fresh-run.sh (new user's desktop), dist-local/crate31/run.sh (crate window, widget, Brave's bar). bash with private_net.
+- Back to 1.53: dist-local/desktop-local/build-53-install.sh, then put dist-local/settings31/owner-overrides-before/ back.
+- Next: owner looks (Super, Settings > Window management, crates widget) and signs crate off or not. The next release needs a full mesmerize-cosmic-hdr build from recipes.list (Settings commit updated; compositor commit and version not).
+
+## 2026-12-31 04:30 EST · ALTTAB32: our own Alt+Tab, a carousel of live cards (installed, desktop 1.53)
+- packaging/mesmerize-switcher (new), settings-daemon package mz5-2 points Alt+Tab and Super+Tab at it and depends on it. User unit mesmerize-switcher.service, started by graphical-session.target.
+- Tests: dist-local/alttab32/run.sh NAME PW PH SCALE steps-*.txt N (private_net; SWITCHER=binary, MORE_SEED for the shortcut file; eikeys-hold holds keys down). timing.py reads a WAYLAND_DEBUG log.
+- Found: cosmic-comp answers a window copy at once and counts changes since the last copy only (age 1), so one buffer per window and our own pace. Build packages with CARGO_TARGET_DIR unset.
+- LOGO31-TEXT: Assle pictures and slogans removed, pushed as bf0d4e41c.
+- Next: owner tries Alt+Tab; LAUNCH31-PKG (package the menu).
+
+## 2026-12-31 03:57 EST · MENU36: the launcher is resized by dragging its border
+- packaging/mesmerize-menu; live from the next Super press (the command is a link to it). Tested nested at five screen sizes, dist-local/menu36/run.sh NAME PW PH SCALE LW LH (private_net). 15 unit tests.
+- Next: owner tries it with the real mouse; ALTTAB31; LAUNCH31-PKG (python-cairo is needed by the menu now).
+
+## 2026-12-31 03:14 EST · LOGO31: the green glass is the Mesmerize logo (installed, desktop 1.50)
+- Cut out with packaging/mesmerize-branding/make-logo.py; icon swapped in the two built parts, no compile. Seen on the live taskbar. Evidence: dist-local/logo31/review.html. Undo: dist-local/desktop-local/undo.sh.
+- Owner confirmed LAUNCH31 (Super key, panel icon).
+- Pushed as 0df5201ab, alone; the 10 earlier crate and widgets commits stay local (their mouse checks are owed).
+- Next: owner decides on the Assle words in README and CONTRIBUTING (LOGO31-TEXT); AUR applets recipe at the next release.
+
+## 2026-12-31 03:10 EST · LAUNCH31: Super key setting and panel icon open the Mesmerize menu
+- User settings only, no package change; details and backup in BACKLOG.md (LAUNCH31). Panel button process checked up; Super and the click not yet tried by the owner.
+- Next: owner's check; ALTTAB31 (Alt+Tab has no program since cosmic-launcher was removed); LAUNCH31-PKG (package the menu).
+
 ## 2026-12-31 00:25 EST · BTITLE31: browsers use the desktop's title bar by default (installed, desktop 1.35)
 - mesmer-gtk 0.1.4: `browsers()` in `mesmer-gtk/system/mesmer-gtk`; removal in the install scripts of mesmer-gtk, `scripts/release-arch.py` and `packaging/release/foreign/pack.py`. Unit tests 6 of 6.
 - Tested with real Firefox 162, Chromium 159 and Brave at 1080p and 4K (100 %), plus a user's own choice: `dist-local/browser-title/` (run.sh, driver.sh, review.html).

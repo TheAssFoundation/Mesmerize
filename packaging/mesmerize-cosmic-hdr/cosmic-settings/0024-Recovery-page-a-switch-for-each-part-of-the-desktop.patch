@@ -1,0 +1,106 @@
+From 05e4627c2c78d84a4df33397c193f91b08294f49 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 05:22:55 -0500
+Subject: [PATCH 24/31] Recovery page: a switch for each part of the desktop
+
+Each part of the desktop has its own switch: on = protected and kept
+running (started at once if it is down), off = switched off (the
+supervisor stops it and does not start it again). The Start button stays
+for parts that are down. Uses the supervisor's Start, Retry and Stop
+methods on net.mesmerize.Recovery1. AI-assisted.
+---
+ .../src/pages/system/protection.rs            | 56 ++++++++++++++++---
+ 1 file changed, 48 insertions(+), 8 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/system/protection.rs b/cosmic-settings/src/pages/system/protection.rs
+index 6f6a6dafd..f16960f61 100644
+--- a/cosmic-settings/src/pages/system/protection.rs
++++ b/cosmic-settings/src/pages/system/protection.rs
+@@ -146,6 +146,8 @@ pub enum Message {
+     Restore(String, bool),
+     /// Start a part that is down.
+     Retry(String),
++    /// Protect a part (`true`: it is started and kept running) or switch it off (`false`).
++    SetPart(String, bool),
+     Parts(Vec<Part>),
+     /// `None`: no supervisor answered in this session.
+     Status(Option<Status>),
+@@ -270,6 +272,22 @@ impl Page {
+                 .map(crate::app::Message::from)
+                 .map(Into::into);
+             }
++            Message::SetPart(id, on) => {
++                // Shown at once; the supervisor's ledger follows and wins.
++                if let Some(part) = self.parts.iter_mut().find(|part| part.id == id) {
++                    part.desired = if on { "running" } else { "stopped" }.into();
++                }
++                return cosmic::Task::future(async move {
++                    if on {
++                        retry(&id).await;
++                    } else {
++                        stop(&id).await;
++                    }
++                    Message::Parts(ledger().await)
++                })
++                .map(crate::app::Message::from)
++                .map(Into::into);
++            }
+             Message::Status(status) => {
+                 self.loaded = true;
+                 self.status = status;
+@@ -330,6 +348,16 @@ async fn retry(id: &str) {
+     }
+ }
+ 
++/// The part is switched off: it stays down, and it is not started again by itself.
++async fn stop(id: &str) {
++    let Ok(proxy) = proxy().await else { return };
++    match proxy.call::<_, _, bool>("Stop", &(id,)).await {
++        Ok(true) => (),
++        Ok(false) => tracing::error!("process protection: Stop {id} was refused"),
++        Err(why) => tracing::error!("process protection: Stop {id}: {why}"),
++    }
++}
++
+ async fn set(on: bool) -> Option<Status> {
+     match proxy().await {
+         Ok(proxy) => {
+@@ -446,15 +474,27 @@ fn parts() -> Section<crate::pages::Message> {
+         .view::<Page>(move |_binder, page, section| {
+             let mut list = settings::section().title(&section.title);
+             for part in &page.parts {
+-                let item = settings::item::builder(fl!("recovery-part", id = part.id.as_str()));
+-                list = list.add(if part.down() {
+-                    item.description(part.describe()).control(
+-                        button::standard(fl!("recovery-parts", "start"))
+-                            .on_press(Message::Retry(part.id.clone())),
+-                    )
++                // One switch per part: on = protected and kept running, off = switched off.
++                let id = part.id.clone();
++                let protected = cosmic::widget::toggler(part.desired != "stopped")
++                    .on_toggle(move |on| Message::SetPart(id.clone(), on));
++                let control: cosmic::Element<'_, Message> = if part.down() {
++                    cosmic::widget::row::with_capacity(2)
++                        .spacing(12)
++                        .push(
++                            button::standard(fl!("recovery-parts", "start"))
++                                .on_press(Message::Retry(part.id.clone())),
++                        )
++                        .push(protected)
++                        .into()
+                 } else {
+-                    item.control(text::body(part.describe()))
+-                });
++                    protected.into()
++                };
++                list = list.add(
++                    settings::item::builder(fl!("recovery-part", id = part.id.as_str()))
++                        .description(part.describe())
++                        .control(control),
++                );
+             }
+             list.apply(cosmic::Element::from)
+                 .map(crate::pages::Message::Protection)
+-- 
+2.98.0
+

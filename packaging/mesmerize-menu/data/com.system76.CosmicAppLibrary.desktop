@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mesmerize Menu
+Comment=Open the Mesmerize menu (used by the panel button)
+Exec=mesmerize-menu
+Icon=com.system76.CosmicPanelAppButton
+Terminal=false
+NoDisplay=true

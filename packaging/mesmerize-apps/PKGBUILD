@@ -8,7 +8,7 @@ pkgbase=mesmerize-apps
 pkgname=(mesmerize-text-editor mesmerize-player mesmerize-monitor mesmerize-store mesmerize-viewer
          mesmerize-screenshot mesmerize-launcher mesmerize-app-library mesmerize-initial-setup mesmerize-background)
 pkgver=1.12.0.mz2
-pkgrel=2
+pkgrel=3
 epoch=1
 pkgdesc='Mesmerize desktop applications, from the COSMIC applications by System76'
 arch=(x86_64)
@@ -32,12 +32,17 @@ declare -gA _commit=(
   [bg]=54c39c4f387b1bdc3aecd75071342026b7d8aef3
 )
 _apps=(bg screenshot launcher app-library monitor initial-setup player edit viewer store)
-source=(rebrand.py mesmerize-logo.svg text-outline.py)
+# MZ_APPS="initial-setup store": only these, when one program changed
+if [[ -n ${MZ_APPS:-} ]]; then
+  read -ra _apps <<< "$MZ_APPS"; pkgname=()
+  for _a in "${_apps[@]}"; do case $_a in bg) _a=background;; edit) _a=text-editor;; esac; pkgname+=("mesmerize-$_a"); done
+fi
+source=(rebrand.py mesmerize-logo.svg text-outline.py menu-page.svg)
 for _a in "${_apps[@]}"; do
   _r=cosmic-$_a; [[ $_a == app-library ]] && _r=cosmic-applibrary
   source+=("cosmic-$_a::git+https://github.com/pop-os/$_r.git#tag=$_tag")
 done
-b2sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+b2sums=(); for _a in "${source[@]}"; do b2sums+=(SKIP); done
 
 prepare() {
   local a
@@ -57,14 +62,37 @@ prepare() {
   done
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
-  cp "$srcdir/mesmerize-logo.svg" "$srcdir/cosmic-app-library/data/icons/com.system76.CosmicAppLibrary.svg"
+  [[ ! -d $srcdir/cosmic-app-library ]] || cp "$srcdir/mesmerize-logo.svg" "$srcdir/cosmic-app-library/data/icons/com.system76.CosmicAppLibrary.svg"
+  if [[ -d $srcdir/cosmic-initial-setup ]]; then
   cp "$srcdir/mesmerize-logo.svg" "$srcdir/cosmic-initial-setup/res/icon.svg"
+  # The last page of the first-start setup shows the Mesmerize menu (../mesmerize-menu), not COSMIC's launcher. The other
+  # languages lose their sentence about the launcher, so they show the English one.
+  cp "$srcdir/menu-page.svg" "$srcdir/cosmic-initial-setup/res/launcher.svg"
+  python3 -I - "$srcdir/cosmic-initial-setup/i18n" <<'PY'
+import re, sys
+from pathlib import Path
+text = ("Press the Super (or Windows) key to open the Mesmerize Menu. Type to search and press Enter to open an app. "
+        "Drag an edge of the menu to change its size.")
+done = 0
+for f in Path(sys.argv[1]).glob("*/cosmic_initial_setup.ftl"):
+    new = "\n    .description = " + text if f.parent.name == "en" else ""
+    s, n = re.subn(r"(?m)(^launcher-page = .*)\n    \.description = .*(?:\n {5,}.*)*", lambda m: m[1] + new, f.read_text())
+    f.write_text(s); done += n and f.parent.name == "en"
+assert done == 1, "the launcher page's text has changed"
+PY
+  # one button for the menu in each layout: the launcher's and the app library's would open the same thing
+  grep -rl CosmicPanelLauncherButton "$srcdir/cosmic-initial-setup/res/layouts" | xargs sed -i '/^ *"com.system76.CosmicPanelLauncherButton",$/d'
+  ! grep -rn CosmicPanelLauncherButton "$srcdir/cosmic-initial-setup/res/layouts"
+  fi
+  if [[ -d $srcdir/cosmic-bg ]]; then
   cd "$srcdir/cosmic-bg"
   sed -i 's|backgrounds/cosmic/system76-cosmic-dark.png|backgrounds/mesmerize/klee-river-construction-landscape-1924.jpg|
           s|backgrounds/cosmic/system76-cosmic-light.png|backgrounds/mesmerize/kandinsky-composition-8-1923.jpg|' \
     data/v1/all data/dark/v1/all data/light/v1/all
   ! grep -rn backgrounds/cosmic data
+  fi
   # A saved choice of the built-in color scheme keeps working under its new name.
+  if [[ -d $srcdir/cosmic-edit ]]; then
   cd "$srcdir/cosmic-edit"
   python3 -I - <<'PY'
 from pathlib import Path
@@ -89,6 +117,7 @@ p.write_text(s.replace(old, """        let name = if dark {
         }
 """))
 PY
+  fi
 }
 
 build() {
@@ -111,14 +140,14 @@ check() {
   # nothing a person reads still says COSMIC, and the ids programs use are still there
   cd "$srcdir/stage"
   ! grep -rnE '^(Name|GenericName|Comment|Keywords)(\[[^]]*\])?=.*(COSMIC|Cosmic)' --include='*.desktop' .
-  test -f edit/usr/share/applications/com.system76.CosmicEdit.desktop
-  test "$(find . -path '*/usr/bin/*' -type f | wc -l)" -ge 10
+  [[ ! -d edit ]] || test -f edit/usr/share/applications/com.system76.CosmicEdit.desktop
+  test "$(find . -path '*/usr/bin/*' -type f | wc -l)" -ge ${#_apps[@]}
 }
 
 _app() { # stage name, stock package, stock version
   pkgdesc="$4 (Mesmerize; from $2 by System76)"
   provides=("$2=$3"); conflicts=("$2")
-  cp -a "$srcdir/stage/$1/." "$pkgdir/"
+  cp -dR --preserve=mode,timestamps "$srcdir/stage/$1/." "$pkgdir/"
 }
 package_mesmerize-text-editor() {
   depends=(cosmic-icon-theme glib2 libgcc glibc libxkbcommon wayland oniguruma)

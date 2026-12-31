@@ -151,5 +151,12 @@ class PidTest(unittest.TestCase):
                     p.kill()
 
 
+class ProgramEnvTest(unittest.TestCase):
+    def test_programs_do_not_get_the_menus_libraries(self):
+        env = {"HOME": "/h", "LD_PRELOAD": "/usr/lib/libgtk4-layer-shell.so", "MZ_MENU_PRELOADED": "1"}
+        self.assertEqual(core.program_env(env), {"HOME": "/h"})
+        self.assertIn("LD_PRELOAD", env)
+
+
 if __name__ == "__main__":
     unittest.main()

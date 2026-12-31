@@ -6,6 +6,7 @@
 mesmerize-cosmic-hdr
 mesmerize-cosmic-session
 mesmerize-switcher
+mesmerize-menu
 mesmerize-cosmic-settings-daemon
 mesmerize-settings
 mesmerize-cosmic-panel
@@ -14,9 +15,7 @@ mesmerize-cosmic-notifications
 mesmerize-cosmic-osd
 mesmerize-cosmic-files
 mesmerize-cosmic-terminal
-mesmerize-app-library
 mesmerize-background
-mesmerize-launcher
 mesmerize-workspaces
 mesmerize-portal
 mesmerize-osk

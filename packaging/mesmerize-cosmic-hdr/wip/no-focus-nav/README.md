@@ -9,4 +9,4 @@ Settings > Desktop > Window management, and holds the compositor's three keys of
 
 Base: mesmerize/settings aa617c3fd (cosmic-settings) and mesmerize/auto-stack 95c96fe9e (cosmic-comp), the trees
 the installed mesmerize-cosmic-hdr mz43-1 was built from. Check with `git apply --check` on those revisions.
-Status: patches made; compile and tests in progress (see BACKLOG FOCUS29). Not installed.
+Status, 31 December 2026: the Settings half is patch 0029 of `../../cosmic-settings`. For the compositor half see BACKLOG FOCUS29.

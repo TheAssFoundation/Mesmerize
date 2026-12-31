@@ -174,3 +174,8 @@ def stop_open_menu(pid_file, own_pid):
         return False
     os.kill(pid, signal.SIGTERM)
     return True
+
+
+def program_env(env):
+    """The environment for a program started from the menu: without the libraries and the mark that are the menu's own."""
+    return {k: v for k, v in env.items() if k not in ("LD_PRELOAD", "MZ_MENU_PRELOADED")}

@@ -11,7 +11,7 @@
 # The install steps mirror the upstream justfile.
 pkgname=mesmerize-cosmic-settings-daemon
 pkgver=1.12.0.mz5
-pkgrel=2
+pkgrel=3
 epoch=1
 pkgdesc='Cosmic settings daemon (Mesmerize: GTK -Dark/-Light theme pairs follow the COSMIC mode)'
 arch=(x86_64)
@@ -19,7 +19,7 @@ url=https://github.com/pop-os/cosmic-settings-daemon
 license=(GPL-3.0-only)
 groups=(cosmic)
 depends=(acpid adw-gtk-theme alsa-utils breeze-icons libgcc geoclue glibc libinput libpulse libpipewire
-         mesmerize-switcher playerctl cosmic-sound-theme qt6ct systemd-libs wireplumber xdg-utils)
+         mesmerize-menu mesmerize-switcher playerctl cosmic-sound-theme qt6ct systemd-libs wireplumber xdg-utils)
 makedepends=(clang cargo git libxkbcommon)
 optdepends=('pulseaudio-alsa: Media keys support' 'qt5ct: Theming support for Qt5 apps')
 provides=("cosmic-settings-daemon=1:1.12.0")
@@ -66,6 +66,9 @@ package() {
   local actions="$pkgdir/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"
   sed -i -e 's|"cosmic-launcher alt-tab"|"mesmerize-switcher next"|' -e 's|"cosmic-launcher shift-alt-tab"|"mesmerize-switcher previous"|' "$actions"
   [[ $(grep -c '"mesmerize-switcher ' "$actions") == 2 ]] || { echo 'the window switcher entries have changed' >&2; return 1; }
+  # the Super key's launcher and app library are one program here: ../mesmerize-menu
+  sed -i -e 's|AppLibrary: "cosmic-app-library"|AppLibrary: "mesmerize-menu"|' -e 's|Launcher: "cosmic-launcher"|Launcher: "mesmerize-menu"|' "$actions"
+  [[ $(grep -c ': "mesmerize-menu"' "$actions") == 2 ]] || { echo 'the launcher entries have changed' >&2; return 1; }
   install -Dm0644 data/polkit-1/rules.d/cosmic-settings-daemon.rules \
     "$pkgdir/usr/share/polkit-1/rules.d/cosmic-settings-daemon.rules"
 }

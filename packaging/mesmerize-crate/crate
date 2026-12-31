@@ -746,13 +746,15 @@ def main(argv):
         try:
             child.wait(timeout=4)
         except subprocess.TimeoutExpired:
-            return child.wait()  # still running after 4 s: it is the boxed copy, keep following it
+            code = child.wait()
+            return code if code >= 0 else 128 - code  # still running after 4 s: it is the boxed copy, keep following it
         # it ended at once: most likely it handed over to a copy that is still running outside the box
         others = [p for p in running_instances(prog) if p != child.pid]
-        print(f"crate: {name} ended within 4 s (exit {child.returncode})"
+        code = child.returncode if child.returncode >= 0 else 128 - child.returncode        # ended by a signal: as a shell says it
+        print(f"crate: {name} ended within 4 s (exit {code})"
               + (f"; a copy is still running outside the box (pids {others}). Stop it and start again." if others else ""),
               file=sys.stderr)
-        return child.returncode
+        return code
     finally:
         try:
             if pid_file.read_text().strip() == str(child.pid):

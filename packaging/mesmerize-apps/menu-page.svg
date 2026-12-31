@@ -1,0 +1,55 @@
+<!-- Mesmerize: the menu on the Super key, for the last page of the first-start setup (takes the place of the picture of COSMIC's launcher). -->
+<svg width="601" height="382" viewBox="0 0 601 382" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="16.5" y="12.5" width="568" height="349" rx="16" fill="#1B1B1B" stroke="#3D3D3D"/>
+<rect x="41" y="43" width="20" height="2.6" rx="1.3" fill="#C4C4C4"/>
+<rect x="41" y="50" width="20" height="2.6" rx="1.3" fill="#C4C4C4"/>
+<rect x="41" y="57" width="20" height="2.6" rx="1.3" fill="#C4C4C4"/>
+<rect x="150" y="36" width="301" height="32" rx="16" fill="#262626" stroke="#63D0DF"/>
+<circle cx="170" cy="51" r="5" stroke="#C4C4C4" stroke-width="1.6"/><path d="M174 55L178 59" stroke="#C4C4C4" stroke-width="1.6" stroke-linecap="round"/>
+<rect x="187" y="44" width="1.5" height="16" fill="#C4C4C4"/>
+<rect x="53" y="96" width="46" height="46" rx="12" fill="#8A8F98"/>
+<rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(0 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(45 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(90 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(135 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(180 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(225 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(270 76 119)"/><rect x="73.5" y="105" width="5" height="7" rx="1.5" fill="#1B1B1B" transform="rotate(315 76 119)"/><circle cx="76" cy="119" r="7.5" stroke="#1B1B1B" stroke-width="5"/>
+<rect x="56" y="150" width="40" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="165" y="96" width="46" height="46" rx="12" fill="#63D0DF"/>
+<rect x="177" y="109" width="22" height="20" rx="4" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="173" y="150" width="30" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="277" y="96" width="46" height="46" rx="12" fill="#5FB37A"/>
+<path d="M300 107L312 129H288Z" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="277" y="150" width="46" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="389" y="96" width="46" height="46" rx="12" fill="#E2A33C"/>
+<circle cx="412" cy="119" r="11" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="395" y="150" width="34" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="501" y="96" width="46" height="46" rx="12" fill="#7C8CE0"/>
+<rect x="513" y="109" width="22" height="20" rx="4" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="503" y="150" width="42" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="53" y="182" width="46" height="46" rx="12" fill="#D9705B"/>
+<path d="M76 193L88 215H64Z" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="62" y="236" width="28" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="165" y="182" width="46" height="46" rx="12" fill="#4F9FD8"/>
+<circle cx="188" cy="205" r="11" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="166" y="236" width="44" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="277" y="182" width="46" height="46" rx="12" fill="#B07CC6"/>
+<rect x="289" y="195" width="22" height="20" rx="4" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="282" y="236" width="36" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="389" y="182" width="46" height="46" rx="12" fill="#63D0DF"/>
+<path d="M412 193L424 215H400Z" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="397" y="236" width="30" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="501" y="182" width="46" height="46" rx="12" fill="#E2A33C"/>
+<circle cx="524" cy="205" r="11" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="501" y="236" width="46" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="53" y="268" width="46" height="46" rx="12" fill="#5FB37A"/>
+<rect x="65" y="281" width="22" height="20" rx="4" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="57" y="322" width="38" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="165" y="268" width="46" height="46" rx="12" fill="#7C8CE0"/>
+<path d="M188 279L200 301H176Z" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="172" y="322" width="32" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="277" y="268" width="46" height="46" rx="12" fill="#8A8F98"/>
+<circle cx="300" cy="291" r="11" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="278" y="322" width="44" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="389" y="268" width="46" height="46" rx="12" fill="#D9705B"/>
+<rect x="401" y="281" width="22" height="20" rx="4" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="395" y="322" width="34" height="5" rx="2.5" fill="#C4C4C4"/>
+<rect x="501" y="268" width="46" height="46" rx="12" fill="#4F9FD8"/>
+<path d="M524 279L536 301H512Z" fill="#1B1B1B" fill-opacity=".35"/>
+<rect x="504" y="322" width="40" height="5" rx="2.5" fill="#C4C4C4"/>
+</svg>

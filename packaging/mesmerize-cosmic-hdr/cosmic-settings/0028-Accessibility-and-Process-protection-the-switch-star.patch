@@ -1,0 +1,34 @@
+From 0bfeae07dd00f13b874263cee4bacce20626f17b Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:35:00 +0000
+Subject: [PATCH 28/31] Accessibility and Process protection: the switch starts
+ a stopped part (ACC30)
+
+The supervisor's Retry answers true for any known part, even one that is only stopped, so Start was never called. Start first (it also starts a quarantined part), Retry as the fallback.
+
+AI-assisted.
+---
+ cosmic-settings/src/pages/system/protection.rs | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/system/protection.rs b/cosmic-settings/src/pages/system/protection.rs
+index 9b58791b0..f06c17637 100644
+--- a/cosmic-settings/src/pages/system/protection.rs
++++ b/cosmic-settings/src/pages/system/protection.rs
+@@ -365,10 +365,11 @@ pub async fn set_part(id: &str, on: bool) {
+     }
+ }
+ 
+-/// Quarantined parts are tried again; stopped ones are started.
++/// Stopped parts are started; quarantined ones are tried again. Start comes first: the supervisor's Retry says yes
++/// for any known part, even one that is only stopped, and then nothing starts (ACC30).
+ async fn retry(id: &str) {
+     let Ok(proxy) = proxy().await else { return };
+-    for method in ["Retry", "Start"] {
++    for method in ["Start", "Retry"] {
+         match proxy.call::<_, _, bool>(method, &(id,)).await {
+             Ok(true) => return,
+             Ok(false) => (),
+-- 
+2.98.0
+

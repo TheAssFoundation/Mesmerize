@@ -1,0 +1,29 @@
+# The Mesmerize menu: what the Super key and the panel's program button open. It takes the place of COSMIC's launcher
+# and app library: the panel buttons start the two desktop entries below, whose names are fixed in the panel.
+# The two shortcut actions (Launcher, AppLibrary) name it in ../mesmerize-cosmic-settings-daemon.
+# Written with AI assistance (Claude).
+pkgname=mesmerize-menu
+pkgver=0.1.0
+pkgrel=2
+pkgdesc='Mesmerize: the menu on the Super key (icon grid, search, size by dragging an edge)'
+arch=(any)
+url='https://github.com/TheAssFoundation/Mesmerize'
+license=(GPL-3.0-only)
+depends=(gtk4 gtk4-layer-shell python python-cairo python-gobject)
+conflicts=(cosmic-app-library cosmic-launcher)
+replaces=(mesmerize-app-library mesmerize-launcher)
+
+check() {
+  cd "${MESMERIZE_REPO:?the Mesmerize checkout}/packaging/mesmerize-menu"
+  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests
+}
+
+package() {
+  cd "${MESMERIZE_REPO:?the Mesmerize checkout}/packaging/mesmerize-menu"
+  install -Dm755 mesmerize-menu -t "$pkgdir/usr/lib/mesmerize-menu"
+  install -Dm644 menu_core.py -t "$pkgdir/usr/lib/mesmerize-menu"
+  install -d "$pkgdir/usr/bin"
+  ln -s ../lib/mesmerize-menu/mesmerize-menu "$pkgdir/usr/bin/mesmerize-menu"
+  install -Dm644 man/mesmerize-menu.1 -t "$pkgdir/usr/share/man/man1"
+  install -Dm644 data/com.system76.CosmicAppLibrary.desktop data/com.system76.CosmicLauncher.desktop -t "$pkgdir/usr/share/applications"
+}

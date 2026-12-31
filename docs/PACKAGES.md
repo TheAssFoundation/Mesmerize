@@ -26,7 +26,6 @@ Commands have a man page (`man NAME`) and `--help` where they take options. Pack
 | mesmer-view | Shows files like `cat`, with line numbers on a terminal. Your `cat` alias. | `mesmer-view` (man page) |
 | flyline | A third-party bash builtin: suggestions, a richer line editor, tutorial. Not written by Mesmerize. | `flyline` (man page, `docs/man/`) |
 | crate | Runs a program in a bubblewrap box, network off by default. | `crate`, `crate-restart` (man pages) |
-| mesmerize-menu | The app launcher on the Super key. | `mesmerize-menu` (man page) |
 
 ## Notes
 

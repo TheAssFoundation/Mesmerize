@@ -20,8 +20,9 @@ $CRATE set limtest cpu fast >/dev/null 2>&1 && bad "a bad cpu value was accepted
 # 1. over the memory limit (200 MiB cap, 600 MiB touched): must be stopped
 out=$($CRATE run --yes --id limtest -- python3 -I -c 'b = b"x" * (600 * 1024 * 1024); print("ALLOC_OK", len(b))' 2>"$D/err1")
 code=$?
-# killed by the scope (SIGKILL = 137), and not because the program itself failed
-if [ "$code" -eq 137 ] && ! grep -q 'Error' "$D/err1"; then ok "over the memory limit: killed by the scope (exit 137)"
+# killed by the scope, and not because the program itself failed. 137: the kernel's SIGKILL ended the program and the box said
+# so. 143: systemd, told of the kernel's kill, ended the rest of the scope (SIGTERM) before the box could.
+if { [ "$code" -eq 137 ] || [ "$code" -eq 143 ]; } && [ -z "$out" ] && ! grep -q 'Error' "$D/err1"; then ok "over the memory limit: killed by the scope (exit $code)"
 else bad "over the memory limit: not killed by the scope (exit $code, out: $out, err: $(tail -2 "$D/err1"))"; fi
 
 # 2. under the memory limit (100 MiB): must run

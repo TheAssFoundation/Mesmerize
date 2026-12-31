@@ -1,8 +1,8 @@
-From c6c1b96d3cae1aca6dbd502d0b004313ca9119ad Mon Sep 17 00:00:00 2001
+From 68631fbcf088ff08275a4a78dd62b6a0e3a22f67 Mon Sep 17 00:00:00 2001
 From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 18:40:01 +0000
-Subject: [PATCH] Power button: a dropdown in Power (suspend, power off, ask
- first, do nothing)
+Subject: [PATCH 30/31] Power button: a dropdown in Power (suspend, power off,
+ ask first, do nothing)
 
 The power button sends the key XF86PowerOff. Its custom shortcut binding is written here,
 so the compositor runs the chosen action. Ask first keeps the confirmation dialog.
@@ -189,10 +189,10 @@ index 891ba2816..0fdb92caf 100644
      label: &'a str,
      labels: &'a [String],
 diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
-index 938f44a0f..5a403d6e4 100644
+index 91381069d..224d7609c 100644
 --- a/i18n/en/cosmic_settings.ftl
 +++ b/i18n/en/cosmic_settings.ftl
-@@ -836,6 +836,13 @@ power-saving = Power saving options
+@@ -849,6 +849,13 @@ power-saving = Power saving options
      .auto-suspend-ac = Automatic suspend when plugged in
      .auto-suspend-battery = Automatic suspend on battery power
  

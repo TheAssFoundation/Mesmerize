@@ -1,0 +1,117 @@
+From 5d2a51e7f524ede7534fd46f41c7dd4d6d54edb8 Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:35:00 +0000
+Subject: [PATCH 31/31] Window management: one choice for the Mesmerize menu,
+ and None is shown when chosen
+
+Launcher and AppLibrary both open mesmerize-menu, so the Super key offers it once. A disabled Super key showed an empty dropdown.
+
+AI-assisted.
+---
+ .../src/pages/desktop/window_management.rs    | 47 ++++++++++++++-----
+ i18n/en/cosmic_settings.ftl                   |  3 +-
+ 2 files changed, 36 insertions(+), 14 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/desktop/window_management.rs b/cosmic-settings/src/pages/desktop/window_management.rs
+index 69331c97a..7dac7d1b0 100644
+--- a/cosmic-settings/src/pages/desktop/window_management.rs
++++ b/cosmic-settings/src/pages/desktop/window_management.rs
+@@ -69,9 +69,8 @@ impl Default for Page {
+ 
+         Page {
+             super_key_selections: vec![
+-                fl!("super-key", "launcher"),
++                fl!("super-key", "menu"),
+                 fl!("super-key", "workspaces"),
+-                fl!("super-key", "applications"),
+                 fl!("super-key", "none"),
+             ],
+             super_key_active: super_key_active_config(),
+@@ -91,8 +90,7 @@ impl Page {
+                 let action = match id {
+                     0 => Some(shortcuts::action::System::Launcher),
+                     1 => Some(shortcuts::action::System::WorkspaceOverview),
+-                    2 => Some(shortcuts::action::System::AppLibrary),
+-                    3 => None,
++                    2 => None,
+                     _ => return cosmic::iced::Task::none(),
+                 };
+ 
+@@ -182,9 +180,8 @@ impl page::AutoBind<crate::pages::Message> for Page {}
+ pub fn window_management() -> Section<crate::pages::Message> {
+     crate::slab!(descriptions {
+         super_key = fl!("super-key");
+-        _launcher = fl!("super-key", "launcher");
++        _menu = fl!("super-key", "menu");
+         _workspaces = fl!("super-key", "workspaces");
+-        _applications = fl!("super-key", "applications");
+         _none = fl!("super-key", "none");
+         edge_gravity = fl!("edge-gravity");
+         auto_stack = fl!("auto-stack");
+@@ -283,12 +280,19 @@ fn super_key_active_config() -> Option<usize> {
+     shortcuts::shortcuts(&config)
+         .iter()
+         .find(|(binding, _action)| binding == &&super_binding)
+-        .and_then(|(_, action)| match action {
+-            Action::System(shortcuts::action::System::Launcher) => Some(0),
+-            Action::System(shortcuts::action::System::WorkspaceOverview) => Some(1),
+-            Action::System(shortcuts::action::System::AppLibrary) => Some(2),
+-            _ => None,
+-        })
++        .and_then(|(_, action)| super_key_index(action))
++}
++
++/// The entry of the dropdown for an action. Launcher and AppLibrary both open the Mesmerize menu.
++fn super_key_index(action: &Action) -> Option<usize> {
++    match action {
++        Action::System(
++            shortcuts::action::System::Launcher | shortcuts::action::System::AppLibrary,
++        ) => Some(0),
++        Action::System(shortcuts::action::System::WorkspaceOverview) => Some(1),
++        Action::Disable => Some(2),
++        _ => None,
++    }
+ }
+ 
+ fn super_key_set(action: Option<shortcuts::action::System>) {
+@@ -306,3 +310,22 @@ fn super_key_set(action: Option<shortcuts::action::System>) {
+ 
+     _ = config.set("custom", &shortcuts);
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use shortcuts::action::System;
++
++    #[test]
++    fn every_super_key_choice_is_shown_again() {
++        for (action, index) in [
++            (Action::System(System::Launcher), Some(0)),
++            (Action::System(System::AppLibrary), Some(0)),
++            (Action::System(System::WorkspaceOverview), Some(1)),
++            (Action::Disable, Some(2)),
++            (Action::System(System::Screenshot), None),
++        ] {
++            assert_eq!(super_key_index(&action), index);
++        }
++    }
++}
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 224d7609c..eaa1b68e9 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -558,9 +558,8 @@ dock = Dock
+ window-management = Window management
+ 
+ super-key = Super key action
+-    .launcher = Open Launcher
++    .menu = Open Mesmerize Menu
+     .workspaces = Open Workspaces
+-    .applications = Open Applications
+     .none = None
+ 
+ auto-stack = Stack windows of the same program
+-- 
+2.98.0
+

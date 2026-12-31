@@ -1,4 +1,8 @@
-Accessibility: the screen reader switch works like the Process protection switch of its part (ACC29).
+From 27591d0a5e6fffe425fe173289578df68926a6bd Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:46:43 +0000
+Subject: [PATCH 26/31] Accessibility: the screen reader switch works like the
+ Process protection switch of its part (ACC29).
 
 The Accessibility page's screen reader switch called org.a11y.Bus, which only sets the AT-SPI flag and never starts Orca.
 It now uses the supervisor's per-part switch (net.mesmerize.Recovery1: Retry/Start on, Stop off) for the part screen-reader,
@@ -6,6 +10,11 @@ reads its state from the ledger every 2 s while the page is open, and is disable
 The shared helpers (protection::part, set_part, set_wanted, SCREEN_READER) live in pages/system/protection.rs.
 
 Applies on top of 05e4627c2 with: git apply <this file> (plain diff, not a mail patch).
+---
+ .../src/pages/accessibility/mod.rs            | 93 ++++++++++++++-----
+ cosmic-settings/src/pages/system/mod.rs       |  3 +-
+ .../src/pages/system/protection.rs            | 31 ++++++-
+ 3 files changed, 100 insertions(+), 27 deletions(-)
 
 diff --git a/cosmic-settings/src/pages/accessibility/mod.rs b/cosmic-settings/src/pages/accessibility/mod.rs
 index 5a0351f5d..807220500 100644
@@ -256,3 +265,6 @@ index f16960f61..9b58791b0 100644
  /// Quarantined parts are tried again; stopped ones are started.
  async fn retry(id: &str) {
      let Ok(proxy) = proxy().await else { return };
+-- 
+2.98.0
+

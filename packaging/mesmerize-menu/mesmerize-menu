@@ -20,8 +20,8 @@ def preload_layer_shell():
         return
     if LAYER_SHELL_LIB in os.environ.get("LD_PRELOAD", ""):
         return
-    env = dict(os.environ, MZ_MENU_PRELOADED="1",
-               LD_PRELOAD=(LAYER_SHELL_LIB + " " + os.environ.get("LD_PRELOAD", "")).strip())
+    # without mesmer-gtk's libraries (title bars for GTK programs): the menu has none, and what it starts must not inherit them
+    env = dict(os.environ, MZ_MENU_PRELOADED="1", LD_PRELOAD=LAYER_SHELL_LIB)
     os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]], env)
 if __name__ == "__main__" and "--list" not in sys.argv[1:]:
     preload_layer_shell()
@@ -354,7 +354,7 @@ class Menu(Gtk.Application):
         argv = core.clean_exec(row["exec"])
         if argv:
             # the program gets its own transient scope, so closing the menu does not stop it
-            subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--", *argv],
+            subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--", *argv], env=core.program_env(os.environ),
                              stdin=subprocess.DEVNULL, start_new_session=True)
         self.win.close()
 

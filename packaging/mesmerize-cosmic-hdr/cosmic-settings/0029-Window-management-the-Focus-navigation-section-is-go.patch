@@ -1,0 +1,862 @@
+From d94c99c8f32eb87319ce9f5db5ac55a09dedcffa Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 09:35:00 +0000
+Subject: [PATCH 29/31] Window management: the Focus navigation section is gone
+ (FOCUS29)
+
+The compositor holds its three keys off, so the switches had no effect. Section, page state, messages and translations removed.
+
+AI-assisted.
+---
+ .../src/pages/desktop/window_management.rs    | 115 ------------------
+ i18n/ar/cosmic_settings.ftl                   |   4 -
+ i18n/be/cosmic_settings.ftl                   |   4 -
+ i18n/bg/cosmic_settings.ftl                   |   4 -
+ i18n/cs/cosmic_settings.ftl                   |   4 -
+ i18n/da/cosmic_settings.ftl                   |   3 -
+ i18n/de/cosmic_settings.ftl                   |   4 -
+ i18n/el/cosmic_settings.ftl                   |   4 -
+ i18n/en/cosmic_settings.ftl                   |   4 -
+ i18n/es-419/cosmic_settings.ftl               |   4 -
+ i18n/es/cosmic_settings.ftl                   |   4 -
+ i18n/fi/cosmic_settings.ftl                   |   4 -
+ i18n/fr/cosmic_settings.ftl                   |   4 -
+ i18n/ga/cosmic_settings.ftl                   |   4 -
+ i18n/gl/cosmic_settings.ftl                   |   4 -
+ i18n/hi/cosmic_settings.ftl                   |   4 -
+ i18n/hu/cosmic_settings.ftl                   |   4 -
+ i18n/id/cosmic_settings.ftl                   |   4 -
+ i18n/it/cosmic_settings.ftl                   |   4 -
+ i18n/ja/cosmic_settings.ftl                   |   4 -
+ i18n/kab/cosmic_settings.ftl                  |   4 -
+ i18n/kk/cosmic_settings.ftl                   |   4 -
+ i18n/kmr/cosmic_settings.ftl                  |   4 -
+ i18n/kn/cosmic_settings.ftl                   |   4 -
+ i18n/ko/cosmic_settings.ftl                   |   4 -
+ i18n/lt/cosmic_settings.ftl                   |   4 -
+ i18n/lv/cosmic_settings.ftl                   |   4 -
+ i18n/nl/cosmic_settings.ftl                   |   4 -
+ i18n/pl/cosmic_settings.ftl                   |   4 -
+ i18n/pt-BR/cosmic_settings.ftl                |   4 -
+ i18n/pt/cosmic_settings.ftl                   |   4 -
+ i18n/ro/cosmic_settings.ftl                   |   4 -
+ i18n/ru/cosmic_settings.ftl                   |   4 -
+ i18n/sk/cosmic_settings.ftl                   |   4 -
+ i18n/sr-Cyrl/cosmic_settings.ftl              |   4 -
+ i18n/sr-Latn/cosmic_settings.ftl              |   4 -
+ i18n/sr/cosmic_settings.ftl                   |   4 -
+ i18n/sv/cosmic_settings.ftl                   |   4 -
+ i18n/th/cosmic_settings.ftl                   |   4 -
+ i18n/tr/cosmic_settings.ftl                   |   4 -
+ i18n/uk/cosmic_settings.ftl                   |   4 -
+ i18n/zh-CN/cosmic_settings.ftl                |   4 -
+ i18n/zh-TW/cosmic_settings.ftl                |   4 -
+ 43 files changed, 282 deletions(-)
+
+diff --git a/cosmic-settings/src/pages/desktop/window_management.rs b/cosmic-settings/src/pages/desktop/window_management.rs
+index 4a26c5b8c..69331c97a 100644
+--- a/cosmic-settings/src/pages/desktop/window_management.rs
++++ b/cosmic-settings/src/pages/desktop/window_management.rs
+@@ -1,7 +1,6 @@
+ // Copyright 2023 System76 <info@system76.com>
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
+-use cosmic::iced::Length;
+ use cosmic::widget::{self, settings};
+ use cosmic::{Apply, Element, surface};
+ 
+@@ -16,10 +15,6 @@ use tracing::error;
+ pub enum Message {
+     SuperKey(usize),
+     CompConfigUpdate(Box<CosmicCompConfig>),
+-    SetFocusFollowsCursor(bool),
+-    SaveFocusFollowsCursorDelay(bool),
+-    SetFocusFollowsCursorDelay(String),
+-    SetCursorFollowsFocus(bool),
+     ShowActiveWindowHint(bool),
+     ShowMaximizeButton(bool),
+     ShowMinimizeButton(bool),
+@@ -33,10 +28,6 @@ pub struct Page {
+     pub super_key_selections: Vec<String>,
+     pub super_key_active: Option<usize>,
+     comp_config: cosmic_config::Config,
+-    focus_follows_cursor: bool,
+-    focus_follows_cursor_delay: u64,
+-    focus_delay_text: String,
+-    cursor_follows_focus: bool,
+     show_active_hint: bool,
+     edge_snap_threshold: u32,
+     auto_stack: bool,
+@@ -46,32 +37,6 @@ pub struct Page {
+ impl Default for Page {
+     fn default() -> Self {
+         let comp_config = cosmic_config::Config::new("com.system76.CosmicComp", 1).unwrap();
+-        let focus_follows_cursor = comp_config
+-            .get("focus_follows_cursor")
+-            .unwrap_or_else(|err| {
+-                if err.is_err() {
+-                    error!(?err, "Failed to read config 'focus_follows_cursor'");
+-                }
+-                false
+-            });
+-        let cursor_follows_focus = comp_config
+-            .get("cursor_follows_focus")
+-            .unwrap_or_else(|err| {
+-                if err.is_err() {
+-                    error!(?err, "Failed to read config 'cursor_follows_focus'");
+-                }
+-                false
+-            });
+-
+-        let focus_follows_cursor_delay = comp_config
+-            .get("focus_follows_cursor_delay")
+-            .inspect_err(|err| {
+-                if err.is_err() {
+-                    error!(?err, "Failed to read config 'focus_follows_cursor_delay'")
+-                }
+-            })
+-            .unwrap_or(250);
+-
+         let show_active_hint = comp_config
+             .get("active_hint")
+             .inspect_err(|err| {
+@@ -111,10 +76,6 @@ impl Default for Page {
+             ],
+             super_key_active: super_key_active_config(),
+             comp_config,
+-            focus_follows_cursor,
+-            focus_follows_cursor_delay,
+-            focus_delay_text: format!("{focus_follows_cursor_delay}"),
+-            cursor_follows_focus,
+             show_active_hint,
+             edge_snap_threshold,
+             auto_stack,
+@@ -138,43 +99,6 @@ impl Page {
+                 self.super_key_active = Some(id);
+                 super_key_set(action);
+             }
+-            Message::SetFocusFollowsCursor(value) => {
+-                self.focus_follows_cursor = value;
+-                if let Err(err) = self
+-                    .comp_config
+-                    .set("focus_follows_cursor", self.focus_follows_cursor)
+-                {
+-                    error!(?err, "Failed to set config 'focus_follows_cursor'");
+-                }
+-            }
+-            Message::SaveFocusFollowsCursorDelay(save) => {
+-                // Debounce to avoid spam writing config on user input
+-                if save {
+-                    if let Err(err) = self.comp_config.set(
+-                        "focus_follows_cursor_delay",
+-                        self.focus_follows_cursor_delay,
+-                    ) {
+-                        error!(?err, "Failed to set config 'focus_follows_cursor_delay'");
+-                    }
+-
+-                    self.focus_delay_text = format!("{}", self.focus_follows_cursor_delay);
+-                }
+-            }
+-            Message::SetFocusFollowsCursorDelay(value) => {
+-                if let Ok(delay) = value.parse() {
+-                    self.focus_follows_cursor_delay = delay;
+-                }
+-                self.focus_delay_text = value;
+-            }
+-            Message::SetCursorFollowsFocus(value) => {
+-                self.cursor_follows_focus = value;
+-                if let Err(err) = self
+-                    .comp_config
+-                    .set("cursor_follows_focus", self.cursor_follows_focus)
+-                {
+-                    error!(?err, "Failed to set config 'cursor_follows_focus'");
+-                }
+-            }
+             Message::ShowMaximizeButton(value) => {
+                 if let Ok(config) = cosmic::config::CosmicTk::config() {
+                     let _res = cosmic::config::COSMIC_TK
+@@ -240,7 +164,6 @@ impl page::Page<crate::pages::Message> for Page {
+         Some(vec![
+             sections.insert(window_management()),
+             sections.insert(window_controls()),
+-            sections.insert(focus_navigation()),
+         ])
+     }
+ 
+@@ -353,44 +276,6 @@ pub fn window_controls() -> Section<crate::pages::Message> {
+         })
+ }
+ 
+-pub fn focus_navigation() -> Section<crate::pages::Message> {
+-    crate::slab!(descriptions {
+-        focus_follows_cursor = fl!("focus-navigation", "focus-follows-cursor");
+-        focus_follows_cursor_delay = fl!("focus-navigation", "focus-follows-cursor-delay");
+-        cursor_follows_focus = fl!("focus-navigation", "cursor-follows-focus");
+-    });
+-
+-    Section::default()
+-        .title(fl!("focus-navigation"))
+-        .descriptions(descriptions)
+-        .view::<Page>(move |_binder, page, section| {
+-            let descriptions = &section.descriptions;
+-
+-            settings::section()
+-                .title(&section.title)
+-                .add(
+-                    settings::item::builder(&descriptions[focus_follows_cursor])
+-                        .toggler(page.focus_follows_cursor, Message::SetFocusFollowsCursor),
+-                )
+-                .add(settings::item(
+-                    &descriptions[focus_follows_cursor_delay],
+-                    widget::editable_input("", &page.focus_delay_text, false, |editing| {
+-                        Message::SaveFocusFollowsCursorDelay(!editing)
+-                    })
+-                    .select_on_focus(true)
+-                    .on_input(Message::SetFocusFollowsCursorDelay)
+-                    .on_submit(|_| Message::SaveFocusFollowsCursorDelay(true))
+-                    .width(Length::Fixed(80.0)),
+-                ))
+-                .add(
+-                    settings::item::builder(&descriptions[cursor_follows_focus])
+-                        .toggler(page.cursor_follows_focus, Message::SetCursorFollowsFocus),
+-                )
+-                .apply(Element::from)
+-                .map(crate::pages::Message::WindowManagement)
+-        })
+-}
+-
+ fn super_key_active_config() -> Option<usize> {
+     let super_binding = Binding::new(shortcuts::Modifiers::new().logo(), None);
+     let config = shortcuts::context().ok()?;
+diff --git a/i18n/ar/cosmic_settings.ftl b/i18n/ar/cosmic_settings.ftl
+index 4ec732ab9..077a0fff6 100644
+--- a/i18n/ar/cosmic_settings.ftl
++++ b/i18n/ar/cosmic_settings.ftl
+@@ -370,10 +370,6 @@ window-controls = تحكمات النوافذ
+     .maximize = أظهر زر التكبير
+     .minimize = أظهر زر التصغير
+     .active-window-hint = أظهر تلميح النافذة النشطة
+-focus-navigation = تنقُل التركيز
+-    .focus-follows-cursor = التركيز يتبع المؤشر
+-    .focus-follows-cursor-delay = التركيز يتبع المؤشر بتأخير بالملي ثانية
+-    .cursor-follows-focus = المؤشر يتبع التركيز
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/be/cosmic_settings.ftl b/i18n/be/cosmic_settings.ftl
+index 4cc0ee618..880a80c18 100644
+--- a/i18n/be/cosmic_settings.ftl
++++ b/i18n/be/cosmic_settings.ftl
+@@ -318,10 +318,6 @@ window-controls = Кіраванне вокнамі
+     .minimize = Паказаць кнопку згортвання
+     .maximize = Паказаць кнопку разгортвання
+     .active-window-hint = Паказваць падказку актыўнага акна
+-focus-navigation = Кіраванне фокусам
+-    .focus-follows-cursor = Фокус ідзе за курсорам
+-    .focus-follows-cursor-delay = Затрымка фокусу пасля курсору (мс.)
+-    .cursor-follows-focus = Курсор ідзе за фокусам
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/bg/cosmic_settings.ftl b/i18n/bg/cosmic_settings.ftl
+index 04594e4b3..a99c27926 100644
+--- a/i18n/bg/cosmic_settings.ftl
++++ b/i18n/bg/cosmic_settings.ftl
+@@ -316,10 +316,6 @@ window-controls = Контроли на прозорците
+     .maximize = Показване на бутона за максимизиране
+     .minimize = Показване на бутона за минимизиране
+     .active-window-hint = Показване на рамка за активния прозорец
+-focus-navigation = Навигация чрез фокус
+-    .focus-follows-cursor = Фокусът да следи показалеца
+-    .focus-follows-cursor-delay = Закъснение на фокуса след показалеца в мс
+-    .cursor-follows-focus = Показалецът да следи фокуса
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/cs/cosmic_settings.ftl b/i18n/cs/cosmic_settings.ftl
+index 3d5da1342..c9f6bc99a 100644
+--- a/i18n/cs/cosmic_settings.ftl
++++ b/i18n/cs/cosmic_settings.ftl
+@@ -492,10 +492,6 @@ super-key = Akce klávesy Super
+     .applications = Otevřít aplikace
+     .none = Žádná
+ edge-gravity = Plovoucí okna se přichytávají k blízkým okrajům
+-focus-navigation = Aktivace oken
+-    .focus-follows-cursor = Přesunutí kurzoru na okno způsobí jeho aktivaci
+-    .focus-follows-cursor-delay = Přesunutí kurzoru na okno způsobí jeho aktivaci - zpoždění v ms
+-    .cursor-follows-focus = Aktivace okna způsobí přesunutí kurzoru na něj
+ workspaces-overview-thumbnails = Miniatury v přehledu pracovních ploch
+     .show-number = Zobrazit číslo pracovní plochy
+     .show-name = Zobrazit název pracovní plochy
+diff --git a/i18n/da/cosmic_settings.ftl b/i18n/da/cosmic_settings.ftl
+index 5a398b5bb..e6a3b1335 100644
+--- a/i18n/da/cosmic_settings.ftl
++++ b/i18n/da/cosmic_settings.ftl
+@@ -312,9 +312,6 @@ window-controls = Vinduesstyring
+     .maximize = Vis maksimer knap
+     .minimize = Vis minimer knap
+     .active-window-hint = Vis aktive vinduestip
+-focus-navigation = Fokus navigation
+-    .focus-follows-cursor = Fokus følger markøren
+-    .cursor-follows-focus = Markøren følger fokus
+ 
+ ## Desktop: Arbejdsområder
+ 
+diff --git a/i18n/de/cosmic_settings.ftl b/i18n/de/cosmic_settings.ftl
+index 7d95cf9e4..95c65c198 100644
+--- a/i18n/de/cosmic_settings.ftl
++++ b/i18n/de/cosmic_settings.ftl
+@@ -331,10 +331,6 @@ window-controls = Fenstersteuerung
+     .minimize = Minimieren-Schaltfläche anzeigen
+     .maximize = Maximieren-Schaltfläche anzeigen
+     .active-window-hint = Hinweis auf aktives Fenster anzeigen
+-focus-navigation = Fokus-Navigation
+-    .focus-follows-cursor = Fokus folgt dem Cursor
+-    .focus-follows-cursor-delay = Verzögerung für Fokus folgt dem Cursor in ms
+-    .cursor-follows-focus = Cursor folgt dem Fokus
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/el/cosmic_settings.ftl b/i18n/el/cosmic_settings.ftl
+index 4feb0ad93..1dd6d094b 100644
+--- a/i18n/el/cosmic_settings.ftl
++++ b/i18n/el/cosmic_settings.ftl
+@@ -312,10 +312,6 @@ x-hours =
+     }
+ added = Προστέθηκε
+ input-source-switch = Εναλλαγή πηγών εισόδου γλώσσας πληκτρολογίου
+-focus-navigation = Πλοήγηση εστίασης
+-    .focus-follows-cursor = Η εστίαση ακολουθεί τον κέρσορα
+-    .focus-follows-cursor-delay = Η εστίαση ακολουθεί την καθυστέρηση του κέρσορα σε ms
+-    .cursor-follows-focus = Ο κέρσορας ακολουθεί την εστίαση
+ full-name = Ονοματεπώνυμο
+ app-background = Φόντο παραθύρων
+ keyboard-sources = Πηγές εισόδου
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+index 7086309d6..91381069d 100644
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -576,10 +576,6 @@ window-controls = Window controls
+     .minimize = Show minimize button
+     .active-window-hint = Show active window hint
+ 
+-focus-navigation = Focus navigation
+-    .focus-follows-cursor = Focus follows cursor
+-    .focus-follows-cursor-delay = Focus follows cursor delay in ms
+-    .cursor-follows-focus = Cursor follows focus
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/es-419/cosmic_settings.ftl b/i18n/es-419/cosmic_settings.ftl
+index d562e9110..45a0b4c73 100644
+--- a/i18n/es-419/cosmic_settings.ftl
++++ b/i18n/es-419/cosmic_settings.ftl
+@@ -266,10 +266,6 @@ window-controls = Controles de ventana
+     .minimize = Mostrar botón de minimizar
+     .maximize = Mostrar botón de maximizar
+     .active-window-hint = Mostrar indicación de ventana activa
+-focus-navigation = Navegación de enfoque
+-    .focus-follows-cursor = El enfoque sigue al cursor
+-    .focus-follows-cursor-delay = Retraso del enfoque que sigue al cursor en ms
+-    .cursor-follows-focus = El cursor sigue al enfoque
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/es/cosmic_settings.ftl b/i18n/es/cosmic_settings.ftl
+index bb949130c..10f1547db 100644
+--- a/i18n/es/cosmic_settings.ftl
++++ b/i18n/es/cosmic_settings.ftl
+@@ -374,10 +374,6 @@ window-controls = Controles de ventana
+     .minimize = Mostrar botón de minimizar
+     .maximize = Mostrar botón de maximizar
+     .active-window-hint = Mostrar indicación de ventana activa
+-focus-navigation = Navegación de enfoque
+-    .focus-follows-cursor = El enfoque sigue al cursor
+-    .focus-follows-cursor-delay = Retraso del enfoque que sigue al cursor en ms
+-    .cursor-follows-focus = El cursor sigue al enfoque
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/fi/cosmic_settings.ftl b/i18n/fi/cosmic_settings.ftl
+index edb1e0494..603a1faa9 100644
+--- a/i18n/fi/cosmic_settings.ftl
++++ b/i18n/fi/cosmic_settings.ftl
+@@ -437,10 +437,6 @@ battery = Akku
+ pinch-to-zoom = Tarkenna nipistämällä
+     .desc = Lähennä sisältöön kahden sormen nipistyseleellä (lähennystä tukevissa sovelluksissa)
+ input-source-switch = Vaihda näppäimistökielen syötelähde
+-focus-navigation = Kohdistusnavigointi
+-    .focus-follows-cursor = Kohdistus seuraa osoitinta
+-    .focus-follows-cursor-delay = Kohdistus seuraa osoitinta viipellä (ms)
+-    .cursor-follows-focus = Osoitin seuraa kohdistusta
+ panel-right = Oikealla
+ mouse = Hiiri
+     .speed = Hiiren nopeus
+diff --git a/i18n/fr/cosmic_settings.ftl b/i18n/fr/cosmic_settings.ftl
+index ac84487ac..ea3aad4e7 100644
+--- a/i18n/fr/cosmic_settings.ftl
++++ b/i18n/fr/cosmic_settings.ftl
+@@ -339,10 +339,6 @@ window-controls = Contrôles des fenêtres
+     .maximize = Afficher le bouton maximiser
+     .minimize = Afficher le bouton minimiser
+     .active-window-hint = Afficher l'indice de la fenêtre active
+-focus-navigation = Navigation par le focus
+-    .focus-follows-cursor = Le focus suit le curseur
+-    .focus-follows-cursor-delay = Délai de suivi du focus en ms
+-    .cursor-follows-focus = Le curseur suit le focus
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/ga/cosmic_settings.ftl b/i18n/ga/cosmic_settings.ftl
+index 72046e200..49b495be1 100644
+--- a/i18n/ga/cosmic_settings.ftl
++++ b/i18n/ga/cosmic_settings.ftl
+@@ -331,10 +331,6 @@ window-controls = Rialuithe fuinneoige
+     .maximize = Taispeáin an cnaipe uasmhéadaithe
+     .minimize = Taispeáin an cnaipe íoslaghdaithe
+     .active-window-hint = Taispeáin leid fuinneoige gníomhach
+-focus-navigation = Nascleanúint fócais
+-    .focus-follows-cursor = Leanann an fócas cúrsóir
+-    .focus-follows-cursor-delay = Leanann fócas moill cúrsóra in ms
+-    .cursor-follows-focus = Leanann an cúrsóir fócas
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/gl/cosmic_settings.ftl b/i18n/gl/cosmic_settings.ftl
+index df2700033..0ba1abc77 100644
+--- a/i18n/gl/cosmic_settings.ftl
++++ b/i18n/gl/cosmic_settings.ftl
+@@ -400,10 +400,6 @@ window-controls = Controis das xanelas
+     .maximize = Mostrar o botón de maximizar
+     .minimize = Mostrar o botón de minimizar
+     .active-window-hint = Mostrar indicación da xanela activa
+-focus-navigation = Navegación do foco
+-    .focus-follows-cursor = O foco segue o cursor
+-    .focus-follows-cursor-delay = Retardo do foco ao seguir o cursor en ms
+-    .cursor-follows-focus = O cursor segue o foco
+ workspaces = Espazos de traballo
+ workspaces-overview = Vista xeral dos espazos de traballo
+     .action-on-typing = Acción ao escribir
+diff --git a/i18n/hi/cosmic_settings.ftl b/i18n/hi/cosmic_settings.ftl
+index a962c54b9..2d64436d4 100644
+--- a/i18n/hi/cosmic_settings.ftl
++++ b/i18n/hi/cosmic_settings.ftl
+@@ -265,10 +265,6 @@ window-controls = विंडो नियंत्रण
+     .maximize = अधिकतम करें बटन दिखाएँ
+     .minimize = न्यूनतम करें बटन दिखाएँ
+     .active-window-hint = सक्रिय विंडो संकेत दिखाएं
+-focus-navigation = फ़ोकस नेविगेशन
+-    .focus-follows-cursor = फ़ोकस कर्सर का अनुसरण करता है
+-    .focus-follows-cursor-delay = फ़ोकस कर्सर का अनुसरण करने में देरी (मिलीसेकंड में)
+-    .cursor-follows-focus = कर्सर फ़ोकस का अनुसरण करता है
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/hu/cosmic_settings.ftl b/i18n/hu/cosmic_settings.ftl
+index 7c106d581..2935151e4 100644
+--- a/i18n/hu/cosmic_settings.ftl
++++ b/i18n/hu/cosmic_settings.ftl
+@@ -390,10 +390,6 @@ window-controls = Ablakvezérlés
+     .maximize = Maximalizálás gomb megjelenítése
+     .minimize = Minimalizálás gomb megjelenítése
+     .active-window-hint = Aktív ablak kiemelése
+-focus-navigation = Fókusznavigáció
+-    .focus-follows-cursor = Fókusz követi a mutatót
+-    .focus-follows-cursor-delay = Fókuszálás késleltetése (ms)
+-    .cursor-follows-focus = Mutató követi a fókuszt
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/id/cosmic_settings.ftl b/i18n/id/cosmic_settings.ftl
+index 4be6bb3ee..dd1d8bd9b 100644
+--- a/i18n/id/cosmic_settings.ftl
++++ b/i18n/id/cosmic_settings.ftl
+@@ -309,10 +309,6 @@ window-controls = Kontrol jendela
+     .maximize = Tampilkan tombol maksimalkan
+     .minimize = Tampilkan tombol minimalkan
+     .active-window-hint = Tampilkan petunjuk jendela aktif
+-focus-navigation = Navigasi fokus
+-    .focus-follows-cursor = Fokus mengikuti kursor
+-    .focus-follows-cursor-delay = Fokus mengikuti penundaan kursor dalam md
+-    .cursor-follows-focus = Kursor mengikuti fokus
+ workspaces = Ruang kerja
+ workspaces-multi-behavior = Perilaku multi-monitor
+     .span = Ruang kerja mencakup layar
+diff --git a/i18n/it/cosmic_settings.ftl b/i18n/it/cosmic_settings.ftl
+index c6e8a65f9..0b6466975 100644
+--- a/i18n/it/cosmic_settings.ftl
++++ b/i18n/it/cosmic_settings.ftl
+@@ -374,10 +374,6 @@ window-controls = Controlli finestra
+     .minimize = Mostra pulsante minimizza
+     .maximize = Mostra pulsante massimizza
+     .active-window-hint = Mostra suggerimento su finestra attiva
+-focus-navigation = Focus Navigation
+-    .focus-follows-cursor = Focus segue il cursore
+-    .focus-follows-cursor-delay = Focus segue il cursore con ritarto in ms
+-    .cursor-follows-focus = Cursore segue il focus
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/ja/cosmic_settings.ftl b/i18n/ja/cosmic_settings.ftl
+index ca51f52bd..6c594b74d 100644
+--- a/i18n/ja/cosmic_settings.ftl
++++ b/i18n/ja/cosmic_settings.ftl
+@@ -622,10 +622,6 @@ window-management-appearance = ウィンドウ管理
+     .active-hint = アクティブウィンドウのヒントのサイズ
+     .gaps = タイル化されたウィンドウの周囲の隙間
+ edge-gravity = フローティングウィンドウが近くの端に引き寄せられる
+-focus-navigation = フォーカスナビゲーション
+-    .focus-follows-cursor = フォーカスがカーソルに追従
+-    .focus-follows-cursor-delay = カーソル追従の遅延（ミリ秒）
+-    .cursor-follows-focus = カーソルがフォーカスに追従
+ keyboard-numlock-boot = Numlock
+     .boot-state = 起動時の状態
+     .last-boot = 最終起動
+diff --git a/i18n/kab/cosmic_settings.ftl b/i18n/kab/cosmic_settings.ftl
+index 4acf2336a..9847714ee 100644
+--- a/i18n/kab/cosmic_settings.ftl
++++ b/i18n/kab/cosmic_settings.ftl
+@@ -500,10 +500,6 @@ workspaces-overview = Taskant n tallunin n umahil
+     .launcher = Ldi Amsekker
+     .applications = Ldi Isnasen
+ workspaces = Tallunin n umahil
+-focus-navigation = Asaḍas n yinig
+-    .focus-follows-cursor = Asaḍas i uḍfar n teḥnaccaḍt
+-    .focus-follows-cursor-delay = Asaḍas i uḍfar n teḥnaccaḍt s usmezger s mili-tasint
+-    .cursor-follows-focus = Taḥnaccaṭ teḍfer asaḍas
+ window-controls = Isenqaden n usfaylu
+     .maximize = Sken taqeffalt n usemɣer
+     .minimize = Sken taqeffalt n usemẓi
+diff --git a/i18n/kk/cosmic_settings.ftl b/i18n/kk/cosmic_settings.ftl
+index 4f9a7690c..1bdb4c6b1 100644
+--- a/i18n/kk/cosmic_settings.ftl
++++ b/i18n/kk/cosmic_settings.ftl
+@@ -306,10 +306,6 @@ window-controls = Терезе басқару элементтері
+     .maximize = Жазық қылу батырмасын көрсету
+     .minimize = Қайыру батырмасын көрсету
+     .active-window-hint = Белсенді терезе нұсқауын көрсету
+-focus-navigation = Фокус навигациясы
+-    .focus-follows-cursor = Фокус курсорға ілеседі
+-    .focus-follows-cursor-delay = Фокустың курсорға ілесу кідірісі (мс)
+-    .cursor-follows-focus = Курсор фокусқа ілеседі
+ workspaces = Жұмыс орындары
+ workspaces-behavior = Жұмыс орындарының мінез-құлқы
+     .dynamic = Динамикалық жұмыс орындары
+diff --git a/i18n/kmr/cosmic_settings.ftl b/i18n/kmr/cosmic_settings.ftl
+index 674c025f9..950e5dac3 100644
+--- a/i18n/kmr/cosmic_settings.ftl
++++ b/i18n/kmr/cosmic_settings.ftl
+@@ -207,10 +207,6 @@ x-hours =
+     }
+ added = Hate tevlîkirin
+ input-source-switch = Çavkaniya ketanê zimanê kilîtdankê biguhêrîne
+-focus-navigation = Gerandina balkişandinê
+-    .focus-follows-cursor = Balkêşî nîşanderê dişopîne
+-    .focus-follows-cursor-delay = Derengiya balkêşiyê nîşanderê dişopîne di mç de
+-    .cursor-follows-focus = Nîşander balkêşiyê dişopîne
+ full-name = Navê tije
+ app-background = Paşrûyê çarçoveyê
+ panel-right = Rast
+diff --git a/i18n/kn/cosmic_settings.ftl b/i18n/kn/cosmic_settings.ftl
+index 41b803804..ff3036a63 100644
+--- a/i18n/kn/cosmic_settings.ftl
++++ b/i18n/kn/cosmic_settings.ftl
+@@ -260,10 +260,6 @@ window-controls = ವಿಂಡೋ ನಿಯಂತ್ರಣಗಳು
+     .maximize = ಮ್ಯಾಕ್ಸಿಮೈಜ್ ಬಟನ್ ತೋರಿಸಿ
+     .minimize = ಮಿನಿಮೈಜ್ ಬಟನ್ ತೋರಿಸಿ
+     .active-window-hint = ಸಕ್ರಿಯ ವಿಂಡೋ ಸೂಚನೆಯನ್ನು ತೋರಿಸಿ
+-focus-navigation = ಫೋಕಸ್ ನ್ಯಾವಿಗೇಶನ್
+-    .focus-follows-cursor = ಫೋಕಸ್ ಕರ್ಸರ್ ಅನ್ನು ಅನುಸರಿಸುತ್ತದೆ
+-    .focus-follows-cursor-delay = ಫೋಕಸ್ ಕರ್ಸರ್ ಅನ್ನು ಅನುಸರಿಸುವ ವಿಳಂಬ (ಮಿಲಿಸೆಕೆಂಡುಗಳಲ್ಲಿ)
+-    .cursor-follows-focus = ಕರ್ಸರ್ ಫೋಕಸ್ ಅನ್ನು ಅನುಸರಿಸುತ್ತದೆ
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/ko/cosmic_settings.ftl b/i18n/ko/cosmic_settings.ftl
+index e6819ceda..84e64bb5b 100644
+--- a/i18n/ko/cosmic_settings.ftl
++++ b/i18n/ko/cosmic_settings.ftl
+@@ -191,10 +191,6 @@ wifi = Wi-Fi
+ x-hours = { $number }시간
+ added = 추가됨
+ input-source-switch = 키보드 언어 입력 소스 전환
+-focus-navigation = 포커스 탐색
+-    .focus-follows-cursor = 포커스가 커서를 따름
+-    .focus-follows-cursor-delay = 포커스가 커서를 따를 때의 지연 시간(ms)
+-    .cursor-follows-focus = 커서가 포커스를 따름
+ full-name = 성명
+ app-background = 창 배경
+ panel-right = 우측
+diff --git a/i18n/lt/cosmic_settings.ftl b/i18n/lt/cosmic_settings.ftl
+index 2f2a658ec..cd4fa541f 100644
+--- a/i18n/lt/cosmic_settings.ftl
++++ b/i18n/lt/cosmic_settings.ftl
+@@ -235,10 +235,6 @@ x-hours =
+     }
+ added = Pridėta
+ input-source-switch = Perjungti klaviatūros kalbos įvesties šaltinį
+-focus-navigation = Aktyvaus lango vairavimas
+-    .focus-follows-cursor = Aktyvuoti langą po žymekliu
+-    .focus-follows-cursor-delay = Delsa ms kol langas po žymekliu bus aktyvuotas
+-    .cursor-follows-focus = Perkelti žymeklį į aktyvų langą
+ full-name = Vardas ir Pavardė
+ app-background = Lango fonas
+ panel-right = Dešinė
+diff --git a/i18n/lv/cosmic_settings.ftl b/i18n/lv/cosmic_settings.ftl
+index e57f22b55..146e89de6 100644
+--- a/i18n/lv/cosmic_settings.ftl
++++ b/i18n/lv/cosmic_settings.ftl
+@@ -456,10 +456,6 @@ window-controls = Logu vadīklas
+     .maximize = Rādīt maksimizēšanas pogu
+     .minimize = Rādīt minimizēšanas pogu
+     .active-window-hint = Rādīt aktīvā loga norādi
+-focus-navigation = Fokusa navigācija
+-    .focus-follows-cursor = Fokuss seko kursoram
+-    .focus-follows-cursor-delay = Fokusa sekošanas kursoram aizture (ms)
+-    .cursor-follows-focus = Kursors seko fokusam
+ workspaces = Darba vietas
+ workspaces-overview = Darba vietu pārskats
+     .action-on-typing = Darbība, sākot rakstīt
+diff --git a/i18n/nl/cosmic_settings.ftl b/i18n/nl/cosmic_settings.ftl
+index a6fbb0d0f..18ddd9a38 100644
+--- a/i18n/nl/cosmic_settings.ftl
++++ b/i18n/nl/cosmic_settings.ftl
+@@ -368,10 +368,6 @@ window-controls = Vensterbeheer
+     .maximize = Maximaliseerknop tonen
+     .minimize = Minimaliseerknop tonen
+     .active-window-hint = Vensterfocus-aanduiding tonen
+-focus-navigation = Focusbesturing
+-    .focus-follows-cursor = Focus volgt de cursor
+-    .focus-follows-cursor-delay = Vertraging voor focus volgt de cursor in ms
+-    .cursor-follows-focus = De cursor volgt focus
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/pl/cosmic_settings.ftl b/i18n/pl/cosmic_settings.ftl
+index a8b2ac78f..5f2066b80 100644
+--- a/i18n/pl/cosmic_settings.ftl
++++ b/i18n/pl/cosmic_settings.ftl
+@@ -389,10 +389,6 @@ window-controls = Sterowanie oknami
+     .maximize = Pokaż przycisk maksymalizacji
+     .minimize = Pokaż przycisk minimalizacji
+     .active-window-hint = Wyróżnij aktywne okno
+-focus-navigation = Nawigacja aktywnym oknem
+-    .focus-follows-cursor = Aktywuje okno nad kursorem
+-    .focus-follows-cursor-delay = Opóźnienie kursora aktywującego okno w milisekundach
+-    .cursor-follows-focus = Przenosi kursor nad aktywne okno
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/pt-BR/cosmic_settings.ftl b/i18n/pt-BR/cosmic_settings.ftl
+index 6ead28ec9..c510e415c 100644
+--- a/i18n/pt-BR/cosmic_settings.ftl
++++ b/i18n/pt-BR/cosmic_settings.ftl
+@@ -332,10 +332,6 @@ window-controls = Controles de janela
+     .maximize = Mostrar botão de maximizar
+     .minimize = Mostrar botão de minimizar
+     .active-window-hint = Mostrar realce da janela ativa
+-focus-navigation = Navegação de foco
+-    .focus-follows-cursor = O foco segue o cursor
+-    .focus-follows-cursor-delay = Atraso do foco que segue o cursor em ms
+-    .cursor-follows-focus = O cursor segue o foco
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/pt/cosmic_settings.ftl b/i18n/pt/cosmic_settings.ftl
+index c54ed65e3..9df3e2135 100644
+--- a/i18n/pt/cosmic_settings.ftl
++++ b/i18n/pt/cosmic_settings.ftl
+@@ -756,10 +756,6 @@ interface-density = Densidade da interface
+ interface-font = Tipo de letra do sistema
+ monospace-font = Tipo de letra monoespaçada
+ edge-gravity = Janelas flutuantes gravitam em direção às bordas próximas
+-focus-navigation = Navegação em Foco
+-    .focus-follows-cursor = O foco segue o cursor
+-    .focus-follows-cursor-delay = O foco segue o atraso do cursor em ms
+-    .cursor-follows-focus = O cursor segue o foco
+ vrr = Taxa de atualização variável
+     .enabled = Ativado
+     .force = Sempre
+diff --git a/i18n/ro/cosmic_settings.ftl b/i18n/ro/cosmic_settings.ftl
+index c7d81ff04..9eabf8cd5 100644
+--- a/i18n/ro/cosmic_settings.ftl
++++ b/i18n/ro/cosmic_settings.ftl
+@@ -305,10 +305,6 @@ window-controls = Controale pentru fereastră
+     .maximize = Afișează butonul de maximizare
+     .minimize = Afișează butonul de minimizare
+     .active-window-hint = Afișează indicatorul ferestrei active
+-focus-navigation = Navigare focalizare
+-    .focus-follows-cursor = Focalizarea urmează cursorul
+-    .focus-follows-cursor-delay = Întârziere focalizare după cursor (ms)
+-    .cursor-follows-focus = Cursorul urmează focalizarea
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/ru/cosmic_settings.ftl b/i18n/ru/cosmic_settings.ftl
+index 2a1cd5af4..5a8757cdb 100644
+--- a/i18n/ru/cosmic_settings.ftl
++++ b/i18n/ru/cosmic_settings.ftl
+@@ -699,10 +699,6 @@ window-management-appearance = Управление окнами
+ interface-font = Системный шрифт
+ monospace-font = Моноширинный шрифт
+ edge-gravity = Плавающие окна притягиваются к ближайшим краям
+-focus-navigation = Управление фокусировкой
+-    .focus-follows-cursor = Фокусировка следует за курсором
+-    .focus-follows-cursor-delay = Задержка фокусировки вслед за курсором, мс
+-    .cursor-follows-focus = Курсор следует за фокусировкой
+ vrr = Динамическая частота обновления
+     .enabled = Включена
+     .force = Всегда
+diff --git a/i18n/sk/cosmic_settings.ftl b/i18n/sk/cosmic_settings.ftl
+index 82b9caa00..e36404a26 100644
+--- a/i18n/sk/cosmic_settings.ftl
++++ b/i18n/sk/cosmic_settings.ftl
+@@ -380,10 +380,6 @@ window-controls = Ovládanie okien
+     .maximize = Zobraziť tlačidlo maximalizácie
+     .minimize = Zobraziť tlačidlo minimalizácie
+     .active-window-hint = Zobraziť zvýraznenie aktívneho okna
+-focus-navigation = Navigácia zamerania
+-    .focus-follows-cursor = Zameranie sleduje kurzor
+-    .focus-follows-cursor-delay = Oneskorenie zamerania sledujúceho kurzor v ms
+-    .cursor-follows-focus = Kurzor sleduje zameranie
+ 
+ ## Pracovná plocha: Pracovné priestory
+ 
+diff --git a/i18n/sr-Cyrl/cosmic_settings.ftl b/i18n/sr-Cyrl/cosmic_settings.ftl
+index ba89c3261..6b0638910 100644
+--- a/i18n/sr-Cyrl/cosmic_settings.ftl
++++ b/i18n/sr-Cyrl/cosmic_settings.ftl
+@@ -318,10 +318,6 @@ window-controls = Контроле прозора
+     .maximize = Прикажи дугме за максимизовање
+     .minimize = Прикажи дугме за минимизовање
+     .active-window-hint = Прикажи наговештај активног прозора
+-focus-navigation = Навигација фокуса
+-    .focus-follows-cursor = Фокус прати показивач
+-    .focus-follows-cursor-delay = Кашњење фокуса за показивачем у ms
+-    .cursor-follows-focus = Показивач прати фокус
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/sr-Latn/cosmic_settings.ftl b/i18n/sr-Latn/cosmic_settings.ftl
+index 73d24f016..562130533 100644
+--- a/i18n/sr-Latn/cosmic_settings.ftl
++++ b/i18n/sr-Latn/cosmic_settings.ftl
+@@ -318,10 +318,6 @@ window-controls = Kontrole prozora
+     .maximize = Prikaži dugme za maksimizovanje
+     .minimize = Prikaži dugme za minimizovanje
+     .active-window-hint = Prikaži nagoveštaj aktivnog prozora
+-focus-navigation = Navigacija fokusa
+-    .focus-follows-cursor = Fokus prati pokazivač
+-    .focus-follows-cursor-delay = Kašnjenje fokusa za pokazivačem u ms
+-    .cursor-follows-focus = Pokazivač prati fokus
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/sr/cosmic_settings.ftl b/i18n/sr/cosmic_settings.ftl
+index 3b2d2580a..a91363c56 100644
+--- a/i18n/sr/cosmic_settings.ftl
++++ b/i18n/sr/cosmic_settings.ftl
+@@ -206,10 +206,6 @@ x-hours =
+     }
+ added = Додато
+ input-source-switch = Промени извор уноса језика тастатуре
+-focus-navigation = Навигација фокусом
+-    .focus-follows-cursor = Фокус прати показивач
+-    .focus-follows-cursor-delay = Интервал праћења фокуса показивачем у мс
+-    .cursor-follows-focus = Показивач прати фокус
+ full-name = Име и презиме
+ app-background = Позадина прозора
+ panel-right = Десно
+diff --git a/i18n/sv/cosmic_settings.ftl b/i18n/sv/cosmic_settings.ftl
+index 815a4f34e..667224daf 100644
+--- a/i18n/sv/cosmic_settings.ftl
++++ b/i18n/sv/cosmic_settings.ftl
+@@ -255,10 +255,6 @@ window-controls = Fönsterkontroller
+     .minimize = Visa minimeraknapp
+     .maximize = Visa maximeraknapp
+     .active-window-hint = Visa indikation för aktivt fönster
+-focus-navigation = Fokusnavigering
+-    .focus-follows-cursor = Fokus följer muspekaren
+-    .focus-follows-cursor-delay = Fördröjning för fokus som följer muspekaren, i ms
+-    .cursor-follows-focus = Muspekaren följer fokus
+ 
+ ## Skrivbord: Panel
+ 
+diff --git a/i18n/th/cosmic_settings.ftl b/i18n/th/cosmic_settings.ftl
+index 863871aeb..c299fb4ea 100644
+--- a/i18n/th/cosmic_settings.ftl
++++ b/i18n/th/cosmic_settings.ftl
+@@ -318,10 +318,6 @@ window-controls = การควบคุมหน้าต่าง
+     .minimize = แสดงปุ่มซ่อนหน้าต่าง
+     .maximize = แสดงปุ่มขยายหน้าต่างให้ใหญ่ที่สุด
+     .active-window-hint = แสดง
+-focus-navigation = การนำทางโฟกัส
+-    .focus-follows-cursor = การโฟกัสตามเคอร์เซอร์
+-    .focus-follows-cursor-delay = การดีเลย์การโฟกัสตามเคอร์เซอร์ (มิลลิวินาที)
+-    .cursor-follows-focus = เคอร์เซอร์ตามโฟกัส
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/tr/cosmic_settings.ftl b/i18n/tr/cosmic_settings.ftl
+index e5ab2664b..ffc68f1e0 100644
+--- a/i18n/tr/cosmic_settings.ftl
++++ b/i18n/tr/cosmic_settings.ftl
+@@ -309,10 +309,6 @@ window-controls = Pencere kontrolleri
+     .minimize = Küçültme tuşunu göster
+     .maximize = Büyütme tuşunu göster
+     .active-window-hint = Etkin pencere belirtmesini göster
+-focus-navigation = Odak gezinimi
+-    .focus-follows-cursor = Odak imleci takip eder
+-    .focus-follows-cursor-delay = Odak imleci milisaniye gecikme ile takip eder
+-    .cursor-follows-focus = İmleç odağı takip eder
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/uk/cosmic_settings.ftl b/i18n/uk/cosmic_settings.ftl
+index c086319bd..1ba40c3f0 100644
+--- a/i18n/uk/cosmic_settings.ftl
++++ b/i18n/uk/cosmic_settings.ftl
+@@ -698,10 +698,6 @@ interface-density = Щільність інтерфейсу
+ interface-font = Системний шрифт
+ monospace-font = Моноширинний шрифт
+ edge-gravity = Плавучі вікна чіпляються до країв екрану
+-focus-navigation = Навігація фокусом
+-    .focus-follows-cursor = Фокус слідкує за вказівником
+-    .focus-follows-cursor-delay = Затримка слідкування фокусу за вказівником у мс
+-    .cursor-follows-focus = Вказівник слідкує за фокусом
+ vrr = Адаптивна синхронізація
+     .enabled = Увімкнена
+     .force = Завжди
+diff --git a/i18n/zh-CN/cosmic_settings.ftl b/i18n/zh-CN/cosmic_settings.ftl
+index d10c8ac17..1b4e2b147 100644
+--- a/i18n/zh-CN/cosmic_settings.ftl
++++ b/i18n/zh-CN/cosmic_settings.ftl
+@@ -391,10 +391,6 @@ window-controls = 窗口控制
+     .maximize = 显示最大化按钮
+     .minimize = 显示最小化按钮
+     .active-window-hint = 显示活动窗口提示
+-focus-navigation = 焦点导航
+-    .focus-follows-cursor = 焦点跟随光标
+-    .focus-follows-cursor-delay = 焦点跟随光标延迟（毫秒）
+-    .cursor-follows-focus = 光标跟随焦点
+ 
+ ## Desktop: Workspaces
+ 
+diff --git a/i18n/zh-TW/cosmic_settings.ftl b/i18n/zh-TW/cosmic_settings.ftl
+index f8936a9d0..12b116d61 100644
+--- a/i18n/zh-TW/cosmic_settings.ftl
++++ b/i18n/zh-TW/cosmic_settings.ftl
+@@ -326,10 +326,6 @@ window-controls = 視窗控制項
+     .maximize = 顯示最大化按鈕
+     .minimize = 顯示最小化按鈕
+     .active-window-hint = 顯示作用中視窗提示
+-focus-navigation = 焦點導覽
+-    .focus-follows-cursor = 焦點跟隨游標
+-    .focus-follows-cursor-delay = 焦點跟隨游標延遲（毫秒）
+-    .cursor-follows-focus = 游標跟隨焦點
+ 
+ ## Desktop: Workspaces
+ 
+-- 
+2.98.0
+

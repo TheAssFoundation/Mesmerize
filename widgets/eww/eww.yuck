@@ -237,9 +237,9 @@
 
 (defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
-  (card :id id :kind "crates" :valign "start"
-    (eventbox :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop '{}'"     ; a program or .desktop file dropped on the widget
-      (box :orientation "v" :space-evenly false
+  (card :id id :kind "crates" :valign "fill"
+    (eventbox :vexpand true :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop '{}'"     ; a file dropped anywhere on the widget
+      (box :orientation "v" :space-evenly false :valign "start"
         (box :class "burger-row" :orientation "h" :space-evenly false :halign "start" :valign "start" :hexpand false :vexpand false
           (button :class "app burger-button" :tooltip "Crate settings: each app's switches, limits and folders" :halign "start" :valign "start"
                   :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} menu"
@@ -247,7 +247,7 @@
               (box :class "bar") (box :class "bar") (box :class "bar"))))
         (box :class "drop-hint" :orientation "v" :space-evenly false :halign "center" :valign "center" :visible {arraylength(crates[id] ?: "[]") == 0}
           (box :class "drop-folder")
-          (label :class "quiet" :wrap true :text "Drop a program or a .desktop file here, or use Settings"))
+          (label :class "quiet" :wrap true :text "Drop a program here"))
         (box :class "crates-grid size-${set[id]?.icons ?: 'medium'}" :orientation "h" :space-evenly false :visible {arraylength(crates[id] ?: "[]") > 0}
           (box :orientation "v" :space-evenly false :hexpand true
             (for row in {crates[id] ?: "[]"}
