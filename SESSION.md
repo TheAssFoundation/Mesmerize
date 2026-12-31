@@ -1135,3 +1135,4 @@ Review: `dist-local/recovery/review.html`
 - 00:49 UTC: bell clicks: raw click reading + once-guard (applets patch 0009, mz10-3), desktop 1.18 installed, applet PID 687610. Test cards: Gamma one, Gamma two (same app), Delta one.
 - 00:57 UTC: copy buttons (daemon mz15, applets mz11-3), bell group-clear logging and 0.5 s guard, desktop 1.19 installed; daemon and bell applet restarted.
 - 02:18 UTC: plain text on cards, '...' expand for long cards with copy in the expansion (daemon mz16, applets mz12-3), desktop 1.20 installed.
+- 02:45 UTC: release 1.21 repacked on the desktop (35 of 35, daemon mz17 + applets mz13-3: focus fallback by name, clicks keep the card in history), installed by pkexec, daemon PID 3276042 and bell PID 3276390 restarted 21:45 local. Partial build-21 moved aside to build-21-partial-20261231T024421Z. SHA256SUMS check fails only for the removed pkgs/ folder (expected). Owner retest owed: T01-T10 (expected each works, card stays in history).

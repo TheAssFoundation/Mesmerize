@@ -1,0 +1,40 @@
+diff --git a/cosmic-applet-notifications/src/focus.rs b/cosmic-applet-notifications/src/focus.rs
+--- a/cosmic-applet-notifications/src/focus.rs
++++ b/cosmic-applet-notifications/src/focus.rs
+@@ -23,6 +23,15 @@
+ 
+ /// Does a window's app id belong to the app named by a notification (desktop entry or app name)?
+ /// Compared without case, and a `.desktop` suffix of the name is ignored.
++/// Looser match for a name that is not an app id (Mesmerize, 31 Dec: a notification from an app named "AssCode" has no
++/// desktop entry, and its window is org.asscode.Desktop). Letters and digits only, at least four of them, and the
++/// name must be inside the app id. Used only when no window matches exactly.
++pub fn app_id_loosely_matches(app_id: &str, wanted: &str) -> bool {
++    let norm = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect() };
++    let w = norm(wanted);
++    w.len() >= 4 && norm(app_id).contains(&w)
++}
++
+ pub fn app_id_matches(app_id: &str, wanted: &str) -> bool {
+     let wanted = wanted.trim();
+     let wanted = wanted.strip_suffix(".desktop").unwrap_or(wanted);
+@@ -124,6 +133,20 @@
+                 }
+             }
+         }
++    }
++    // failsafe (31 Dec): no exact app id, so a window whose app id contains the name
++    if target.is_none() {
++        for handle in &data.handles {
++            if let Some(info) = data.toplevel_info_state.info(handle) {
++                if app_id_loosely_matches(&info.app_id, wanted) {
++                    if let Some(cosmic) = info.cosmic_toplevel.clone() {
++                        tracing::info!(app_id = %info.app_id, "focusing by name: no exact app id for {wanted}");
++                        target = Some(cosmic);
++                        break;
++                    }
++                }
++            }
++        }
+     }
+     let Some(cosmic) = target else {
+         let seen: Vec<String> = data

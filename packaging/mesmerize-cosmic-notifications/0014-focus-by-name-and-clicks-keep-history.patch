@@ -1,0 +1,73 @@
+diff --git a/src/focus.rs b/src/focus.rs
+--- a/src/focus.rs
++++ b/src/focus.rs
+@@ -23,6 +23,15 @@
+ 
+ /// Does a window's app id belong to the app named by a notification (desktop entry or app name)?
+ /// Compared without case, and a `.desktop` suffix of the name is ignored.
++/// Looser match for a name that is not an app id (Mesmerize, 31 Dec: a notification from an app named "AssCode" has no
++/// desktop entry, and its window is org.asscode.Desktop). Letters and digits only, at least four of them, and the
++/// name must be inside the app id. Used only when no window matches exactly.
++pub fn app_id_loosely_matches(app_id: &str, wanted: &str) -> bool {
++    let norm = |s: &str| -> String { s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect() };
++    let w = norm(wanted);
++    w.len() >= 4 && norm(app_id).contains(&w)
++}
++
+ pub fn app_id_matches(app_id: &str, wanted: &str) -> bool {
+     let wanted = wanted.trim();
+     let wanted = wanted.strip_suffix(".desktop").unwrap_or(wanted);
+@@ -124,6 +133,20 @@
+                 }
+             }
+         }
++    }
++    // failsafe (31 Dec): no exact app id, so a window whose app id contains the name
++    if target.is_none() {
++        for handle in &data.handles {
++            if let Some(info) = data.toplevel_info_state.info(handle) {
++                if app_id_loosely_matches(&info.app_id, wanted) {
++                    if let Some(cosmic) = info.cosmic_toplevel.clone() {
++                        tracing::info!(app_id = %info.app_id, "focusing by name: no exact app id for {wanted}");
++                        target = Some(cosmic);
++                        break;
++                    }
++                }
++            }
++        }
+     }
+     let Some(cosmic) = target else {
+         let seen: Vec<String> = data
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -865,8 +865,9 @@
+                 notification.actions.first().map(|a| a.0.to_string())
+             };
+ 
++            // no action to send: the click only focused the app; the card stays in the history (31 Dec)
+             let Some(action) = maybe_action else {
+-                return self.close(id, CloseReason::Dismissed);
++                return None;
+             };
+             let tx = tx.clone();
+             tracing::info!("action for {id} {action}");
+@@ -875,7 +876,8 @@
+                     .send(notifications::Input::Activated { token, id, action })
+                     .await;
+                 tracing::trace!("sent action to sub");
+-                cosmic::Action::App(Message::Dismissed(id))
++                // the activation does not close the card: a click must not remove it from the history (31 Dec)
++                cosmic::Action::App(Message::Ignore)
+             }));
+         } else {
+             tracing::error!("Failed to activate notification. No channel.");
+@@ -966,7 +968,7 @@
+                     let has_run = n.actions.iter().any(|(a, _)| a.to_string() == "run");
+                     if arch_update::is_notice(&n.app_name, has_run) {
+                         arch_update::start();
+-                        return self.close(id, CloseReason::Dismissed).unwrap_or(Task::none());
++                        return Task::none();
+                     }
+                     // a left click focuses the window of the app that sent the notification (NCLK30)
+                     focus::focus_app(n.desktop_entry().unwrap_or(&n.app_name).to_string());
