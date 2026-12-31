@@ -5,8 +5,8 @@ endorsed or supported by System76, and does not use the COSMIC name or logo as i
 
 **What a person sees says Mesmerize.** `rebrand.py` runs in the `prepare()` step of each recipe and changes the
 translations, desktop entries, AppStream metadata, window titles and About pages. About pages point to this
-repository for source and bug reports, and keep naming System76 as developers. The Assle logo (`icons/`, written by
-`make-icons.py`) is on the App Library, its panel button and the first-start setup.
+repository for source and bug reports, and keep naming System76 as developers. The Mesmerize logo (`icons/mesmerize-logo.*`, the owner's glass picture cut out by
+`make-logo.py`; until 31 December 2026 it was the Assle, `make-icons.py`) is on the App Library, its panel button and the first-start setup.
 
 **What programs read is unchanged:** `com.system76.*` application ids, `cosmic-*` commands, settings folders,
 D-Bus names, `Categories=COSMIC`, `OnlyShowIn=COSMIC` and `XDG_CURRENT_DESKTOP=COSMIC`. Applications, applets,
