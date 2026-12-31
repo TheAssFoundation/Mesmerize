@@ -16,7 +16,7 @@ from pathlib import Path
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 CRATE = [sys.executable, "-I", str(HERE / "crate")] if (HERE / "crate").exists() else ["crate"]
@@ -109,13 +109,21 @@ class CrateWindow(Gtk.ApplicationWindow):
         scroll.set_child(self.flow)
         self.empty = Gtk.Label(label="No apps yet. Drop a program or a .desktop file on this window to add one.",
                                wrap=True, margin_top=48, css_classes=["dim-label"])
-        self.status = Gtk.Label(xalign=0, margin_start=12, margin_end=12, margin_bottom=6, css_classes=["caption"])
+        # what just happened, in the system's text size; it can be selected, and the button copies it, as on a notification
+        self.status = Gtk.Label(xalign=0, hexpand=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+        self.copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy this message", valign=Gtk.Align.CENTER,
+                               css_classes=["flat"])
+        self.copy.connect("clicked", self.on_copy)
+        self.copied = 0
+        self.status_row = Gtk.Box(spacing=6, margin_start=12, margin_end=12, margin_bottom=6, visible=False)
+        self.status_row.append(self.status)
+        self.status_row.append(self.copy)
         self.stack = Gtk.Stack()
         self.stack.add_named(scroll, "apps")
         self.stack.add_named(self.empty, "empty")
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.append(self.stack)
-        root.append(self.status)
+        root.append(self.status_row)
         self.set_child(root)
 
         drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
@@ -126,6 +134,27 @@ class CrateWindow(Gtk.ApplicationWindow):
     # --- apps ---------------------------------------------------------------------------------------------
     def say(self, text):
         self.status.set_text(text)
+        self.status_row.set_visible(bool(text))
+        self.copy_ready()
+
+    def on_copy(self, *_):
+        text = self.status.get_text()
+        try:      # wl-copy keeps the text after this window is closed
+            subprocess.run(["wl-copy"], input=text, text=True, check=True, timeout=3, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            self.get_clipboard().set(text)
+        self.copy_ready()
+        self.copy.set_label("Copied!")
+        self.copied = GLib.timeout_add(1500, self.copy_ready, True)
+
+    def copy_ready(self, timer=False):
+        """The button shows its icon again."""
+        if self.copied and not timer:
+            GLib.source_remove(self.copied)
+        self.copied = 0
+        self.copy.set_icon_name("edit-copy-symbolic")
+        return False
 
     def refresh(self):
         self.apps = list_apps()
@@ -152,7 +181,7 @@ class CrateWindow(Gtk.ApplicationWindow):
         net_on = a["net"] == "on"
         net = Gtk.Label(label="Internet on" if net_on else "Internet off",
                         css_classes=["success" if net_on else "dim-label"])
-        run = Gtk.Label(label=f"running ({a['running']})" if a["running"] else "stopped", css_classes=["caption", "dim-label"])
+        run = Gtk.Label(label=f"running ({a['running']})" if a["running"] else "stopped", css_classes=["dim-label"])
         launch = Gtk.Button(label="Launch", css_classes=["suggested-action"])
         launch.connect("clicked", lambda *_: self.launch(a))
         menu = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Settings for this app")

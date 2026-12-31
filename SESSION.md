@@ -1,5 +1,9 @@
 # Mesmerize session log
 
+## 2026-12-31 05:59 EST · CRATECOPY31: crate message line readable and copyable (crate 0.1.0-9 installed)
+- packaging/mesmerize-crate/crate-app; pictures dist-local/crate31/copy-*.png.
+- Next: owner says whether crate as a whole is signed off (then CRATE36, crate in the Super menu).
+
 ## 2026-12-31 05:16 EST · OPEN31: menu packaged, one Settings series, crate and widget checks done (installed, desktop 1.55)
 - Settings patches live only in packaging/mesmerize-cosmic-hdr/cosmic-settings (0001-0031, tree eef0d95ab00e, recorded in series.tsv); packaging/mesmerize-settings links to them. Never build Settings from plain diffs: that is how three features got lost on 30 Dec. Local checkout fast-forwarded to 5d2a51e7f; its old loose edits (same content) are in its git stash.
 - mesmerize-menu is a part of the one desktop package; desktop-local.sh no longer needs --drop.

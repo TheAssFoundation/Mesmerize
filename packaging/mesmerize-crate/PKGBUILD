@@ -3,12 +3,13 @@
 # Written with AI assistance (Claude).
 pkgname=mesmerize-crate
 pkgver=0.1.0
-pkgrel=8
+pkgrel=9
 pkgdesc='Mesmerize: run programs in a box with their own Internet switch, folders and limits (bubblewrap)'
 arch=(x86_64)
 url='https://github.com/TheAssFoundation/Mesmerize'
 license=(GPL-3.0-only)
 depends=(bubblewrap python gtk4 python-gobject systemd)
+optdepends=("wl-clipboard: a copied message stays after the window is closed")
 
 build() {
   : "${MESMERIZE_REPO:?the Mesmerize checkout}"
