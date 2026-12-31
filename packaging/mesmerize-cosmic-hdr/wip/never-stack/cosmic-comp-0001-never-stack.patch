@@ -1,0 +1,154 @@
+From bc2d790475a896ce6d12292f3a57d0ddb5918a5b Mon Sep 17 00:00:00 2001
+From: TheAssFoundation <356856693+TheAssFoundation@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:30:20 +0000
+Subject: [PATCH] Stacking: programs the user names never stack by themselves
+
+auto_stack_exceptions holds app ids. Until the user changes it: Crate Yard, which has one window.
+
+Written with AI assistance (Claude).
+---
+ cosmic-comp-config/src/lib.rs |  8 ++++++++
+ src/config/mod.rs             |  9 +++++++++
+ src/shell/mod.rs              | 33 ++++++++++++++++++++++++++++++++-
+ 3 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/cosmic-comp-config/src/lib.rs b/cosmic-comp-config/src/lib.rs
+index a4af84bee..5871a4fc5 100644
+--- a/cosmic-comp-config/src/lib.rs
++++ b/cosmic-comp-config/src/lib.rs
+@@ -402,6 +402,8 @@ pub struct CosmicCompConfig {
+     pub autotile_behavior: TileBehavior,
+     /// A new window of a program that is already open on the workspace becomes a tab of it
+     pub auto_stack: bool,
++    /// Programs (by app id, upper and lower case alike) whose windows never become tabs by themselves
++    pub auto_stack_exceptions: Vec<String>,
+     /// Active hint enabled
+     pub active_hint: bool,
+     /// Enables changing keyboard focus to windows when the cursor passes into them
+@@ -438,6 +440,11 @@ pub struct CosmicCompConfig {
+     pub icc_outputs: HashMap<String, String>,
+ }
+ 
++/// The programs that never stack until the user changes the list: Crate Yard, which has one window.
++pub fn default_auto_stack_exceptions() -> Vec<String> {
++    vec!["net.mesmerize.Crate".into()]
++}
++
+ impl Default for CosmicCompConfig {
+     fn default() -> Self {
+         Self {
+@@ -464,6 +471,7 @@ impl Default for CosmicCompConfig {
+             autotile: Default::default(),
+             autotile_behavior: Default::default(),
+             auto_stack: true,
++            auto_stack_exceptions: default_auto_stack_exceptions(),
+             active_hint: true,
+             focus_follows_cursor: false,
+             cursor_follows_focus: false,
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index f2a1a5c5a..6d3b7eb33 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -949,6 +949,15 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut
+                     state.common.update_config();
+                 }
+             }
++            "auto_stack_exceptions" => {
++                let new = config
++                    .get::<Vec<String>>("auto_stack_exceptions")
++                    .unwrap_or_else(|_| cosmic_comp_config::default_auto_stack_exceptions());
++                if new != state.common.config.cosmic_conf.auto_stack_exceptions {
++                    state.common.config.cosmic_conf.auto_stack_exceptions = new;
++                    state.common.update_config();
++                }
++            }
+             "active_hint" => {
+                 let new = get_config::<bool>(&config, "active_hint");
+                 if new != state.common.config.cosmic_conf.active_hint {
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index 8060c1fb4..1276792ac 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -298,6 +298,7 @@ pub struct Shell {
+     theme: cosmic::Theme,
+     pub active_hint: bool,
+     auto_stack: bool,
++    auto_stack_exceptions: Vec<String>,
+     overview_mode: OverviewMode,
+     swap_indicator: Option<SwapIndicator>,
+     resize_mode: ResizeMode,
+@@ -1615,6 +1616,8 @@ impl Common {
+         let shell_ref = &mut *shell;
+         shell_ref.active_hint = self.config.cosmic_conf.active_hint;
+         shell_ref.auto_stack = self.config.cosmic_conf.auto_stack;
++        shell_ref.auto_stack_exceptions =
++            self.config.cosmic_conf.auto_stack_exceptions.clone();
+         shell_ref.appearance_conf = self.config.cosmic_conf.appearance_settings;
+         if let Some(zoom_state) = shell_ref.zoom_state.as_mut() {
+             zoom_state.increment = self.config.cosmic_conf.accessibility_zoom.increment;
+@@ -1771,6 +1774,7 @@ impl Shell {
+             theme,
+             active_hint: config.cosmic_conf.active_hint,
+             auto_stack: config.cosmic_conf.auto_stack,
++            auto_stack_exceptions: config.cosmic_conf.auto_stack_exceptions.clone(),
+             overview_mode: OverviewMode::None,
+             swap_indicator: None,
+             resize_mode: ResizeMode::None,
+@@ -3140,7 +3144,9 @@ impl Shell {
+                 .then_some(KeyboardFocusTarget::Fullscreen(window));
+         }
+ 
++        let never_stacks = never_stacks(&self.auto_stack_exceptions, &window.app_id());
+         if self.auto_stack
++            && !never_stacks
+             && !has_parent
+             && !should_be_minimized
+             && !should_be_sticky
+@@ -3195,6 +3201,7 @@ impl Shell {
+ 
+         let maybe_focused = workspace.focus_stack.get(&seat).iter().next().cloned();
+         if !self.auto_stack
++            && !never_stacks
+             && let Some(FocusTarget::Window(focused)) = maybe_focused
+             && let Some(stack) = focused.stack_ref()
+             && !is_dialog
+@@ -5157,7 +5164,7 @@ impl Shell {
+ 
+     /// The size a window that is about to open will have as a tab, so that its first picture already fits.
+     pub fn auto_stack_size(&self, window: &CosmicSurface) -> Option<Size<i32, Logical>> {
+-        if !self.auto_stack {
++        if !self.auto_stack || never_stacks(&self.auto_stack_exceptions, &window.app_id()) {
+             return None;
+         }
+         let seat = self.seats.last_active();
+@@ -5784,3 +5791,27 @@ pub fn check_grab_preconditions(
+ 
+     Some(start_data)
+ }
++
++/// Whether the user (or the default list) says that windows of this program never become tabs by themselves.
++fn never_stacks(exceptions: &[String], app_id: &str) -> bool {
++    !app_id.is_empty()
++        && exceptions
++            .iter()
++            .any(|exception| exception.trim().eq_ignore_ascii_case(app_id))
++}
++
++#[cfg(test)]
++mod never_stacks_tests {
++    use super::never_stacks;
++
++    #[test]
++    fn matches_whole_ids_in_any_case() {
++        let list = ["net.mesmerize.Crate".to_string(), " steam ".to_string()];
++        assert!(never_stacks(&list, "net.mesmerize.crate"));
++        assert!(never_stacks(&list, "Steam"));
++        assert!(!never_stacks(&list, "net.mesmerize.Crate2"));
++        assert!(!never_stacks(&list, ""));
++        assert!(!never_stacks(&["".to_string()], ""));
++        assert!(!never_stacks(&[], "steam"));
++    }
++}
+-- 
+2.98.0
+

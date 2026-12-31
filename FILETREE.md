@@ -255,3 +255,8 @@ packaging/mesmerize-menu/tests/test_menu_core.py  16 unit tests of menu_core
 dist-local/settings31/            OPEN31 evidence (review.html), new-user test (fresh-run.sh), settings source bundle
 dist-local/crate31/               crate window, crates widget and Brave tests with a real pointer (run.sh)
 dist-local/menu31/                         nested-compositor test client scripts, steps, screenshots (shots/), toggle-result.txt
+dist-local/open32/               31 Dec: text files by double click, "always open with", never-stack list, dropped file names (review.html; run.sh + dbl.sh, drop.sh)
+packaging/mesmerize-cosmic-files/0006-open-text-and-always-with.patch   text files of any ending open in the text editor; "always" box in Open with
+packaging/mesmerize-cosmic-hdr/wip/never-stack/   compositor half of the never-stack list (Settings half: cosmic-settings/0032)
+packaging/mesmerize-eww/0002-values-as-shell-arguments.patch   a dropped file's name can no longer run commands; `upstream/` = the patches offered to eww
+packaging/mesmerize-crate/data/  Crate Yard's menu entry

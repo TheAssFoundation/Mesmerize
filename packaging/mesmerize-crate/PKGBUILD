@@ -3,7 +3,7 @@
 # Written with AI assistance (Claude).
 pkgname=mesmerize-crate
 pkgver=0.1.0
-pkgrel=10
+pkgrel=11
 pkgdesc='Mesmerize: run programs in a box with their own Internet switch, folders and limits (bubblewrap)'
 arch=(x86_64)
 url='https://github.com/TheAssFoundation/Mesmerize'
@@ -20,5 +20,6 @@ build() {
 package() {
   cd "$MESMERIZE_REPO/packaging/mesmerize-crate"
   install -Dm755 crate crate-app crate-restart -t "$pkgdir/usr/bin"
+  install -Dm644 data/net.mesmerize.Crate.desktop -t "$pkgdir/usr/share/applications"
   install -Dm644 man/crate.1 man/crate-app.1 man/crate-restart.1 -t "$pkgdir/usr/share/man/man1"
 }

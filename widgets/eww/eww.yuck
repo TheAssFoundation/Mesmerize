@@ -238,7 +238,7 @@
 (defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
   (card :id id :kind "crates" :valign "fill"
-    (eventbox :vexpand true :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop '{}'"     ; a file dropped anywhere on the widget
+    (eventbox :vexpand true :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop \"$1\""     ; a file dropped anywhere on the widget; "$1" and not {}: its name must never be read as shell code (needs mesmerize-eww 0.6.0-4)
       (box :orientation "v" :space-evenly false :valign "start"
         (box :class "burger-row" :orientation "h" :space-evenly false :halign "start" :valign "start" :hexpand false :vexpand false
           (button :class "app burger-button" :tooltip "Open Crate Yard: each app's switches, limits and folders" :halign "start" :valign "start"

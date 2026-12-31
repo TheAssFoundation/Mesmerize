@@ -8,6 +8,7 @@ Commands have a man page (`man NAME`) and `--help` where they take options. Pack
 | Package | What it does | Commands (man page) |
 |---|---|---|
 | mesmerize-desktop-bin | The desktop: COSMIC with HDR, glass, Auto FSR 4 and frame generation, widgets, video wallpapers, and the COSMIC programs it is built from. | `mesmer-gtk`, `kron-shuffle`, `mesmerize-widgets`, `mesmerize-fsr-setup`, `mesmerize-safe-mode`, `start-mesmerize` (all have man pages). Also `cosmic-*` programs from the COSMIC desktop (their own docs). |
+| mesmerize-crate (inside mesmerize-desktop-bin since 1.57) | Runs programs in a box with their own Internet switch, folders and limits (bubblewrap). Its window is Crate Yard; the desktop widget is Crates. | `crate`, `crate-app` (Crate Yard), `crate-restart` (man pages) |
 | mesmerize-login-bin | The login screen for SDDM: wallpaper video and glass before you log in. Off until you switch it on. | `mesmer-login` (man page) |
 | mesmerize-boot-safety | Keeps a copy of the boot partition in every snapshot, checks each snapshot would start, keeps the previous kernel and a rescue image. | `mesmerize-boot`, `mesmerize-rescue` (man pages) |
 | mesmerize-update | Updates the system (packages, AUR, Flatpak) with every step visible. | `mesmerize-update`, `mesmerize-step` (man pages) |
@@ -25,7 +26,6 @@ Commands have a man page (`man NAME`) and `--help` where they take options. Pack
 | mesmerterm | The Mesmerize terminal (COSMIC Terminal changed for Mesmerize), source in `~/projects/MesmerTerm`. | `mesmerterm` (man page) |
 | mesmer-view | Shows files like `cat`, with line numbers on a terminal. Your `cat` alias. | `mesmer-view` (man page) |
 | flyline | A third-party bash builtin: suggestions, a richer line editor, tutorial. Not written by Mesmerize. | `flyline` (man page, `docs/man/`) |
-| crate | Runs a program in a bubblewrap box, network off by default. | `crate`, `crate-restart` (man pages) |
 
 ## Notes
 
