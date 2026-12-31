@@ -290,6 +290,7 @@ DENY_EPERM = [
 ]
 NR_UNSHARE, NR_CLONE, NR_CLONE3 = 272, 56, 435
 CLONE_NEWUSER = 0x10000000
+CHROOT_USERNS = {161}   # chroot, allowed only with userns on (see seccomp_filter)
 
 
 def seccomp_filter(userns):
@@ -311,7 +312,9 @@ def seccomp_filter(userns):
     op(0x06, KILL)
     label("arch_ok")
     op(0x20, 0)  # load the call number
-    denies = [(nr, "err") for nr in DENY_EPERM] + [(NR_CLONE3, "enosys")]
+    # with userns on, chroot works: Firefox's content sandbox needs it (tested 31 Dec: content processes run, no banner). The box is still its own mount space.
+    listed = [nr for nr in DENY_EPERM if not (userns == "on" and nr in CHROOT_USERNS)]
+    denies = [(nr, "err") for nr in listed] + [(NR_CLONE3, "enosys")]
     if userns == "off":
         denies.append((NR_UNSHARE, "err"))
     for i, (nr, target) in enumerate(denies):
