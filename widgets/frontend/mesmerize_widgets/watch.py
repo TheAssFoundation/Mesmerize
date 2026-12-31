@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import cairo
@@ -135,6 +136,34 @@ def start_eww(session):
     return process
 
 
+WEDGE = 4           # beats in a row without an answer from eww's state before eww is restarted (about a minute)
+
+
+def state_probe(session):
+    """Asks eww for its state in a thread (the answer needs eww's GUI thread, so it can take long or never come).
+    The result dict gets 'bytes' (what eww printed; 0 on no answer) and 'done' when the answer is in."""
+    result = {}
+
+    def ask():
+        try:
+            done = subprocess.run([session.eww.program, '--config', session.config, 'state'], capture_output=True, timeout=5)
+            result['bytes'] = len(done.stdout)
+        except (subprocess.TimeoutExpired, OSError):
+            result['bytes'] = 0
+        result['done'] = True
+    threading.Thread(target=ask, daemon=True).start()
+    return result
+
+
+def gui_trace(pid):
+    """What eww's GUI thread (its thread id is the process id) waits on: for the journal, when eww is restarted."""
+    try:
+        with open(f'/proc/{pid}/task/{pid}/wchan') as file:
+            return file.read().strip() or 'running'
+    except OSError as error:
+        return type(error).__name__
+
+
 def run(session):
     display = Gdk.Display.get_default()
     if display is None:
@@ -145,6 +174,7 @@ def run(session):
     server = Server(session)
     eww = start_eww(session)
     loop, due, status, silent, first = GLib.MainLoop(), None, 0, 0, None
+    probe, mute = None, 0          # the state answers in a row missing (see state_probe)
 
     def show(force):
         try:
@@ -193,11 +223,25 @@ def run(session):
     def beat():
         """Nothing may stand still unnoticed. When this is not reached for four beats the program says where it hangs and
         ends; when eww does not answer for four, it ends too. Whoever protects it starts both again."""
-        nonlocal silent, status
+        nonlocal silent, status, probe, mute
         faulthandler.dump_traceback_later(4 * BEAT, exit=True)
         silent = silent + 1 if session.eww.run('ping')[0] else 0
         if silent >= 4:
             print('eww has stopped answering', file=sys.stderr, flush=True)
+            status = 1
+            eww.kill()
+            loop.quit()
+        # eww answers ping from another thread: its state needs the GUI thread, which can wedge after a restart (the
+        # widgets then stay blank although the feeds print). Counted here; restarted after WEDGE silent beats.
+        if probe is None or probe.get('done'):
+            if probe is not None:
+                mute = 0 if probe.get('bytes') else mute + 1
+                if mute == 1:
+                    print(f'eww gave no state (GUI thread: {gui_trace(eww.pid)})', file=sys.stderr, flush=True)
+            probe = state_probe(session)
+        if silent == 0 and mute >= WEDGE:
+            print(f'eww gave no state for {WEDGE * BEAT:g} s (GUI thread: {gui_trace(eww.pid)}): ending it, the service starts it again',
+                  file=sys.stderr, flush=True)
             status = 1
             eww.kill()
             loop.quit()
