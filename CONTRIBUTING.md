@@ -174,5 +174,3 @@ Whether you contribute one line, an entire subsystem, a bug report or a useful i
 **The Ass Foundation**
 
 *Looks expensive. Costs nothing. Runs like Ass.*
-
-**Assle — Smell Different.**

@@ -258,8 +258,4 @@ Independent software development, experimental engineering and an unreasonable i
 
 Serious engineering. Unserious branding.
 
-**Smooth. Pure. Assle.**
-
 *Looks expensive. Costs nothing. Runs like Ass.*
-
-**Assle — Smell Different.**

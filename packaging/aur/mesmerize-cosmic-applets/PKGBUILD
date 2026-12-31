@@ -1,13 +1,13 @@
 # Maintainer: TheAssFoundation <https://github.com/TheAssFoundation/Mesmerize>
 # Mesmerize's panel applets: window previews on hover in the app list, quiet exit at logout, tray icons
 # with their path, explicit Bluetooth connect, calendar reminders in the tray calendar (hover text).
-# Standalone copy of packaging/mesmerize-cosmic-applets/PKGBUILD for the AUR: the patches, rebrand.py,
-# assle.svg and text-outline.py come from the Mesmerize repository at the pinned commit below.
+# Standalone copy of packaging/mesmerize-cosmic-applets/PKGBUILD for the AUR: the patches, rebrand.py
+# and text-outline.py come from the Mesmerize repository at the pinned commit below, the logo from a later one.
 #
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
 pkgver=1.12.0.mz7
-pkgrel=2
+pkgrel=3
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews, reminders in the tray calendar)'
 arch=(x86_64)
@@ -22,10 +22,13 @@ options=(!lto)
 _tag=epoch-1.12.0
 _commit=c0fca14c85d3f0f2c32065dbc5b3c6382afe89d8
 _mzcommit=2bdbd83de332e9b9331843ca12e4c2dc9d1d911d
+_logocommit=0df5201aba8055c3a7b3e81e85fa25074fc7ab8a
 source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
-        "mesmerize::git+https://github.com/TheAssFoundation/Mesmerize.git#commit=${_mzcommit}")
+        "mesmerize::git+https://github.com/TheAssFoundation/Mesmerize.git#commit=${_mzcommit}"
+        "mesmerize-logo-panel-${_logocommit::9}.svg::https://raw.githubusercontent.com/TheAssFoundation/Mesmerize/${_logocommit}/packaging/mesmerize-branding/icons/mesmerize-logo-panel.svg")
 b2sums=('SKIP'
-        'SKIP')
+        'SKIP'
+        'd231a0149c039094e7728715ed9a7a66649c001d3993ad34c0ce8b1d69dbe73e2ae83dce2b6498b698ec7325715fa520303c1fb6085654fe47be91d296354341')
 
 prepare() {
   # the build keeps its cargo cache in the build folder unless the builder set one (AUR builds set nothing)
@@ -47,8 +50,8 @@ prepare() {
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$mz/rebrand.py" .
   python3 -I "$mz/rebrand.py" --check .
-  # the App Library button is the desktop's start button: it carries the Assle logo
-  cp "$mz/assle.svg" cosmic-panel-app-button/data/icons/scalable/apps/com.system76.CosmicPanelAppButton.svg
+  # the App Library button is the desktop's start button: it carries the Mesmerize logo
+  cp "$srcdir/mesmerize-logo-panel-${_logocommit::9}.svg" cosmic-panel-app-button/data/icons/scalable/apps/com.system76.CosmicPanelAppButton.svg
   cargo fetch --locked
   # outlined system fonts (mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$mzi/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
