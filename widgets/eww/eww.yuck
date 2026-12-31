@@ -238,6 +238,8 @@
 (defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
   (card :id id :kind "crates"
+    (eventbox :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop '{}'"   ; a program or .desktop file dropped on the widget
+    (box :orientation "v" :space-evenly false
     (box :class "drop-hint" :orientation "v" :space-evenly false :halign "center" :valign "center" :visible {arraylength(crates[id] ?: "[]") == 0}
       (box :class "drop-folder")
       (label :class "quiet" :wrap true :text "Drop a program or a .desktop file here, or use Settings"))
@@ -256,7 +258,7 @@
       (button :class "app burger-button" :tooltip "Crate settings: each app's switches, limits and folders"
               :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} menu"
         (box :orientation "v" :space-evenly false :valign "center" :class "burger"
-          (box :class "bar") (box :class "bar") (box :class "bar"))))))
+          (box :class "bar") (box :class "bar") (box :class "bar"))))))))
 
 (defwindow games [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "380px" :height "190px" :anchor "top right")

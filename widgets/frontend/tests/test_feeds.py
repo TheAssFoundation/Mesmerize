@@ -92,6 +92,12 @@ class Feeds(unittest.TestCase):
             self.assertEqual(shown(apps=['a'], hidden=['new']), ['a'])      # taken off: stays off
             self.assertEqual(shown(hidden=['a']), ['new'])                  # no list yet: all but the hidden ones
 
+    def test_a_drop_on_the_widget_adds_that_file_to_crate(self):
+        with mock.patch.object(feeds, 'crate_add', return_value='mesmerterm') as added:
+            feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'drop', 'file:///usr/share/applications/my%20app.desktop')
+            feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'drop', 'https://example.com/x')
+        self.assertEqual([call.args for call in added.call_args_list], [('/usr/share/applications/my app.desktop',)])
+
     def test_crate_add_returns_the_name_crate_app_printed(self):
         done = mock.Mock(returncode=0, stdout='brave-browser\n')
         with mock.patch.object(feeds.subprocess, 'run', lambda *a, **k: done):
