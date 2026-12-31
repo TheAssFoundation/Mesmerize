@@ -1,0 +1,19 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -961,6 +961,15 @@
+                 if self.activating == Some(id) {
+                     return Task::none();
+                 }
++                // Mesmerize, 31 Dec: a truncated card clicks through only once it is expanded with its "…" button
++                if let Some(n) = self.cards.iter().chain(self.hidden.iter()).find(|n| n.id == id) {
++                    let summary = n.summary.lines().next().unwrap_or_default().to_string();
++                    let long = summary.chars().count() + plain_body(&n.body).chars().count() > CARD_TEXT_MAX;
++                    if long && !self.expanded_cards.contains(&id) {
++                        focus::click_log(&format!("card {id} not expanded: a long card clicks through only after its ... button"));
++                        return Task::none();
++                    }
++                }
+                 self.activating = Some(id);
+                 if let Some(n) = self.cards.iter().chain(self.hidden.iter()).find(|n| n.id == id) {
+                     // arch-update's notice: the update starts as from the tray applet, and no action is sent

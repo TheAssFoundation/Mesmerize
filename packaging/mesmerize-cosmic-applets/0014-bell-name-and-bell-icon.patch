@@ -1,0 +1,52 @@
+diff --git a/cosmic-applet-notifications/data/com.system76.CosmicAppletNotifications.desktop b/cosmic-applet-notifications/data/com.system76.CosmicAppletNotifications.desktop
+--- a/cosmic-applet-notifications/data/com.system76.CosmicAppletNotifications.desktop
++++ b/cosmic-applet-notifications/data/com.system76.CosmicAppletNotifications.desktop
+@@ -1,5 +1,5 @@
+ [Desktop Entry]
+-Name=Notifications Center
++Name=Notification Bell
+ Comment=Manage notifications and Do Not Disturb
+ Type=Application
+ Exec=cosmic-applet-notifications
+diff --git a/cosmic-applet-notifications/data/icons/scalable/apps/com.system76.CosmicAppletNotifications-symbolic.svg b/cosmic-applet-notifications/data/icons/scalable/apps/com.system76.CosmicAppletNotifications-symbolic.svg
+--- a/cosmic-applet-notifications/data/icons/scalable/apps/com.system76.CosmicAppletNotifications-symbolic.svg
++++ b/cosmic-applet-notifications/data/icons/scalable/apps/com.system76.CosmicAppletNotifications-symbolic.svg
+@@ -1,14 +1,5 @@
+ <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+-<g id="applet-notifications-center" clip-path="url(#clip0_4614_124620)">
+-<g id="Group">
+-<path id="Vector" d="M0 0L16 0V16H0L0 0Z" fill="#808080" fill-opacity="0.01"/>
+-<path id="Vector_2" d="M13 3H3C1.89543 3 1 3.89543 1 5V10C1 11.1046 1.89543 12 3 12H13C14.1046 12 15 11.1046 15 10V5C15 3.89543 14.1046 3 13 3Z" fill="#232323"/>
+-<path id="Vector_3" d="M12 12L10 15L8 12H12Z" fill="#232323"/>
+-</g>
+-</g>
+-<defs>
+-<clipPath id="clip0_4614_124620">
+-<rect width="16" height="16" fill="white"/>
+-</clipPath>
+-</defs>
++<path d="M0 0H16V16H0Z" fill="#808080" fill-opacity="0.01"/>
++<path d="M8 1.5C5.2 1.5 3.5 3.6 3.5 6.2V9.2L2.2 10.8C1.9 11.2 2.2 11.8 2.7 11.8H13.3C13.8 11.8 14.1 11.2 13.8 10.8L12.5 9.2V6.2C12.5 3.6 10.8 1.5 8 1.5Z" fill="#232323"/>
++<path d="M6.3 12.8C6.3 13.8 7 14.5 8 14.5C9 14.5 9.7 13.8 9.7 12.8H6.3Z" fill="#232323"/>
+ </svg>
+diff --git a/cosmic-applet-notifications/data/icons/scalable/status/cosmic-applet-notification-symbolic.svg b/cosmic-applet-notifications/data/icons/scalable/status/cosmic-applet-notification-symbolic.svg
+--- a/cosmic-applet-notifications/data/icons/scalable/status/cosmic-applet-notification-symbolic.svg
++++ b/cosmic-applet-notifications/data/icons/scalable/status/cosmic-applet-notification-symbolic.svg
+@@ -1,14 +1,5 @@
+ <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+-<g id="Status Icons/notification-symbolic" clip-path="url(#clip0_4612_124293)">
+-<g id="Group">
+-<path id="Vector" d="M0 0L16 0V16H0L0 0Z" fill="#808080" fill-opacity="0.01"/>
+-<path id="Vector_2" d="M13 3H3C1.89543 3 1 3.89543 1 5V10C1 11.1046 1.89543 12 3 12H13C14.1046 12 15 11.1046 15 10V5C15 3.89543 14.1046 3 13 3Z" fill="#232323"/>
+-<path id="Vector_3" d="M12 12L10 15L8 12H12Z" fill="#232323"/>
+-</g>
+-</g>
+-<defs>
+-<clipPath id="clip0_4612_124293">
+-<rect width="16" height="16" fill="white"/>
+-</clipPath>
+-</defs>
++<path d="M0 0H16V16H0Z" fill="#808080" fill-opacity="0.01"/>
++<path d="M8 1.5C5.2 1.5 3.5 3.6 3.5 6.2V9.2L2.2 10.8C1.9 11.2 2.2 11.8 2.7 11.8H13.3C13.8 11.8 14.1 11.2 13.8 10.8L12.5 9.2V6.2C12.5 3.6 10.8 1.5 8 1.5Z" fill="#232323"/>
++<path d="M6.3 12.8C6.3 13.8 7 14.5 8 14.5C9 14.5 9.7 13.8 9.7 12.8H6.3Z" fill="#232323"/>
+ </svg>

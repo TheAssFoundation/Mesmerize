@@ -1,0 +1,17 @@
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -541,6 +541,13 @@
+                 else {
+                     return cosmic::task::message(Message::Dismissed(id));
+                 };
++                // Mesmerize, 31 Dec: a truncated card clicks through only once it is expanded with its "…" button
++                let summary = notification.summary.lines().next().unwrap_or_default().to_string();
++                let long = summary.chars().count() + plain_body(&notification.body).chars().count() > CARD_TEXT_MAX;
++                if long && !self.expanded_cards.contains(&id) {
++                    focus::click_log(&format!("card {id} not expanded: a long card clicks through only after its ... button"));
++                    return Task::none();
++                }
+                 tracing::error!("Found notification for id");
+                 // a click focuses the window of the app that sent it (Mesmerize, 31 Dec: the history did not)
+                 focus::focus_app(notification.desktop_entry().unwrap_or(&notification.app_name).to_string());
