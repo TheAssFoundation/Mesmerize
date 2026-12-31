@@ -1,0 +1,93 @@
+diff --git a/cosmic-notifications-config/src/lib.rs b/cosmic-notifications-config/src/lib.rs
+--- a/cosmic-notifications-config/src/lib.rs
++++ b/cosmic-notifications-config/src/lib.rs
+@@ -49,6 +49,15 @@
+     pub max_timeout_normal: Option<u32>,
+     /// Max time in milliseconds a low priority notification can be displayed before being removed.
+     pub max_timeout_low: Option<u32>,
++    /// Every app that has sent a notification, in the order they first did (Mesmerize, 31 Dec: the Notifications page lists them).
++    #[serde(default)]
++    pub known_apps: Vec<String>,
++    /// Apps whose notifications are not shown as popups (they still go to the history).
++    #[serde(default)]
++    pub app_popups_off: Vec<String>,
++    /// Apps whose notifications are not shown in the notification bell.
++    #[serde(default)]
++    pub app_bell_off: Vec<String>,
+ }
+ 
+ impl Default for NotificationsConfig {
+@@ -60,8 +69,11 @@
+             max_notifications: 3,
+             max_per_app: 2,
+             max_timeout_urgent: None,
+-            max_timeout_normal: Some(5000),
++            max_timeout_normal: Some(10000),
+             max_timeout_low: Some(3000),
++            known_apps: Vec::new(),
++            app_popups_off: Vec::new(),
++            app_bell_off: Vec::new(),
+         }
+     }
+ }
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -388,7 +388,8 @@
+     fn cards_on(&self, layer: Layer) -> impl DoubleEndedIterator<Item = &Notification> {
+         self.cards
+             .iter()
+-            .filter(move |n| self.card_layer(n) == layer)
++            // Mesmerize, 31 Dec: an app whose popups are switched off shows none (its card stays in the history)
++            .filter(move |n| self.card_layer(n) == layer && !self.config.app_popups_off.contains(&n.app_name))
+     }
+ 
+     fn anchored_at_bottom(&self) -> bool {
+@@ -705,20 +706,43 @@
+         Task::batch(tasks)
+     }
+ 
++    /// Adds an app to the Notifications page's list the first time it sends one, and writes the list.
++    fn remember_app(&mut self, app: &str) {
++        if app.trim().is_empty() || self.config.known_apps.iter().any(|a| a == app) {
++            return;
++        }
++        self.config.known_apps.push(app.to_string());
++        match Config::new(cosmic_notifications_config::ID, NotificationsConfig::VERSION) {
++            Ok(helper) => {
++                if let Err(err) = self.config.write_entry(&helper) {
++                    tracing::error!(?err, "could not save the list of apps");
++                }
++            }
++            Err(err) => tracing::error!(?err, "could not open the notifications config"),
++        }
++    }
++
+     fn push_notification(
+         &mut self,
+         notification: Notification,
+     ) -> Task<<CosmicNotifications as cosmic::app::Application>::Message> {
+-        let mut timeout = u32::try_from(notification.expire_timeout).unwrap_or(3000);
++        // Mesmerize, 31 Dec: the maximum in the Notifications page caps every popup. An app asking for "never" (0) or
++        // leaving it to the server (-1) gets the maximum, not an endless popup.
++        let requested = u32::try_from(notification.expire_timeout).ok().filter(|t| *t > 0);
+         let max_timeout = if notification.urgency() == 2 {
+             self.config.max_timeout_urgent
+         } else if notification.urgency() == 1 {
+             self.config.max_timeout_normal
+         } else {
+             self.config.max_timeout_low
+-        }
+-        .unwrap_or(u32::try_from(notification.expire_timeout).unwrap_or(3000));
+-        timeout = timeout.min(max_timeout);
++        };
++        let timeout = match (requested, max_timeout) {
++            (Some(r), Some(m)) => r.min(m),
++            (Some(r), None) => r,
++            (None, Some(m)) => m,
++            (None, None) => 3000,
++        };
++        self.remember_app(&notification.app_name);
+ 
+         let mut tasks = vec![if timeout > 0 {
+             iced::Task::perform(

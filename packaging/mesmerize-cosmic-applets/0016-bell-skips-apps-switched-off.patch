@@ -1,0 +1,18 @@
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -300,6 +300,14 @@
+             }
+             Message::NotificationEvent(event) => match event {
+                 notifications::Output::Notification(n) => {
++                    // Mesmerize, 31 Dec: an app whose bell is switched off is not kept in the bell (its popups are unchanged)
++                    // (read by key: the applet's config crate is the one pinned for the daemon, which has the new fields)
++                    let bell_off: Vec<String> = cosmic::cosmic_config::Config::new(cosmic_notifications_config::ID, 1)
++                        .and_then(|c| cosmic::cosmic_config::ConfigGet::get(&c, "app_bell_off"))
++                        .unwrap_or_default();
++                    if bell_off.contains(&n.app_name) {
++                        return Task::none();
++                    }
+                     if let Some(c) = self
+                         .cards
+                         .iter_mut()

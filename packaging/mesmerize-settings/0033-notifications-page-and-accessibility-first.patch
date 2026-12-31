@@ -1,0 +1,270 @@
+diff --git a/cosmic-settings/src/app.rs b/cosmic-settings/src/app.rs
+--- a/cosmic-settings/src/app.rs
++++ b/cosmic-settings/src/app.rs
+@@ -230,12 +230,14 @@
+             context_title: None,
+         };
+ 
++        // Mesmerize, 31 Dec: Accessibility at the top of the list, Notifications right above Desktop
++        #[cfg(feature = "page-accessibility")]
++        app.insert_page::<accessibility::Page>();
+         #[cfg(feature = "page-networking")]
+         app.insert_page::<networking::Page>();
+         #[cfg(feature = "page-bluetooth")]
+         app.insert_page::<bluetooth::Page>();
+-        #[cfg(feature = "page-accessibility")]
+-        app.insert_page::<accessibility::Page>();
++        app.insert_page::<crate::pages::notifications::Page>();
+         let desktop_id = app.insert_page::<desktop::Page>().id();
+         #[cfg(feature = "page-display")]
+         app.insert_page::<display::Page>();
+@@ -504,6 +506,12 @@
+                     }
+                 }
+ 
++                crate::pages::Message::Notifications(message) => {
++                    if let Some(page) = self.pages.page_mut::<crate::pages::notifications::Page>() {
++                        return page.update(message).map(Into::into);
++                    }
++                }
++
+                 crate::pages::Message::Desktop(message) => {
+                     page::update!(self.pages, message, desktop::Page);
+                 }
+diff --git a/cosmic-settings/src/pages/mod.rs b/cosmic-settings/src/pages/mod.rs
+--- a/cosmic-settings/src/pages/mod.rs
++++ b/cosmic-settings/src/pages/mod.rs
+@@ -15,6 +15,7 @@
+ pub mod input;
+ #[cfg(feature = "page-networking")]
+ pub mod networking;
++pub mod notifications;
+ #[cfg(feature = "page-power")]
+ pub mod power;
+ #[cfg(feature = "page-sound")]
+@@ -83,6 +84,7 @@
+     NavShortcuts(input::keyboard::shortcuts::ShortcutMessage),
+     #[cfg(feature = "page-networking")]
+     Networking(networking::Message),
++    Notifications(notifications::Message),
+     Page(Entity),
+     #[cfg(feature = "wayland")]
+     Panel(desktop::panel::Message),
+diff --git a/i18n/en/cosmic_settings.ftl b/i18n/en/cosmic_settings.ftl
+--- a/i18n/en/cosmic_settings.ftl
++++ b/i18n/en/cosmic_settings.ftl
+@@ -1376,3 +1376,10 @@
+     .schedule = Automatic update schedule
+     .automatic-toggle = Enable automatic updates
+     .notifications-toggle = Update notifications
++
++# Mesmerize, 31 Dec: the Notifications page (popup length, per-app popups and bell)
++notifications-popups = Popups
++notifications-bell = Notification bell
++notifications-duration = Popups stay for
++notifications-apps = Apps
++notifications-no-apps = No app has sent a notification yet. Apps appear here after their first one.
+diff --git a/cosmic-settings/src/pages/notifications/mod.rs b/cosmic-settings/src/pages/notifications/mod.rs
+new file mode 100644
+--- /dev/null
++++ b/cosmic-settings/src/pages/notifications/mod.rs
+@@ -0,0 +1,199 @@
++// Mesmerize, 31 Dec: the Notifications page. How long a popup may stay, and per app whether its popups and its
++// notification bell are on. The values are the notification daemon's own settings (com.system76.CosmicNotifications).
++
++use cosmic::iced::Alignment;
++use cosmic_config::{ConfigGet, ConfigSet};
++use cosmic::iced::widget::row;
++use cosmic::widget::{dropdown, settings, text, toggler};
++use cosmic::{Element, Task};
++use cosmic_settings_page::section::{self, Section};
++use cosmic_settings_page::{self as page};
++use slotmap::SlotMap;
++
++const NOTIFICATIONS_ID: &str = "com.system76.CosmicNotifications";
++
++/// The popup times the owner can choose from, in seconds. The default is 10.
++pub const DURATIONS: [u32; 7] = [5, 10, 15, 20, 30, 60, 120];
++pub const DEFAULT_DURATION: u32 = 10;
++
++#[derive(Debug)]
++pub struct Page {
++    entity: page::Entity,
++    helper: Option<cosmic_config::Config>,
++    /// The popup maximum in seconds (the daemon's `max_timeout_normal`, stored in milliseconds).
++    duration: u32,
++    known_apps: Vec<String>,
++    popups_off: Vec<String>,
++    bell_off: Vec<String>,
++}
++
++impl Default for Page {
++    fn default() -> Self {
++        let mut page = Page {
++            entity: page::Entity::default(),
++            helper: cosmic_config::Config::new(NOTIFICATIONS_ID, 1).ok(),
++            duration: DEFAULT_DURATION,
++            known_apps: Vec::new(),
++            popups_off: Vec::new(),
++            bell_off: Vec::new(),
++        };
++        page.load();
++        page
++    }
++}
++
++impl Page {
++    /// Reads the values from the daemon's config (also on every visit, since the daemon adds apps by itself).
++    fn load(&mut self) {
++        let Some(helper) = self.helper.as_ref() else {
++            return;
++        };
++        let max_ms: Option<u32> = helper
++            .get("max_timeout_normal")
++            .unwrap_or(Some(DEFAULT_DURATION * 1000));
++        self.duration = max_ms.map_or(DEFAULT_DURATION, |ms| (ms / 1000).max(1));
++        self.known_apps = helper.get("known_apps").unwrap_or_default();
++        self.popups_off = helper.get("app_popups_off").unwrap_or_default();
++        self.bell_off = helper.get("app_bell_off").unwrap_or_default();
++    }
++
++    fn save<T: serde::Serialize>(&self, key: &str, value: T) {
++        if let Some(helper) = self.helper.as_ref() {
++            if let Err(err) = helper.set(key, value) {
++                tracing::error!(?err, key, "could not save the notifications setting");
++            }
++        }
++    }
++}
++
++#[derive(Debug, Clone)]
++pub enum Message {
++    SetDuration(usize),
++    SetPopups(String, bool),
++    SetBell(String, bool),
++}
++
++impl From<Message> for crate::pages::Message {
++    fn from(message: Message) -> Self {
++        crate::pages::Message::Notifications(message)
++    }
++}
++
++impl Page {
++    pub fn update(&mut self, message: Message) -> Task<crate::app::Message> {
++        match message {
++            Message::SetDuration(index) => {
++                let secs = DURATIONS.get(index).copied().unwrap_or(DEFAULT_DURATION);
++                self.duration = secs;
++                self.save("max_timeout_normal", Some(secs * 1000));
++            }
++            Message::SetPopups(app, on) => {
++                self.popups_off.retain(|a| a != &app);
++                if !on {
++                    self.popups_off.push(app);
++                }
++                let list = self.popups_off.clone();
++                self.save("app_popups_off", list);
++            }
++            Message::SetBell(app, on) => {
++                self.bell_off.retain(|a| a != &app);
++                if !on {
++                    self.bell_off.push(app);
++                }
++                let list = self.bell_off.clone();
++                self.save("app_bell_off", list);
++            }
++        }
++        Task::none()
++    }
++}
++
++impl page::AutoBind<crate::pages::Message> for Page {}
++
++impl page::Page<crate::pages::Message> for Page {
++    fn set_id(&mut self, entity: page::Entity) {
++        self.entity = entity;
++    }
++
++    fn info(&self) -> page::Info {
++        page::Info::new("notifications", "preferences-system-notifications-symbolic")
++            .title(fl!("notifications"))
++    }
++
++    fn content(
++        &self,
++        sections: &mut SlotMap<section::Entity, page::Section<crate::pages::Message>>,
++    ) -> Option<page::Content> {
++        Some(vec![
++            sections.insert(duration_section()),
++            sections.insert(apps_section()),
++        ])
++    }
++
++    fn on_enter(&mut self) -> Task<crate::pages::Message> {
++        self.load();
++        Task::none()
++    }
++}
++
++pub fn duration_section() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        duration = fl!("notifications-duration");
++    });
++
++    Section::default()
++        .title(fl!("notifications-popups"))
++        .descriptions(descriptions)
++        .view::<Page>(move |_, page, section| {
++            let descriptions = &section.descriptions;
++            let labels: Vec<String> = DURATIONS.iter().map(|s| format!("{s} seconds")).collect();
++            let selected = DURATIONS.iter().position(|s| *s == page.duration);
++            settings::section()
++                .add(
++                    settings::item::builder(&descriptions[duration])
++                        .control(dropdown(labels, selected, |index| {
++                            Message::SetDuration(index).into()
++                        })),
++                )
++                .into()
++        })
++}
++
++pub fn apps_section() -> Section<crate::pages::Message> {
++    crate::slab!(descriptions {
++        none_yet = fl!("notifications-apps");
++    });
++
++    Section::default()
++        .title(fl!("notifications-apps"))
++        .descriptions(descriptions)
++        .view::<Page>(move |_, page, section| {
++            let descriptions = &section.descriptions;
++            let mut out = settings::section();
++            if page.known_apps.is_empty() {
++                out = out.add(
++                    settings::item::builder(&descriptions[none_yet])
++                        .control(text::body(fl!("notifications-no-apps"))),
++                );
++            }
++            for app in &page.known_apps {
++                let popups_on = !page.popups_off.contains(app);
++                let bell_on = !page.bell_off.contains(app);
++                let popup_app = app.clone();
++                let bell_app = app.clone();
++                let controls: Element<'_, crate::pages::Message> = row![
++                    text::body(fl!("notifications-popups")),
++                    toggler(popups_on)
++                        .on_toggle(move |on| Message::SetPopups(popup_app.clone(), on).into()),
++                    text::body(fl!("notifications-bell")),
++                    toggler(bell_on)
++                        .on_toggle(move |on| Message::SetBell(bell_app.clone(), on).into()),
++                ]
++                .spacing(8)
++                .align_y(Alignment::Center)
++                .into();
++                out = out.add(settings::item::builder(app.clone()).control(controls));
++            }
++            out.into()
++        })
++}
