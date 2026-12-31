@@ -6,7 +6,7 @@
 #
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
-pkgver=1.12.0.mz8
+pkgver=1.12.0.mz9
 pkgrel=3
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews on hover in the app list)'
@@ -29,6 +29,7 @@ source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
         0005-applet-time-reminder-tooltip.patch
         0006-notification-center-copy-and-select.patch
         0007-notification-center-no-overlay.patch
+        0008-notification-center-click-focus.patch
         rebrand.py assle.svg text-outline.py)
 b2sums=('SKIP'
         '7c4793e8f5b18cd3d780bf8e99082863c54b70c51f51c945f82b75da3b12f98831b19930ebbefc6a8b932dfa198a27398bff6014cd46acaf3884ae0a7af68d4e'
@@ -38,6 +39,7 @@ b2sums=('SKIP'
         '3e4ec5f32ca0e7d64668a5530c0acbf327d9e367657dad6ef23f3ff2c217a27cadf15e8d24f19f75c066c874d46966602d7ef3a254c1f6a5a6ae51ca0258640e'
         '27485f92708c46447a7ab29308b199c3f26c8c9c3f15036191ead6da3711b69610cbb98d19b6cf99a1325d55f3c7d95bc5ea9c2fb86456bb0d643ce486d98d78'
         '394d3e3f778d17755eb97d974aad15f713d24364eb0a266cb68d3437ed4dda96ee1aabfdb064aecb6b7cd954336685920071318b63e20079bd1a22edfa4e88cb'
+        '1708dd353d4a6f00844119cbd097d8f63793cd552401ee30664f5e3b3d298c9737c894102afbf1005369f016532f0940c42501e17162998239ac74c4b7bc3ab9'
         'SKIP'
         'SKIP'
         'SKIP')
@@ -63,6 +65,9 @@ prepare() {
   # no overlay is drawn on a notification card in the bell's centre (the hint and the Copied note blocked clicks)
   git apply --check ../0007-notification-center-no-overlay.patch
   git apply ../0007-notification-center-no-overlay.patch
+  # a click on a bell card focuses the app that sent it, and a card without an action stays (31 Dec)
+  git apply --check ../0008-notification-center-click-focus.patch
+  git apply ../0008-notification-center-click-focus.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .

@@ -1131,3 +1131,4 @@ Review: `dist-local/recovery/review.html`
 - 00:10 UTC: owner: not a race, an invisible box over the card blocks clicks. Patch 0010 (mz13): empty popup placeholders 300 px -> 1 px, card popup minimum 100 px -> 1 px. Desktop 1.15 installed (daemon PID 128632). Owner's click-through test owed.
 - 00:15 UTC: owner: remove the card overlay entirely. Patch 0011 (mz14), desktop 1.16 installed (daemon PID 161126). Proposal written: Mesmerize-Handoffs/high/HANDOFF AssCode Queued Owner Messages.md.
 - 00:28 UTC: overlay also in the bell's centre (cosmic-applet-notifications): applets patch 0007 (mz8-3), desktop 1.17 installed; applet restarted (PID 350845).
+- 00:42 UTC: owner's history clicks: built mz9-3 (patch 0008: focus on history click, no dismiss without action), NOT installed; test cards Alpha/Beta/Gamma sent.

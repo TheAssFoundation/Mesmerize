@@ -1,0 +1,308 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1152,9 +1152,11 @@
+ version = "1.12.0"
+ dependencies = [
+  "anyhow",
++ "cosmic-client-toolkit",
+  "cosmic-launch",
+  "cosmic-notifications-config",
+  "cosmic-notifications-util",
++ "cosmic-protocols",
+  "futures-util",
+  "i18n-embed",
+  "i18n-embed-fl",
+--- a/cosmic-applet-notifications/Cargo.toml
++++ b/cosmic-applet-notifications/Cargo.toml
+@@ -9,6 +9,8 @@
+ cosmic-notifications-util = { git = "https://github.com/pop-os/cosmic-notifications" }
+ cosmic-notifications-config = { git = "https://github.com/pop-os/cosmic-notifications" }
+ anyhow.workspace = true
++cctk.workspace = true
++cosmic-protocols.workspace = true
+ libcosmic.workspace = true
+ tokio.workspace = true
+ # cosmic-notifications-util = { path = "../../cosmic-notifications-daemon/cosmic-notifications-util" }
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -1,6 +1,7 @@
+ // Copyright 2023 System76 <info@system76.com>
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
++mod focus;
+ mod localize;
+ mod subscriptions;
+ use cosmic::{
+@@ -430,6 +431,8 @@
+                     return cosmic::task::message(Message::Dismissed(id));
+                 };
+                 tracing::error!("Found notification for id");
++                // a click focuses the window of the app that sent it (Mesmerize, 31 Dec: the history did not)
++                focus::focus_app(notification.desktop_entry().unwrap_or(&notification.app_name).to_string());
+ 
+                 let maybe_action = if notification
+                     .actions
+@@ -441,8 +444,9 @@
+                     notification.actions.first().map(|a| a.0.to_string())
+                 };
+ 
++                // no action to send: the click only focused the app; the card stays (Mesmerize, 31 Dec)
+                 let Some(action) = maybe_action else {
+-                    return cosmic::task::message(Message::Dismissed(id));
++                    return Task::none();
+                 };
+                 tracing::error!("Found default action for notification");
+ 
+diff --git a/cosmic-applet-notifications/src/focus.rs b/cosmic-applet-notifications/src/focus.rs
+new file mode 100644
+--- /dev/null
++++ b/cosmic-applet-notifications/src/focus.rs
+@@ -0,0 +1,248 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Focus the window of the app that sent a notification, for a left click on its card (Mesmerize, NCLK30).
++//!
++//! The app itself is not asked: an app that handles the activation token focuses itself, but many do not. This
++//! module opens its own connection to the compositor on a short-lived thread, lists the windows with their app
++//! ids (COSMIC toplevel info) and asks the compositor's toplevel manager to activate the first window whose app id
++//! is the notification's desktop entry (or its app name). Nothing is focused when no window matches.
++
++use cctk::{
++    sctk::{
++        self,
++        registry::{ProvidesRegistryState, RegistryState},
++        seat::{SeatHandler, SeatState},
++    },
++    toplevel_info::{ToplevelInfoHandler, ToplevelInfoState},
++    toplevel_management::{ToplevelManagerHandler, ToplevelManagerState},
++    wayland_client::{
++        Connection, QueueHandle, WEnum, globals::registry_queue_init, protocol::wl_seat::WlSeat,
++    },
++    wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
++};
++use cosmic_protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_v1;
++
++/// Does a window's app id belong to the app named by a notification (desktop entry or app name)?
++/// Compared without case, and a `.desktop` suffix of the name is ignored.
++pub fn app_id_matches(app_id: &str, wanted: &str) -> bool {
++    let wanted = wanted.trim();
++    let wanted = wanted.strip_suffix(".desktop").unwrap_or(wanted);
++    !wanted.is_empty() && app_id.eq_ignore_ascii_case(wanted)
++}
++
++/// Append one line to the card-click log, ~/.local/state/mesmerize/notif-click.log (Mesmerize, 30 Dec: a diagnostic
++/// for the click-to-focus delay; each line has the time, so a click can be matched with its focus result).
++pub fn click_log(line: &str) {
++    use std::io::Write;
++    let Some(home) = std::env::var_os("HOME") else { return };
++    let dir = std::path::Path::new(&home).join(".local/state/mesmerize");
++    let _ = std::fs::create_dir_all(&dir);
++    let stamp = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map(|d| d.as_secs_f64())
++        .unwrap_or_default();
++    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("notif-click.log")) {
++        let _ = writeln!(f, "{stamp:.3} {line}");
++    }
++}
++
++/// Start focusing the window of `app` on a thread of its own; the notification daemon does not wait for it.
++pub fn focus_app(app: String) {
++    if app.trim().is_empty() {
++        click_log(&format!("focus skipped: no app name for {app:?}"));
++        return;
++    }
++    let spawned = std::thread::Builder::new()
++        .name("focus-app".into())
++        .spawn(move || {
++            let started = std::time::Instant::now();
++            let result = focus(&app);
++            let took = started.elapsed().as_millis();
++            match &result {
++                Ok(true) => tracing::info!("focused the window of {app}"),
++                Ok(false) => tracing::info!("no window of {app} to focus"),
++                Err(err) => tracing::warn!(?err, "could not focus the window of {app}"),
++            }
++            click_log(&format!("focus of {app:?}: {result:?} after {took} ms"));
++        });
++    if let Err(err) = spawned {
++        tracing::error!(?err, "could not start the focus thread");
++    }
++}
++
++struct FocusData {
++    registry_state: RegistryState,
++    seat_state: SeatState,
++    toplevel_info_state: ToplevelInfoState,
++    toplevel_manager_state: ToplevelManagerState,
++    /// Every window the compositor announced; looked up with `info` once the listing is complete.
++    handles: Vec<ExtForeignToplevelHandleV1>,
++}
++
++/// Returns whether a window was asked to activate.
++fn focus(wanted: &str) -> anyhow::Result<bool> {
++    let conn = Connection::connect_to_env()?;
++    let (globals, mut queue) = registry_queue_init::<FocusData>(&conn)?;
++    let qh = queue.handle();
++    let registry_state = RegistryState::new(&globals);
++    let mut data = FocusData {
++        seat_state: SeatState::new(&globals, &qh),
++        toplevel_info_state: ToplevelInfoState::new(&registry_state, &qh),
++        toplevel_manager_state: ToplevelManagerState::new(&registry_state, &qh),
++        registry_state,
++        handles: Vec::new(),
++    };
++    // the first round brings the windows, the next ones their titles and app ids; the compositor may need a moment
++    let started = std::time::Instant::now();
++    loop {
++        queue.roundtrip(&mut data)?;
++        // Wait until every window has its app id: the compositor sends the titles and app ids in a later round than the
++        // windows themselves, so stopping at the first window that is ready could miss the window to focus (NCLK30-RACE)
++        let ready = !data.handles.is_empty()
++            && data.handles.iter().all(|h| {
++                data.toplevel_info_state
++                    .info(h)
++                    .is_some_and(|i| !i.app_id.is_empty() && i.cosmic_toplevel.is_some())
++            });
++        if ready || started.elapsed() > std::time::Duration::from_secs(2) {
++            break;
++        }
++        std::thread::sleep(std::time::Duration::from_millis(20));
++    }
++
++    let Some(seat) = data.seat_state.seats().next() else {
++        anyhow::bail!("no seat to activate the window on");
++    };
++    let mut target = None;
++    tracing::debug!(windows = data.handles.len(), "windows listed for the focus");
++    for handle in &data.handles {
++        if let Some(info) = data.toplevel_info_state.info(handle) {
++            tracing::debug!(app_id = %info.app_id, cosmic = info.cosmic_toplevel.is_some(), "window");
++            if app_id_matches(&info.app_id, wanted) {
++                if let Some(cosmic) = info.cosmic_toplevel.clone() {
++                    target = Some(cosmic);
++                    break;
++                }
++            }
++        }
++    }
++    let Some(cosmic) = target else {
++        let seen: Vec<String> = data
++            .handles
++            .iter()
++            .filter_map(|h| data.toplevel_info_state.info(h).map(|i| i.app_id.to_string()))
++            .collect();
++        tracing::info!(?seen, "no window matched {wanted}");
++        return Ok(false);
++    };
++    data.toplevel_manager_state.manager.activate(&cosmic, &seat);
++    queue.roundtrip(&mut data)?;
++    Ok(true)
++}
++
++impl ProvidesRegistryState for FocusData {
++    fn registry(&mut self) -> &mut RegistryState {
++        &mut self.registry_state
++    }
++
++    sctk::registry_handlers!();
++}
++
++impl SeatHandler for FocusData {
++    fn seat_state(&mut self) -> &mut SeatState {
++        &mut self.seat_state
++    }
++
++    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
++
++    fn new_capability(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: WlSeat,
++        _: sctk::seat::Capability,
++    ) {
++    }
++
++    fn remove_capability(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: WlSeat,
++        _: sctk::seat::Capability,
++    ) {
++    }
++
++    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
++}
++
++impl ToplevelManagerHandler for FocusData {
++    fn toplevel_manager_state(&mut self) -> &mut ToplevelManagerState {
++        &mut self.toplevel_manager_state
++    }
++
++    fn capabilities(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: Vec<WEnum<zcosmic_toplevel_manager_v1::ZcosmicToplelevelManagementCapabilitiesV1>>,
++    ) {
++    }
++}
++
++impl ToplevelInfoHandler for FocusData {
++    fn toplevel_info_state(&mut self) -> &mut ToplevelInfoState {
++        &mut self.toplevel_info_state
++    }
++
++    fn new_toplevel(
++        &mut self,
++        _conn: &Connection,
++        _qh: &QueueHandle<Self>,
++        toplevel: &ExtForeignToplevelHandleV1,
++    ) {
++        self.handles.push(toplevel.clone());
++    }
++
++    fn update_toplevel(
++        &mut self,
++        _conn: &Connection,
++        _qh: &QueueHandle<Self>,
++        _toplevel: &ExtForeignToplevelHandleV1,
++    ) {
++    }
++
++    fn toplevel_closed(
++        &mut self,
++        _conn: &Connection,
++        _qh: &QueueHandle<Self>,
++        toplevel: &ExtForeignToplevelHandleV1,
++    ) {
++        self.handles.retain(|h| h != toplevel);
++    }
++}
++
++sctk::delegate_seat!(FocusData);
++sctk::delegate_registry!(FocusData);
++cctk::delegate_toplevel_info!(FocusData);
++cctk::delegate_toplevel_manager!(FocusData);
++
++#[cfg(test)]
++mod tests {
++    use super::app_id_matches;
++
++    #[test]
++    fn matches_the_desktop_entry_of_the_sending_app() {
++        assert!(app_id_matches("brave-browser", "brave-browser"));
++        assert!(app_id_matches("brave-browser", "Brave-Browser"));
++        assert!(app_id_matches("brave-browser", "brave-browser.desktop"));
++    }
++
++    #[test]
++    fn does_not_match_other_apps_or_an_empty_name() {
++        assert!(!app_id_matches("brave-browser-beta", "brave-browser"));
++        assert!(!app_id_matches("com.system76.CosmicTerm", "Brave"));
++        assert!(!app_id_matches("", ""));
++        assert!(!app_id_matches("brave-browser", "  "));
++        assert!(!app_id_matches("brave-browser", ".desktop"));
++    }
++}
