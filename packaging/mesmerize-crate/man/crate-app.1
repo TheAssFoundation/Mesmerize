@@ -6,6 +6,12 @@ crate-app \- Crate Yard, the window with the apps you run in boxes
 .br
 .B crate-app
 \fB\-\-screenshot\fR \fIFILE\fR [\fB\-\-settings\fR \fINAME\fR]
+.br
+.B crate-app
+\fB\-\-box\fR \fIFILE\fR
+.br
+.B crate-app
+\fB\-\-net\fR \fINAME\fR on|off
 .SH DESCRIPTION
 .B crate-app
 opens Crate Yard, which shows one card per app you put in a box. A card has Launch, an Internet mark (on or off at a glance), and a hamburger
@@ -21,6 +27,13 @@ The window calls the
 command for everything (apps, approval, settings, folders, start). Each app's settings are in
 .IR ~/.config/mesmerize/crates/NAME.toml .
 .SH OPTIONS
+.TP
+.B \-\-box \fIFILE\fR
+Start a program or .desktop file in its box, adding it first if needed. The window opens only to ask (the first start, or when
+the program is open and has to be closed) or to say why it did not start.
+.TP
+.B \-\-net \fINAME\fR on|off
+Switch an app's Internet. A running boxed copy starts again with the new setting.
 .TP
 .B \-\-screenshot \fIFILE\fR
 Save the window as a PNG and quit. Used for the evidence pages.

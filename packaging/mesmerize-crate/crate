@@ -6,6 +6,7 @@
 #   crate set NAME home private|shared                                         private: own home; shared: the real home
 #   crate folder NAME add [--ro] PATH | remove PATH | list                     folders the app may use (rw, or ro)
 #   crate show NAME                                                            what the app's box is set to
+#   crate running PROGRAM                                                      the open copies a boxed start would close first
 #   crate check PROGRAM                                                        what the program asks for (no start)
 # The first start of a program asks once what it asks for and remembers the answer (per program file).
 # Settings: ~/.config/mesmerize/crates/NAME.toml. Failure is closed: without bwrap nothing starts.
@@ -616,6 +617,8 @@ def main(argv):
     w.add_argument("name")
     c = sub.add_parser("check", help="show what a program asks for, without starting it")
     c.add_argument("program", nargs=argparse.REMAINDER)
+    n = sub.add_parser("running", help="print the pids of the open copies, which a boxed start closes first (exit 1: none)")
+    n.add_argument("program", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
 
     if a.cmd == "apps":
@@ -677,6 +680,10 @@ def main(argv):
         return 0
 
     prog = a.program[1:] if a.program[:1] == ["--"] else a.program
+    if a.cmd == "running":
+        pids = running_instances(prog) if prog else []
+        print(*pids)
+        return 0 if pids else 1
     if a.cmd == "check":
         if not prog:
             raise SystemExit("crate: nothing to check (use: crate check PROGRAM)")

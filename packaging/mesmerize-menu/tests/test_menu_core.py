@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Tests of the menu's pure logic (no display). Run: python3 -m unittest discover -s packaging/mesmerize-menu/tests -v
 # Written with AI assistance (Claude).
-import json, os, subprocess, sys, tempfile, time, unittest
+import json, os, subprocess, sys, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -149,6 +149,26 @@ class PidTest(unittest.TestCase):
             finally:
                 if p.poll() is None:
                     p.kill()
+
+
+class BoxTest(unittest.TestCase):
+    ROW = {"id": "brave-browser", "exec": "brave --new-window %U", "path": "/x/brave-browser.desktop"}
+
+    def test_the_boxed_app_is_the_one_with_the_same_command(self):
+        apps = [{"name": "a", "command": ["brave"]}, {"name": "b", "command": ["brave", "--new-window"]}]
+        self.assertEqual(core.boxed_app(self.ROW, apps)["name"], "b")
+        self.assertIsNone(core.boxed_app(self.ROW, apps[:1]))
+        self.assertIsNone(core.boxed_app(self.ROW, []))
+
+    def test_only_with_crate_and_not_for_crate_itself(self):
+        with tempfile.TemporaryDirectory() as t, unittest.mock.patch.dict(os.environ, PATH=t):
+            self.assertFalse(core.can_box(self.ROW))
+            self.assertEqual(core.crate_apps(), [])
+            tool = Path(t) / "crate-app"
+            tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o755)
+            self.assertTrue(core.can_box(self.ROW))
+            self.assertFalse(core.can_box({"id": core.CRATE_YARD}))
 
 
 class ProgramEnvTest(unittest.TestCase):

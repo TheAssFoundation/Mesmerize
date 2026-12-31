@@ -8,6 +8,10 @@
 #   crate-app --screenshot FILE     save the window as a PNG and quit (for the evidence pages)
 #   crate-app --screenshot FILE --settings NAME   the same, with that app's hamburger menu open
 #   crate-app --settings NAME       open the window with that app's hamburger menu open
+#   crate-app --box FILE            start a program or .desktop file in its box (added first if it is not in crate yet).
+#                                   The window opens only when there is something to ask or to tell: the first start, or
+#                                   when the program is open and would be closed. The Super menu's middle click uses it.
+#   crate-app --net NAME on|off     switch an app's Internet; a running boxed copy starts again with the new setting
 #   crate-app --add FILE            add a program or .desktop file to crate without a window: prints the crate name
 # Uses the crate command beside this file (or on PATH). Written with AI assistance (Claude).
 import json, os, re, shlex, subprocess, sys
@@ -20,6 +24,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 CRATE = [sys.executable, "-I", str(HERE / "crate")] if (HERE / "crate").exists() else ["crate"]
+CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mesmerize/crates"
 LOGS = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "mesmerize/crate"
 RESTART_KEYS = ("net", "dbus", "userns", "home", "browser_sandbox")
 
@@ -130,6 +135,7 @@ class CrateWindow(Gtk.ApplicationWindow):
         drop.connect("drop", self.on_drop)
         self.add_controller(drop)
         self.refresh()
+        self.watch_settings()
 
     # --- apps ---------------------------------------------------------------------------------------------
     def say(self, text):
@@ -165,6 +171,22 @@ class CrateWindow(Gtk.ApplicationWindow):
         for a in self.apps:
             self.flow.append(self.make_card(a))
         self.stack.set_visible_child_name("apps" if self.apps else "empty")
+        return False
+
+    def watch_settings(self):
+        """The widget and the Super menu change the same settings: this window follows."""
+        CRATES.mkdir(parents=True, exist_ok=True)
+        self.changes = Gio.File.new_for_path(str(CRATES)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        self.changes.connect("changed", self.on_settings_changed)
+        self.refresh_due = 0
+
+    def on_settings_changed(self, *_):
+        if not self.refresh_due:
+            self.refresh_due = GLib.timeout_add(300, self.follow_settings)
+
+    def follow_settings(self):
+        self.refresh_due = 0
+        self.refresh_idle()
         return False
 
     def refresh_idle(self):
@@ -341,13 +363,26 @@ class CrateWindow(Gtk.ApplicationWindow):
         self.refresh()
 
     # --- running ------------------------------------------------------------------------------------------
-    def launch(self, a):
+    def launch(self, a, careful=False):
+        """Start an app; careful: when it is open now, ask before that copy is closed."""
+        open_now = careful and bool(running_copies(a["command"]))
+        closing = f"{a['label']} is open now. It is closed first, so save your work in it."
+        if a["approved"] and open_now:
+            dialog = Gtk.AlertDialog()
+            dialog.set_message(f"Close {a['label']} and start it in its box?")
+            dialog.set_detail(closing)
+            dialog.set_buttons(["Cancel", "Close and start"])
+            dialog.set_cancel_button(0)
+            dialog.set_default_button(0)
+            dialog.choose(self, None, self._allowed, a)
+            return
         if not a["approved"]:
             code, _, err = crate("check", *a["command"])
             dialog = Gtk.AlertDialog()
             dialog.set_message(f"Start {a['label']} in its box?")
             dialog.set_detail((err.strip() or "No report.") + "\n\nAllow it once you have read this. It is remembered "
-                              "for these program files; a changed program asks again.")
+                              "for these program files; a changed program asks again."
+                              + ("\n\n" + closing if open_now else ""))
             dialog.set_buttons(["Cancel", "Allow and start"])
             dialog.set_cancel_button(0)
             dialog.set_default_button(1)
@@ -369,12 +404,7 @@ class CrateWindow(Gtk.ApplicationWindow):
             self.start(a)
 
     def start(self, a):
-        LOGS.mkdir(parents=True, exist_ok=True)
-        log = open(LOGS / f"{a['name']}.log", "ab")
-        proc = subprocess.Popen(CRATE + ["run", "--id", a["name"], "--"] + a["command"], stdin=subprocess.DEVNULL,
-                                stdout=log, stderr=log, start_new_session=True, close_fds=True)
-        log.close()
-        self.children.append(proc)
+        self.children.append(start_in_box(a))
         self.say(f"Started {a['label']} in its box. Log: {LOGS / (a['name'] + '.log')}")
         GLib.timeout_add(2500, self.refresh)
 
@@ -478,7 +508,62 @@ def add_program(path):
     return name, f"Added {label} as {name}."
 
 
+def start_in_box(a):
+    LOGS.mkdir(parents=True, exist_ok=True)
+    with open(LOGS / f"{a['name']}.log", "ab") as log:
+        return subprocess.Popen(CRATE + ["run", "--id", a["name"], "--"] + a["command"], stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log, start_new_session=True, close_fds=True)
+
+
+def running_copies(words):
+    return crate("running", "--", *words)[1].split()
+
+
+def box_app(path):
+    """The app that starts what this file starts, added to crate if there is none yet. Returns (app or None, why not)."""
+    words = start_words(path)[2]
+    for a in list_apps():
+        if a["command"] == words:
+            return a, ""
+    name, told = add_program(path)
+    return next((a for a in list_apps() if a["name"] == name), None), told
+
+
+def start_boxed(path):
+    """What --box does without a window. Returns the words for the window when there is something to ask or to tell."""
+    a, told = box_app(path)
+    if a is None:
+        return ["--say", told]
+    if not a["approved"] or running_copies(a["command"]):
+        return ["--start", a["name"]]
+    proc = start_in_box(a)
+    try:
+        code = proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        return None
+    if code == 0:
+        return None
+    lines = (LOGS / f"{a['name']}.log").read_text(errors="ignore").strip().splitlines()
+    return ["--say", f"{a['label']} did not start: {lines[-1] if lines else 'no reason given'}"]
+
+
+def switch_net(name, value):
+    a = next((x for x in list_apps() if x["name"] == name), None)
+    if a is None or crate("set", name, "net", value)[0] != 0:
+        return 1
+    if a["running"] and a["approved"]:
+        start_in_box(a)      # the running copy is replaced
+    return 0
+
+
 def main(argv):
+    if "--net" in argv:
+        i = argv.index("--net")
+        return switch_net(*argv[i + 1:i + 3])
+    if "--box" in argv:
+        argv = start_boxed(argv[argv.index("--box") + 1])
+        if argv is None:
+            return 0
     if "--add" in argv:
         found, told = add_program(argv[argv.index("--add") + 1])
         print(found or told, file=sys.stdout if found else sys.stderr)
@@ -503,7 +588,15 @@ def main(argv):
 
     def command_line(a, line):      # runs in the copy that has the window, with the words of the new start
         words = line.get_arguments()[1:]
-        show(a, words[words.index("--settings") + 1] if "--settings" in words[:-1] else None)
+        given = {w: words[i + 1] for i, w in enumerate(words[:-1]) if w in ("--settings", "--start", "--say")}
+        show(a, given.get("--settings"))
+        win = a.get_active_window()
+        if "--say" in given:
+            win.say(given["--say"])
+        if "--start" in given:
+            for one in list_apps():
+                if one["name"] == given["--start"]:
+                    win.launch(one, careful=True)
         return 0
 
     def activate(a):
