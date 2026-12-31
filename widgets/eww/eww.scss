@@ -163,5 +163,13 @@ tooltip label, .tray menu label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 .drop-folder { min-width: 48px; min-height: 48px; margin-bottom: 6px; opacity: 0.7; background-repeat: no-repeat; background-position: center;
   background-size: contain; background-image: url("file:///usr/share/icons/Adwaita/scalable/places/folder-drag-accept.svg"); }
 
-/* The crates tiles keep a fixed icon size: their text scales with the widget, the icons must not (three giant icons). */
-.crate .app-icon { min-width: 36px; min-height: 36px; background-size: 36px 36px; }
+/* The crates grid is in fixed pixels: the widget's text scales, the grid does not. Columns come from the widget's width. */
+.crates-grid, .crates-grid label { font-size: 11px; }
+.crates-grid button { padding: 0; margin: 0; min-width: 0; min-height: 0; border-radius: 8px; }
+.crates-grid .row { margin: 0; }
+.crates-grid .cell { padding: 4px; margin: 0; }
+.crates-grid .app-icon { margin: 0 0 2px 0; }
+.crates-grid.size-small .app-icon { min-width: 32px; min-height: 32px; background-size: 32px 32px; }
+.crates-grid.size-medium .app-icon { min-width: 48px; min-height: 48px; background-size: 48px 48px; }
+.crates-grid.size-large .app-icon { min-width: 64px; min-height: 64px; background-size: 64px 64px; }
+.crates-grid .burger-button { min-width: 28px; min-height: 28px; margin-left: 4px; }

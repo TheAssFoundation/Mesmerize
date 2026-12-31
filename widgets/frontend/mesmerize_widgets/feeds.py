@@ -889,26 +889,40 @@ def crate_add(path):
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
+CRATE_ICON_PX = {'small': 32, 'medium': 48, 'large': 64}   # the icon size the owner chose
+CRATE_CELL_GAP = 28                                       # room around an icon in its cell, in pixels
+CRATE_BURGER_PX = 40                                      # the Settings button at the end of the row
+
+
 class Crates(Feed):
-    """Your apps in boxes (crate), one click away. A tile shows whether its Internet is on, and its switch turns it on or
-    off; a running app restarts with the new setting. An approved app starts in its box. An app that is not approved yet
-    opens the crate app window, where what it asks for is shown first."""
+    """Your apps in boxes (crate), one click away, in a grid of fixed cells: the columns are what fits the widget's width.
+    A cell shows whether its Internet is on, and its switch turns it on or off; a running app restarts with the new
+    setting. An approved app starts in its box. An app that is not approved yet opens the crate app window."""
     name, kinds, every = 'crates', ('crates',), 20
+
+    @staticmethod
+    def names_of(boxed, chosen):
+        picks = chosen.get('apps')
+        hidden = set(chosen.get('hidden') or [])          # what the owner took off the widget; every other crate app shows
+        if picks is None:
+            return [one for one in boxed if one not in hidden]
+        return [one for one in picks if one in boxed] + [one for one in boxed if one not in picks and one not in hidden]
 
     def value(self):
         boxed = {one['name']: one for one in crate_apps()}
+        layout = self.server.layout
         shown = {}
-        for name, chosen in self.mine():
-            picks = chosen.get('apps')
-            hidden = set(chosen.get('hidden') or [])          # what the owner took off the widget; every other crate app shows
-            if picks is None:
-                names = [one for one in boxed if one not in hidden]
-            else:
-                names = [one for one in picks if one in boxed] + [one for one in boxed if one not in picks and one not in hidden]
+        for widget in layout.known():
+            if widget.kind not in self.kinds:
+                continue
+            chosen = layout.settings_of(widget)
             names_on = bool(chosen.get('names', True))
-            shown[name] = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
-                            'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on', 'names': names_on}
-                           for one in names][:8]
+            apps = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
+                     'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on', 'names': names_on}
+                    for one in self.names_of(boxed, chosen)][:8]
+            px = CRATE_ICON_PX.get(chosen.get('icons'), 48)
+            columns = max(1, (widget.w - CRATE_BURGER_PX) // (px + CRATE_CELL_GAP))
+            shown[widget.id] = [apps[at:at + columns] for at in range(0, len(apps), columns)]
         return shown
 
     def do(self, name, what, *rest):
