@@ -6,7 +6,7 @@
 #
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
-pkgver=1.12.0.mz7
+pkgver=1.12.0.mz8
 pkgrel=3
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews on hover in the app list)'
@@ -28,6 +28,7 @@ source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
         0004-bluetooth-explicit-connect.patch
         0005-applet-time-reminder-tooltip.patch
         0006-notification-center-copy-and-select.patch
+        0007-notification-center-no-overlay.patch
         rebrand.py assle.svg text-outline.py)
 b2sums=('SKIP'
         '7c4793e8f5b18cd3d780bf8e99082863c54b70c51f51c945f82b75da3b12f98831b19930ebbefc6a8b932dfa198a27398bff6014cd46acaf3884ae0a7af68d4e'
@@ -36,6 +37,7 @@ b2sums=('SKIP'
         '09fda2332b3cebda2e88eda5edec0afa0ef53daad667fb4568ff7e4c6c0a4f2b6e12f21336c17f50e3e19e4dac6a914754e3c9ffafacb710195c91babbbb3c7a'
         '3e4ec5f32ca0e7d64668a5530c0acbf327d9e367657dad6ef23f3ff2c217a27cadf15e8d24f19f75c066c874d46966602d7ef3a254c1f6a5a6ae51ca0258640e'
         '27485f92708c46447a7ab29308b199c3f26c8c9c3f15036191ead6da3711b69610cbb98d19b6cf99a1325d55f3c7d95bc5ea9c2fb86456bb0d643ce486d98d78'
+        '394d3e3f778d17755eb97d974aad15f713d24364eb0a266cb68d3437ed4dda96ee1aabfdb064aecb6b7cd954336685920071318b63e20079bd1a22edfa4e88cb'
         'SKIP'
         'SKIP'
         'SKIP')
@@ -58,6 +60,9 @@ prepare() {
   # notification center: right-click copies a card's text, the text can be highlighted (NOTIF29)
   git apply --check ../0006-notification-center-copy-and-select.patch
   git apply ../0006-notification-center-copy-and-select.patch
+  # no overlay is drawn on a notification card in the bell's centre (the hint and the Copied note blocked clicks)
+  git apply --check ../0007-notification-center-no-overlay.patch
+  git apply ../0007-notification-center-no-overlay.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .
