@@ -466,7 +466,7 @@ class Screen:
             def open_crates(*_):
                 from .feeds import launch
                 launch('crate-app')                              # the same window as the Settings button on the widget
-            rows.pack_start(button('Open crate settings: each app\'s switches, limits and folders', open_crates, 'choice', height=36),
+            rows.pack_start(button('Open Crate Yard: each app\'s switches, limits and folders', open_crates, 'choice', height=36),
                             False, False, 0)
         if len(editor.screens) > 1:
             def go(number):

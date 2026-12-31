@@ -241,7 +241,7 @@
     (eventbox :vexpand true :ondropped "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} drop '{}'"     ; a file dropped anywhere on the widget
       (box :orientation "v" :space-evenly false :valign "start"
         (box :class "burger-row" :orientation "h" :space-evenly false :halign "start" :valign "start" :hexpand false :vexpand false
-          (button :class "app burger-button" :tooltip "Crate settings: each app's switches, limits and folders" :halign "start" :valign "start"
+          (button :class "app burger-button" :tooltip "Open Crate Yard: each app's switches, limits and folders" :halign "start" :valign "start"
                   :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} menu"
             (box :orientation "v" :space-evenly false :valign "center" :class "burger"
               (box :class "bar") (box :class "bar") (box :class "bar"))))

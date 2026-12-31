@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-# Crate app window (GTK4): the apps you put in boxes. One card per app: Launch, the Internet mark (on or off at a glance),
+# Crate Yard, the window of crate (GTK4): the apps you put in boxes. One card per app: Launch, the Internet mark (on or off at a glance),
 # and a hamburger menu with the box's switches, limits and folders. Drop a program or a .desktop file on the window to
 # add it. A program is shown before its first start (what it asks for) and is remembered after you allow it.
 # A change of Internet, desktop services, browser sandbox or home restarts a running app, and the window says so.
@@ -81,7 +81,7 @@ def read_desktop(path):
 class CrateWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app)
-        self.set_title("Crate")
+        self.set_title("Crate Yard")
         self.set_default_size(780, 540)
         self.apps = []
         self.cards = {}

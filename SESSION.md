@@ -1,5 +1,9 @@
 # Mesmerize session log
 
+## 2026-12-31 06:10 EST · CRATENAME31: the crate window is called Crate Yard (crate 0.1.0-10, desktop 1.56 installed)
+- Owner confirmed the bigger message text and the copy button (CRATECOPY31).
+- Next: crate sign-off by the owner, then CRATE36 (crate in the Super menu).
+
 ## 2026-12-31 05:59 EST · CRATECOPY31: crate message line readable and copyable (crate 0.1.0-9 installed)
 - packaging/mesmerize-crate/crate-app; pictures dist-local/crate31/copy-*.png.
 - Next: owner says whether crate as a whole is signed off (then CRATE36, crate in the Super menu).
