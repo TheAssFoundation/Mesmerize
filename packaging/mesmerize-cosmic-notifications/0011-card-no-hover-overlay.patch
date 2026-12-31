@@ -1,0 +1,45 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -145,36 +145,14 @@
+     }
+ }
+ 
+-/// A notification card: a hint on hover ("Right-click to copy", at the bottom of the card) and a
+-/// "Copied!" note centred on the card for a moment after a copy.
++/// A notification card. No overlay is drawn on it (Mesmerize, 31 Dec: an overlay over the card blocked clicks, and a
++/// click on a card focuses its app); the card is the whole element, so nothing sits on top of it.
+ fn wrap_card<'a>(
+-    copied: bool,
+-    hovered: bool,
++    _copied: bool,
++    _hovered: bool,
+     card: impl Into<Element<'a, Message>>,
+ ) -> Element<'a, Message> {
+-    let mut layers: Vec<Element<'a, Message>> = vec![card.into()];
+-    if copied {
+-        layers.push(cosmic::widget::container(card_note("Copied!")).center(Length::Fill).into());
+-    } else if hovered {
+-        layers.push(
+-            cosmic::widget::container(card_note("Right-click to copy"))
+-                .center_x(Length::Fill)
+-                .align_bottom(Length::Fill)
+-                .into(),
+-        );
+-    }
+-    if layers.len() == 1 {
+-        layers.remove(0)
+-    } else {
+-        cosmic::iced::widget::Stack::with_children(layers).into()
+-    }
+-}
+-
+-fn card_note<'a>(label: &'a str) -> Element<'a, Message> {
+-    cosmic::widget::container(text::body(label))
+-        .padding(8)
+-        .class(cosmic::theme::Container::Tooltip)
+-        .into()
++    card.into()
+ }
+ 
+ #[derive(Debug, Clone)]
