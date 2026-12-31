@@ -316,6 +316,30 @@ pshared = kv(box(HOMEPROBE, extra_args=(REAL_MARK, TMP_MARK, SHARE_RW, SHARE_RO,
 report("control: home shared (old way) shows the real home's file", pshared.get("real_home_marker_read") == "yes",
        pshared.get("real_home_marker_read", "missing"), note=True)
 
+# ---- 8b. the session folder: doors out of the box (secrets, the user manager, containers, the widgets, the meter) ----
+DOORS = ["systemd", "varlink", "libpod", "runc", "netns", "gnupg", "kwallet5.socket", "p11-kit", "eww-server_test",
+         "mesmerize-widgets", "usage-meter", "cosmic-xwayland-eis-9", "dconf", "gvfsd", "pipewire-0-manager"]
+for d in DOORS:
+    full = os.path.join(RT, d)
+    if d.endswith((".socket", "_test", "-9")) or d in ("eww-server_test",):
+        if not os.path.exists(full):
+            open(full, "w").close()
+    else:
+        os.makedirs(full, exist_ok=True)
+DOORPROBE = r"""
+import os, sys
+rt = "/run/user/1000"
+print("entries=" + ",".join(sorted(os.listdir(rt))))
+"""
+for mode, label in (("off", "dbus off"), ("on", "dbus on")):
+    seen = kv(box(DOORPROBE, dbus=mode).stdout).get("entries", "").split(",")
+    for d in DOORS:
+        report(f"session folder ({label}): {d} is hidden from the box", d not in seen, "seen" if d in seen else "hidden")
+    report(f"session folder ({label}): the display socket is there", any(e.startswith("wayland-") for e in seen),
+           ",".join(seen))
+seen_on = kv(box(DOORPROBE, dbus="on").stdout).get("entries", "").split(",")
+report("session folder (dbus on): the session bus is there", "bus" in seen_on, "bus" if "bus" in seen_on else "missing")
+
 # ---- 9. system calls: the seccomp filter (refused calls fail with the errno named) ----
 SECC = r"""
 import ctypes, errno, subprocess, threading

@@ -43,7 +43,10 @@ to go on; any other answer starts nothing.
 Every box also has no controlling terminal (\fI\-\-new\-session\fR, so the program cannot type into the terminal),
 no Linux capabilities, and its own process list, IPC and host name. A system call filter (seccomp) refuses the calls
 that let a program read or change other processes, load kernel code, change mounts, or use io_uring, with EPERM.
-Without the user-namespace switch, the box also cannot make a user namespace (the usual way out of a sandbox). Ctrl+C in the terminal still ends a boxed program,
+Without the user-namespace switch, the box also cannot make a user namespace (the usual way out of a sandbox).
+The box sees only the display (Wayland) and audio sockets of your session. Other session services (the user systemd
+manager, the GPG agent, the secret stores, podman, the widgets server, the usage meter) are hidden from it. The session
+bus is shown only with \fB\-\-dbus on\fR. Ctrl+C in the terminal still ends a boxed program,
 because crate itself gets the Ctrl+C and the box ends with it.
 .PP
 The first start of a program asks once what it asks for, and remembers the answer for that program file. The question

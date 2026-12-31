@@ -242,6 +242,19 @@ def runtime_dir():
     return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
 
 
+def session_entry_ok(entry, dbus):
+    """Which entries of the session folder (/run/user/UID) the box may see. An allowlist: display (Wayland) and audio
+    only. Everything else is hidden, because it is a door out: the user systemd manager (systemd, varlink), podman and
+    runc (libpod, runc, netns), the GPG agent (gnupg), the secret stores (kwallet5.socket, p11-kit), the widgets server
+    (eww-server, mesmerize-widgets), the owner's usage meter folder, XWayland's input injection (cosmic-xwayland-eis).
+    Desktop services (dbus on) add the session bus and the accessibility bus only."""
+    if entry.startswith("wayland-") or entry in ("pipewire-0", "pipewire-0.lock", "pulse"):
+        return True
+    if dbus == "on" and (entry == "bus" or entry.startswith("at-spi")):
+        return True
+    return False
+
+
 # ---- system calls: a seccomp filter (kernel rules that the box cannot undo) ----
 # Calls that let a program read or change other processes, load kernel code, change mounts or reach hardware fail
 # with EPERM. clone3 fails with ENOSYS, so glibc falls back to clone.
@@ -423,10 +436,10 @@ def bwrap_argv(net, program, dbus="off", home="private", userns="off", folders=(
     # --cap-drop ALL: no Linux capabilities. --unshare-ipc/--unshare-uts: own SysV IPC and host name.
     argv = ["bwrap", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--unshare-pid",
             "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
-    # 1. the session folder: an empty one, with the entries that may be used put back
+    # 1. the session folder: an empty one, with only the allowed entries put back (session_entry_ok)
     argv += ["--tmpfs", rt]
     for entry in sorted(os.listdir(rt)):
-        if entry == "bus" and dbus == "off":
+        if not session_entry_ok(entry, dbus):
             continue
         full = os.path.join(rt, entry)
         argv += ["--bind", full, full]
