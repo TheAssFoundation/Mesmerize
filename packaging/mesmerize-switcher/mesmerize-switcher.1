@@ -1,0 +1,26 @@
+.TH MESMERIZE-SWITCHER 1 "December 2026" "Mesmerize" "User Commands"
+.SH NAME
+mesmerize-switcher \- Alt+Tab for the Mesmerize desktop
+.SH SYNOPSIS
+.B mesmerize-switcher
+.RB { next | previous | run }
+.SH DESCRIPTION
+Hold Alt (or Super) and press Tab: the open windows appear as a row of live preview cards in the middle of the
+screen, the last used first. Each Tab moves on to the next card, Shift+Tab back. Letting go of Alt goes to the card in
+front, also when that window is minimized or on another workspace. Esc closes the row and changes nothing.
+A quick Alt+Tab goes to the window used before this one and shows nothing.
+.PP
+The arrow keys and a click on a card work too.
+.SH COMMANDS
+.TP
+.BR next ", " previous
+What Alt+Tab and Shift+Alt+Tab start.
+.TP
+.B run
+The program that waits for them. The session starts it (user unit mesmerize-switcher.service); when it is not
+running,
+.B next
+starts it.
+.SH AUTHORS
+Mesmerize. How windows are followed and copied comes from Pivot by Sigma Studios (MIT).
+Written with AI assistance (Claude).

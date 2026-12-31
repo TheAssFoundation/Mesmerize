@@ -10,6 +10,7 @@ mesmer-login-sddm-theme     MESMERIZE_REPO=/repo
 mesmerize-clippy-land
 mesmerize-cosmic-ext-flux
 mesmerize-cosmic-session
+mesmerize-switcher          MESMERIZE_REPO=/repo
 mesmerize-cosmic-settings-daemon
 mesmerize-settings
 mesmerize-cosmic-panel

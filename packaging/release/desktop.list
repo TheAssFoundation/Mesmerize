@@ -5,6 +5,7 @@
 # "optional" = offered during the install with an explanation, never switched on silently.
 mesmerize-cosmic-hdr
 mesmerize-cosmic-session
+mesmerize-switcher
 mesmerize-cosmic-settings-daemon
 mesmerize-settings
 mesmerize-cosmic-panel
