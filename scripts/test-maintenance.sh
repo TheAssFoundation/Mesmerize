@@ -3,8 +3,8 @@
 # any remote. Run after changing scripts/release-tag.sh, scripts/verify-patches.sh or the retired upstream scripts.
 set -uo pipefail
 [ -n "${MESMERIZE_ALIVE:-}" ] || MESMERIZE_ALIVE=1 exec "$(dirname "$0")/step" --verbose "Testing the maintenance scripts" -- bash "$0" "$@"   # never silent
-M=$(cd "$(dirname "$0")/.." && pwd); mkdir -p /tmp/opencode
-W=$(mktemp -d /dev/shm/mz-maint.XXXXXX 2>/dev/null || mktemp -d /tmp/opencode/mz-maint.XXXXXX); trap 'rm -rf -- "$W"' EXIT
+M=$(cd "$(dirname "$0")/.." && pwd); mkdir -p /tmp
+W=$(mktemp -d /dev/shm/mz-maint.XXXXXX 2>/dev/null || mktemp -d /tmp/mz-maint.XXXXXX); trap 'rm -rf -- "$W"' EXIT
 pass=0; fail=0
 ok(){ pass=$((pass+1)); echo "PASS $1"; }; bad(){ fail=$((fail+1)); echo "FAIL $1"; }
 expect(){ # name wanted-status wanted-text command...

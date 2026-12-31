@@ -15,9 +15,9 @@ if [ "${MESMERIZE_BUILD_LOCK:-1}" != 0 ]; then
   flock -n 9 || "$M/scripts/step" --usual 1800 "Waiting for another build to finish" -- flock 9
   echo "$n-$V-$R pid $$ since $(date +%T)" > "$L"
 fi
-mkdir -p /tmp/opencode "$D"
+mkdir -p /tmp "$D"
 # RAM: /dev/shm or /tmp, whichever has more room (each lets one user fill only part of it, and other builds use them too)
-ram=/dev/shm; [ "$(df --output=avail /tmp/opencode | tail -1)" -le "$(df --output=avail /dev/shm | tail -1)" ] || ram=/tmp/opencode
+ram=/dev/shm; [ "$(df --output=avail /tmp | tail -1)" -le "$(df --output=avail /dev/shm | tail -1)" ] || ram=/tmp
 w=$(mktemp -d "$ram/mz-pkg-$n.XXXXXX"); trap '"$M/scripts/step" --protect --after 1 --usual 10 "Clearing the memory it used" -- rm -rf -- "$w" || rm -rf -- "$w"' EXIT
 [ "$(findmnt -T "$w" -n -o FSTYPE | tail -1)" = tmpfs ] || { echo "$w is not in RAM"; exit 1; }
 mkdir -p "$w"/{build,src,cargo,tmp,pkgb}; cp -rL "$S/." "$w/pkgb/"

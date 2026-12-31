@@ -18,7 +18,7 @@ fetch=0; apply_to=''; want=(); record=0
 while [ $# -gt 0 ]; do case $1 in
   --fetch) fetch=1;; --record) record=1;; --apply) want=("$2"); apply_to=$3; shift 2;; -h|--help) sed -n '2,14p' "$0"; exit 0;;
   -*) echo "unknown option $1" >&2; exit 2;; *) want+=("$1");; esac; shift; done
-mkdir -p /tmp/opencode; W=$(mktemp -d /dev/shm/mz-series.XXXXXX 2>/dev/null || mktemp -d /tmp/opencode/mz-series.XXXXXX)
+mkdir -p /tmp; W=$(mktemp -d /dev/shm/mz-series.XXXXXX 2>/dev/null || mktemp -d /tmp/mz-series.XXXXXX)
 trap 'rm -rf -- "$W"' EXIT
 bad=0; ran=0
 fail(){ printf 'FAIL  %-22s %s\n' "$name" "$*"; bad=$((bad+1)); }
