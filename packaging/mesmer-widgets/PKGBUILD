@@ -4,7 +4,7 @@
 # Written with AI assistance (Claude).
 pkgname=mesmer-widgets
 pkgver=0.8.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Desktop widgets you drag, resize and set up with the mouse'
 arch=(x86_64)
 url='https://github.com/TheAssFoundation/mesmer-widgets'
@@ -21,7 +21,7 @@ provides=("mesmerize-widgets=$pkgver")
 conflicts=(mesmerize-widgets)
 replaces=(mesmerize-widgets mesmerize-eww)
 # a local checkout instead: MESMER_WIDGETS_REPO=file:///path
-_commit=0c0c297568a449be9cb679e3843a9dd71a3ae0e8
+_commit=60d49f399f8069f4f9da99b83023605a1e290129
 source=("mesmer-widgets::git+${MESMER_WIDGETS_REPO:-$url.git}#commit=$_commit")
 sha256sums=(SKIP)
 
