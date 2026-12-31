@@ -1,5 +1,6 @@
 """The picker's icons: a program with no icon must still get one (the crates settings failed on it)."""
 import unittest
+from unittest import mock
 
 from gi.repository import Gio
 
@@ -60,7 +61,11 @@ class PickerIcons(unittest.TestCase):
 
             def get_display_name(self):
                 return 'XDvi'
-        self.assertIn('application-x-dvi', edit.program_icon(XDvi()).get_names())
+        class Theme:                                    # the test does not depend on which icon theme is installed
+            def has_icon(self, name):
+                return name == 'application-x-dvi'
+        with mock.patch.object(edit.Gtk.IconTheme, 'get_default', return_value=Theme()):
+            self.assertIn('application-x-dvi', edit.program_icon(XDvi()).get_names())
 
     def test_icon_object_is_kept(self):
         icon = Gio.ThemedIcon.new('firefox')

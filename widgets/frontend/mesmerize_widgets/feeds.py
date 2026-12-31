@@ -921,7 +921,8 @@ class Crates(Feed):
                      'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on', 'names': names_on}
                     for one in self.names_of(boxed, chosen)][:8]
             px = CRATE_ICON_PX.get(chosen.get('icons'), 48)
-            columns = max(1, (widget.w - CRATE_BURGER_PX) // (px + CRATE_CELL_GAP))
+            width = layout.kind(widget).size[0] if layout.kind(widget).fixed else widget.w     # fixed: the catalog's width
+            columns = max(1, (width - CRATE_BURGER_PX) // (px + CRATE_CELL_GAP))
             shown[widget.id] = [apps[at:at + columns] for at in range(0, len(apps), columns)]
         return shown
 

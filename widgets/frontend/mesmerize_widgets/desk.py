@@ -165,6 +165,8 @@ def spec(widget, kind, screen, size=None):
     """What eww has to be told about one widget. Two equal specs are the same window in the same place. On a screen of
     this `size` that is too small for its place it is pulled in; the layout keeps the place for the larger one."""
     x, y = widget.x, widget.y
+    if kind.fixed:
+        widget = replace(widget, w=kind.size[0], h=kind.size[1])
     if size:
         widget = replace(widget, w=min(widget.w, size[0]), h=min(widget.h, size[1]))
         x, y = max(0, min(x, size[0] - widget.w)), max(0, min(y, size[1] - widget.h))

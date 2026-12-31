@@ -43,6 +43,7 @@ class Kind:
     text: float = 1     # how large the system's own text is, 1 being SMALLEST: no text is drawn smaller
     each: tuple = ()            # (a setting that is a list, width per entry, entries when it is empty): that much more
     settings: tuple = ()        # what can be set: tables with "key", "title", "type", "default" (see catalog.json)
+    fixed: bool = False         # drawn at its catalog size and the system's text size, whatever size the layout has stored
 
     def defaults(self):
         return {one['key']: one['default'] for one in self.settings}
@@ -77,6 +78,8 @@ def glass():
 def scale(widget, kind):
     """How much larger than normal everything in the widget is: it fills its card, whichever way that is shaped, but its text is
     never smaller than the system's. A card too small for that scrolls."""
+    if kind.fixed:
+        return kind.text
     need = kind.need or kind.size
     return max(kind.text, min(widget.w / need[0], widget.h / need[1]))
 
@@ -138,7 +141,7 @@ class Catalog:
             kinds[name] = Kind(name, str(entry.get('title', name)), str(entry.get('about', '')),
                                tuple(map(max, entry['size'], readable)), readable, resize, entry.get('many', True) is not False,
                                str(entry.get('icon', Kind.icon)), tuple(least), text, tuple(each),
-                               cls._settings(entry.get('settings', []), name, wrong))
+                               cls._settings(entry.get('settings', []), name, wrong), fixed=bool(entry.get('fixed', False)))
         start = data.get('start', [])
         if not isinstance(start, list):
             raise wrong('"start" must be a list')
@@ -306,7 +309,11 @@ class Layout:
     def hold(self, widget):
         """No smaller than its text can be read at."""
         if widget.kind in self.catalog.kinds:
-            widget.w, widget.h = map(max, (widget.w, widget.h), self.kind(widget).min)
+            kind = self.kind(widget)
+            if kind.fixed:
+                widget.w, widget.h = kind.size
+            else:
+                widget.w, widget.h = map(max, (widget.w, widget.h), kind.min)
 
     def settings_of(self, widget):
         """Every setting of the widget, with the kind's defaults where nothing was chosen."""

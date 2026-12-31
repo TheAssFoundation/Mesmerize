@@ -54,6 +54,19 @@ class Files(unittest.TestCase):
         self.assertEqual(kinds['controls'].resize, 'width')
         self.assertFalse(kinds['controls'].many)
 
+    def test_a_fixed_widget_keeps_its_size_and_the_system_text(self):
+        # a stored size of 1339x823 (from an old resize) must not blow a fixed widget up: it is drawn at the catalog size
+        # with the system's text, so its text never grows with the window
+        data = {'version': 1, 'widgets': {'crates': {'title': 'Crates', 'size': [320, 140], 'min': [140, 120],
+                                                     'fixed': True, 'resize': 'none'}}}
+        cat = Catalog.from_data(data, 'catalog.json', 1)
+        widget = Widget('crates-1', 'crates', 0, 'bottom right', 648, 247, 1339, 823)
+        layout = Layout('x', cat, [widget])
+        layout.hold(widget)
+        self.assertEqual((widget.w, widget.h), (320, 140))
+        self.assertEqual(model.scale(widget, cat.kinds['crates']), 1)
+        self.assertTrue(cat.kinds['crates'].fixed)
+
     def test_a_catalog_entry_needs_only_a_size(self):
         kind = catalog({'version': 1, 'widgets': {'note': {'size': [120, 80]}}}).kinds['note']
         self.assertEqual((kind.title, kind.about, kind.min, kind.resize, kind.many),
