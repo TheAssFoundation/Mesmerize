@@ -309,11 +309,7 @@ class Layout:
     def hold(self, widget):
         """No smaller than its text can be read at."""
         if widget.kind in self.catalog.kinds:
-            kind = self.kind(widget)
-            if kind.fixed:
-                widget.w, widget.h = kind.size
-            else:
-                widget.w, widget.h = map(max, (widget.w, widget.h), kind.min)
+            widget.w, widget.h = map(max, (widget.w, widget.h), self.kind(widget).min)
 
     def settings_of(self, widget):
         """Every setting of the widget, with the kind's defaults where nothing was chosen."""

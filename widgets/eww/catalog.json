@@ -378,7 +378,6 @@
       "title": "Crates",
       "about": "Your apps in boxes, one click away, with Internet on or off",
       "fixed": true,
-      "resize": "none",
       "icon": "security-high-symbolic",
       "size": [
         320,
