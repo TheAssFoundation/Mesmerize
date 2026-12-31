@@ -6,7 +6,7 @@
 #
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
-pkgver=1.12.0.mz16
+pkgver=1.12.0.mz18
 pkgrel=1
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews on hover in the app list)'
@@ -38,6 +38,8 @@ source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
         0014-bell-name-and-bell-icon.patch
         0015-bell-long-card-click-only-after-expand.patch
         0016-bell-skips-apps-switched-off.patch
+        0017-bell-ringing-icon-when-messages-wait.patch
+        0018-bell-cards-unique-widget-ids.patch
         rebrand.py mesmerize-logo-panel.svg text-outline.py)
 b2sums=('SKIP'
         '7c4793e8f5b18cd3d780bf8e99082863c54b70c51f51c945f82b75da3b12f98831b19930ebbefc6a8b932dfa198a27398bff6014cd46acaf3884ae0a7af68d4e'
@@ -56,6 +58,8 @@ b2sums=('SKIP'
         'cc371c9e2e1b22522900baceddc93416b21ffdec5ce3ec59e323c087c1415e5d52891cd8c4eee0bf22a2ea82489e9385948c5526b30184ebcad050426c112cf8'
         '21620a03adca196217790c5517b6f410daf6226fbd14e73267f9e78cd708fe2ac88b7a602b875d00fdab43decbb3b0f0e99bed281e315542a8991f48a8a8b589'
         'a9d54f7f2b38b1e6df8ef3ba8116ed546464973ca779dbec3d3f3e2f1c999e1374b3b248ef025734871e18f917bd5fc28bd4464d196f9235cccd035568074739'
+        '805b163e2272f497ad18d4d09fb5956d2a0c1931cda499369a235e03c3872ebf581602cf06a237b89334c3b8a88cd19ef5643643afedd5c812d2b9d32a719ebb'
+        'f47ddd0f3718b5dc8ff931243a7b6ff349316199d2a49f80717f2bf63f44e9daaf995dcc169b7b09665e6980d2fe8d9d91f7d78b1a6549d76d9d76a280dea2bc'
         'SKIP'
         'SKIP'
         'SKIP')
@@ -101,6 +105,10 @@ prepare() {
   git apply ../0015-bell-long-card-click-only-after-expand.patch
   git apply --check ../0016-bell-skips-apps-switched-off.patch
   git apply ../0016-bell-skips-apps-switched-off.patch
+  git apply --check ../0017-bell-ringing-icon-when-messages-wait.patch
+  git apply ../0017-bell-ringing-icon-when-messages-wait.patch
+  git apply --check ../0018-bell-cards-unique-widget-ids.patch
+  git apply ../0018-bell-cards-unique-widget-ids.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .

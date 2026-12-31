@@ -1,0 +1,12 @@
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -324,7 +324,7 @@ impl cosmic::Application for Notifications {
+                         }
+                     } else {
+                         self.cards.push((
+-                            widget::Id::new(n.app_name.clone()),
++                            widget::Id::unique(),
+                             vec![n],
+                             false,
+                             fl!("show-more", HashMap::from([("more", "1")])),
