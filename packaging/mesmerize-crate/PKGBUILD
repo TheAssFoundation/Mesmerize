@@ -3,7 +3,7 @@
 # Written with AI assistance (Claude).
 pkgname=mesmerize-crate
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Mesmerize: run programs in a box with their own Internet switch, folders and limits (bubblewrap)'
 arch=(x86_64)
 url='https://github.com/TheAssFoundation/Mesmerize'

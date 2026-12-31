@@ -908,6 +908,9 @@ class Crates(Feed):
         return shown
 
     def do(self, name, what, *rest):
+        if what == 'menu':                                   # the Settings button: the crate window, one app's menu open if named
+            launch('crate-app', *(['--settings', rest[0]] if rest and rest[0] in {one['name'] for one in crate_apps()} else []))
+            return
         boxed = {one['name']: one for one in crate_apps()}
         if not rest or rest[0] not in boxed:
             return

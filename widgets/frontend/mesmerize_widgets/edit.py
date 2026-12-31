@@ -460,6 +460,12 @@ class Screen:
                                   crates=kind.name == 'crates')
             else:
                 self.lookup(rows, one, now[key], lambda value, key=key: choose(key, value))
+        if kind.name == 'crates':
+            def open_crates(*_):
+                from .feeds import launch
+                launch('crate-app')                              # the same window as the Settings button on the widget
+            rows.pack_start(button('Open crate settings: each app\'s switches, limits and folders', open_crates, 'choice', height=36),
+                            False, False, 0)
         if len(editor.screens) > 1:
             def go(number):
                 editor.move_to(widget, number)

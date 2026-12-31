@@ -7,6 +7,7 @@
 #   crate-app                       open the window
 #   crate-app --screenshot FILE     save the window as a PNG and quit (for the evidence pages)
 #   crate-app --screenshot FILE --settings NAME   the same, with that app's hamburger menu open
+#   crate-app --settings NAME       open the window with that app's hamburger menu open
 #   crate-app --add FILE            add a program or .desktop file to crate without a window: prints the crate name
 # Uses the crate command beside this file (or on PATH). Written with AI assistance (Claude).
 import json, os, re, shlex, subprocess, sys
@@ -443,6 +444,8 @@ def main(argv):
     def activate(a):
         win = CrateWindow(a)
         win.present()
+        if open_menu and not shot and open_menu in win.menus:
+            GLib.timeout_add(400, lambda: (win.menus[open_menu].popup(), False)[1])
         if shot:
             def take():
                 if open_menu and open_menu in win.menus:

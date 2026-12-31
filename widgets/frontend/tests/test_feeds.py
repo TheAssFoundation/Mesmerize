@@ -90,6 +90,15 @@ class Feeds(unittest.TestCase):
         with mock.patch.object(feeds.subprocess, 'run', lambda *a, **k: done):
             self.assertIsNone(feeds.crate_add('/nope.desktop'))
 
+    def test_crate_settings_button_opens_the_crate_window(self):
+        boxed = [{'name': 'a', 'label': 'A', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/a'], 'running': 0}]
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed), mock.patch.object(feeds, 'launch') as launch:
+            feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'menu')
+            feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'menu', 'a')
+            feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'menu', 'not-a-crate-app')
+        self.assertEqual([call.args for call in launch.call_args_list],
+                         [('crate-app',), ('crate-app', '--settings', 'a'), ('crate-app',)])
+
     def test_crate_start_and_internet_go_through_crate(self):
         boxed = [{'name': 'a', 'label': 'A', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/a', '-x'], 'running': 0},
                  {'name': 'z', 'label': 'Z', 'icon': 'x', 'net': 'off', 'approved': False, 'command': ['/bin/z'], 'running': 0}]

@@ -239,17 +239,22 @@
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
   (card :id id :kind "crates"
     (label :class "quiet" :wrap true :visible {arraylength(crates[id].apps ?: "[]") == 0} :text "Empty. Its apps are chosen in its settings.")
-    (box :space-evenly true :visible {arraylength(crates[id].apps ?: "[]") > 0}
-      (for app in {crates[id].apps ?: "[]"}
-        (box :orientation "v" :space-evenly false :class {app.net ? "crate crate-on" : "crate crate-off"}
-          (button :class "app" :timeout "2s" :tooltip {app.name} :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} start '${app.id}'"
-            (box :orientation "v" :space-evenly false
-              (box :class "app-icon" :halign "center" :style "background-image: ${app.css};")
-              (label :class "tiny" :visible {crates[id].names ?: true} :limit-width 11 :text {replace(app.name, "^Mesmerize ", "")})))
-          (button :class {app.net ? "net net-on" : "net net-off"} :timeout "2s"
-                  :tooltip {app.net ? "Internet is on. Click to turn it off; a running app restarts." : "Internet is off. Click to turn it on; a running app restarts."}
-                  :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} net '${app.id}' ${app.next}"
-            (label :class "tiny" :text {app.net ? "Internet on" : "Internet off"})))))))
+    (box :space-evenly false
+      (box :space-evenly true :hexpand true :visible {arraylength(crates[id].apps ?: "[]") > 0}
+        (for app in {crates[id].apps ?: "[]"}
+          (box :orientation "v" :space-evenly false :class {app.net ? "crate crate-on" : "crate crate-off"}
+            (button :class "app" :timeout "2s" :tooltip {app.name} :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} start '${app.id}'"
+              (box :orientation "v" :space-evenly false
+                (box :class "app-icon" :halign "center" :style "background-image: ${app.css};")
+                (label :class "tiny" :visible {crates[id].names ?: true} :limit-width 11 :text {replace(app.name, "^Mesmerize ", "")})))
+            (button :class {app.net ? "net net-on" : "net net-off"} :timeout "2s"
+                    :tooltip {app.net ? "Internet is on. Click to turn it off; a running app restarts." : "Internet is off. Click to turn it on; a running app restarts."}
+                    :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} net '${app.id}' ${app.next}"
+              (label :class "tiny" :text {app.net ? "Internet on" : "Internet off"})))))
+      (button :class "app burger-button" :tooltip "Crate settings: each app's switches, limits and folders"
+              :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} menu"
+        (box :orientation "v" :space-evenly false :valign "center" :class "burger"
+          (box :class "bar") (box :class "bar") (box :class "bar"))))))
 
 (defwindow games [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "380px" :height "190px" :anchor "top right")

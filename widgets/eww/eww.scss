@@ -154,3 +154,7 @@ tooltip label, .tray menu label { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55); }
 .net-on { color: #8fd694; }
 .net-off { color: rgba(255, 255, 255, 0.45); }
 .crate-off .app-icon { opacity: 0.55; }
+
+.burger { padding: 10px 8px; }
+.burger .bar { min-width: 18px; min-height: 2px; margin: 2px 0; background-color: rgba(255, 255, 255, 0.85); border-radius: 1px; }
+.burger-button { min-width: 36px; }
