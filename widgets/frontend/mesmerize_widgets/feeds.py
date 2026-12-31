@@ -1075,6 +1075,10 @@ class Server:
                     self.feeds[words[1]].start()
                 elif self.feeds[words[1]].line:
                     self.send(words[1], self.feeds[words[1]].line, line)
+                else:
+                    # a feed with listeners but no line yet (its first look did not give one): make one now, so that
+                    # this listener is not left waiting for a line that never comes (the "half refresh" after a reset)
+                    self.feeds[words[1]].say()
             elif words[0] == 'editing':         # held open by edit mode; when it goes, however it goes, so does this
                 self.editing = line
                 self.session.place.say('layer', 'top')
