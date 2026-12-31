@@ -463,6 +463,13 @@ class Screen:
             else:
                 self.lookup(rows, one, now[key], lambda value, key=key: choose(key, value))
         if kind.name == 'crates':
+            tip = text('In the Super menu, middle click a program: it starts in a box and shows up here. The first time you are asked whether '
+                       'it may. A new box has no Internet; right click the program in the menu, or use its switch here, to turn it on.', 'about')
+            tip.set_ellipsize(Pango.EllipsizeMode.NONE)
+            tip.set_line_wrap(True)
+            tip.set_max_width_chars(30)
+            rows.pack_start(tip, False, False, 0)
+
             def open_crates(*_):
                 from .feeds import launch
                 launch('crate-app')                              # the same window as the Settings button on the widget

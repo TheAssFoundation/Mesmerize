@@ -2,7 +2,7 @@
 # Pure logic of the Mesmerize menu (no display needed, tested by tests/test_menu_core.py):
 # the list of programs, the settings file, the colours of the selected COSMIC theme, and the Super toggle's pid file.
 # Written with AI assistance (Claude).
-import configparser, json, os, re, shlex, shutil, signal
+import configparser, json, os, re, shlex, shutil, signal, subprocess
 from pathlib import Path
 
 SETTINGS_ID = "com.system76.CosmicSettings"  # the main Settings entry: always first
@@ -61,6 +61,29 @@ def read_entries(dirs=None):
 def clean_exec(cmd):
     """The argument list of an Exec line; field codes (%f %u ...) are dropped, since no files or URLs are passed."""
     return [p for p in shlex.split(cmd) if not re.fullmatch(r"%[fFuUdDnNickvm]", p)]
+
+
+CRATE_YARD = "net.mesmerize.Crate"  # crate's own window: the one program a box makes no sense for
+
+
+def can_box(row):
+    """Whether this entry can be started in a box: crate is installed, and it is not crate itself."""
+    return row["id"] != CRATE_YARD and shutil.which("crate-app") is not None
+
+
+def crate_apps():
+    """The programs crate knows (its own list); none when crate is missing or does not answer."""
+    try:
+        out = subprocess.run(["crate", "apps", "--json"], capture_output=True, text=True, timeout=5).stdout
+        return json.loads(out)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def boxed_app(row, apps):
+    """The crate app that starts the same command as this entry, or None."""
+    words = clean_exec(row["exec"])
+    return next((a for a in apps if a["command"] == words), None)
 
 
 def filter_entries(rows, query):

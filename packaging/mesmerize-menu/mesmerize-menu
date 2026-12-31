@@ -4,6 +4,7 @@
 # a search field, and a hamburger menu at the upper left for the icon size and the window size. Dragging a side or a
 # corner changes the window size too, up to the whole screen; it is saved when the button is let go.
 # The layer surface keeps GTK's default namespace (gtk-layer-shell), which the compositor gives glass.
+# A middle click on a program starts it in a box (crate-app --box); a right click offers that and its Internet switch.
 # A second start while it is open closes it (the pid file identifies this menu only).
 # Usage: mesmerize-menu            open (or close, when open)
 #        mesmerize-menu --list     print the programs (no window)
@@ -46,7 +47,7 @@ class Menu(Gtk.Application):
         super().__init__(application_id="net.mesmerize.Menu", flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.settings = core.load_settings(SETTINGS)
         self.rows = core.read_entries()
-        self.win = self.frame = None
+        self.win = self.frame = self.box_menu = None
 
     # --- window --------------------------------------------------------------------------------------------
     def do_activate(self):
@@ -128,6 +129,11 @@ class Menu(Gtk.Application):
         child.set_child(box)
         child.add_css_class("mz-tile")
         child._mz_row = r
+        if core.can_box(r):
+            for number, handler in ((2, self.on_middle_click), (3, self.on_right_click)):
+                click = Gtk.GestureClick(button=number)
+                click.connect("released", handler, child)
+                child.add_controller(click)
         self.images.append(img)
         return child
 
@@ -321,6 +327,50 @@ class Menu(Gtk.Application):
     def on_child_activated(self, _grid, child):
         self.launch(child._mz_row)
 
+    # --- boxes (crate) -----------------------------------------------------------------------------------------
+    def on_middle_click(self, _gesture, _count, _x, _y, child):
+        self.launch_boxed(child._mz_row)
+
+    def on_right_click(self, _gesture, _count, x, y, child):
+        self.show_box_menu(child, x, y)
+
+    def launch_boxed(self, row):
+        self.start(["crate-app", "--box", row["path"]])
+        self.win.close()
+
+    def show_box_menu(self, child, x, y):
+        """The right click menu of a program: start it in a box, and for a boxed one its Internet switch."""
+        row, app = child._mz_row, core.boxed_app(child._mz_row, core.crate_apps())
+        pop = self.box_menu = Gtk.Popover()
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        pop.set_parent(child)
+        pop.set_pointing_to(rect)
+        pop.connect("closed", self.on_box_menu_closed)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        pop.set_child(rows)
+        start = Gtk.Button(label="Open in a box", has_frame=False)
+        start.get_child().set_xalign(0)
+        start.connect("clicked", lambda _b: self.launch_boxed(row))
+        rows.append(start)
+        if app:
+            line = Gtk.Box(spacing=18, margin_start=10, margin_end=10)
+            line.append(Gtk.Label(label="Internet in its box", xalign=0, hexpand=True))
+            switch = Gtk.Switch(active=app["net"] == "on", valign=Gtk.Align.CENTER, tooltip_text="Internet in its box")
+            switch.connect("notify::active", lambda s, _p: self.start(["crate-app", "--net", app["name"], "on" if s.get_active() else "off"]))
+            line.append(switch)
+            rows.append(line)
+            if app["running"]:
+                note = Gtk.Label(label="It is open: a change starts it again.", xalign=0, margin_start=10, margin_end=10)
+                note.add_css_class("dim-label")
+                rows.append(note)
+        pop.popup()
+
+    def on_box_menu_closed(self, pop):
+        self.box_menu = None
+        GLib.idle_add(pop.unparent)
+        self.on_popover_closed(pop)
+
     def on_active_changed(self, win, _param):
         if os.environ.get("MZ_MENU_DEBUG"):
             print(f"mesmerize-menu: focus active={win.is_active()} had_focus={self._had_focus}", file=sys.stderr, flush=True)
@@ -329,8 +379,8 @@ class Menu(Gtk.Application):
             self._focus_serial = getattr(self, "_focus_serial", 0) + 1
             GLib.timeout_add(400, self.mark_focus, self._focus_serial)
             return
-        if self.menu_button.get_active():
-            return  # the settings popover took the focus: the launcher stays
+        if self.menu_button.get_active() or self.box_menu:
+            return  # the settings popover or a right click menu took the focus: the launcher stays
         if self._had_focus:
             win.close()  # a click elsewhere took the focus: the launcher closes, the clicked thing opens
 
@@ -348,14 +398,22 @@ class Menu(Gtk.Application):
         if keyval == Gdk.KEY_Escape:
             self.win.close()
             return True
+        if keyval == Gdk.KEY_Menu or (keyval == Gdk.KEY_F10 and _state & Gdk.ModifierType.SHIFT_MASK):
+            tile = self.win.get_focus()
+            if isinstance(tile, Gtk.FlowBoxChild) and core.can_box(tile._mz_row):
+                self.show_box_menu(tile, tile.get_width() / 2, tile.get_height() / 2)
+                return True
         return False
+
+    def start(self, argv):
+        # the program gets its own transient scope, so closing the menu does not stop it
+        subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--", *argv], env=core.program_env(os.environ),
+                         stdin=subprocess.DEVNULL, start_new_session=True)
 
     def launch(self, row):
         argv = core.clean_exec(row["exec"])
         if argv:
-            # the program gets its own transient scope, so closing the menu does not stop it
-            subprocess.Popen(["systemd-run", "--user", "--scope", "-q", "--", *argv], env=core.program_env(os.environ),
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+            self.start(argv)
         self.win.close()
 
     def apply_css(self):
