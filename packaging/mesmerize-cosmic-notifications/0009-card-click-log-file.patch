@@ -1,0 +1,63 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -964,6 +964,11 @@
+             Message::LeftReleased => {
+                 if let Some((id, start)) = self.left_press.take() {
+                     let moved = (self.pointer.x - start.x).hypot(self.pointer.y - start.y);
++                    focus::click_log(&format!(
++                        "card {id} released: hovered={:?} moved={moved:.1}px accepted={}",
++                        self.hovered_card,
++                        self.hovered_card == Some(id) && moved <= 10.0
++                    ));
+                     // a click, not a drag (a drag selects text): a small wait lets the card's close button dismiss
+                     // the card first, so that its click does not also activate it
+                     if self.hovered_card == Some(id) && moved <= 10.0 {
+diff --git a/src/focus.rs b/src/focus.rs
+--- a/src/focus.rs
++++ b/src/focus.rs
+@@ -29,17 +29,40 @@
+     !wanted.is_empty() && app_id.eq_ignore_ascii_case(wanted)
+ }
+ 
++/// Append one line to the card-click log, ~/.local/state/mesmerize/notif-click.log (Mesmerize, 30 Dec: a diagnostic
++/// for the click-to-focus delay; each line has the time, so a click can be matched with its focus result).
++pub fn click_log(line: &str) {
++    use std::io::Write;
++    let Some(home) = std::env::var_os("HOME") else { return };
++    let dir = std::path::Path::new(&home).join(".local/state/mesmerize");
++    let _ = std::fs::create_dir_all(&dir);
++    let stamp = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map(|d| d.as_secs_f64())
++        .unwrap_or_default();
++    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("notif-click.log")) {
++        let _ = writeln!(f, "{stamp:.3} {line}");
++    }
++}
++
+ /// Start focusing the window of `app` on a thread of its own; the notification daemon does not wait for it.
+ pub fn focus_app(app: String) {
+     if app.trim().is_empty() {
++        click_log(&format!("focus skipped: no app name for {app:?}"));
+         return;
+     }
+     let spawned = std::thread::Builder::new()
+         .name("focus-app".into())
+-        .spawn(move || match focus(&app) {
+-            Ok(true) => tracing::info!("focused the window of {app}"),
+-            Ok(false) => tracing::info!("no window of {app} to focus"),
+-            Err(err) => tracing::warn!(?err, "could not focus the window of {app}"),
++        .spawn(move || {
++            let started = std::time::Instant::now();
++            let result = focus(&app);
++            let took = started.elapsed().as_millis();
++            match &result {
++                Ok(true) => tracing::info!("focused the window of {app}"),
++                Ok(false) => tracing::info!("no window of {app} to focus"),
++                Err(err) => tracing::warn!(?err, "could not focus the window of {app}"),
++            }
++            click_log(&format!("focus of {app:?}: {result:?} after {took} ms"));
+         });
+     if let Err(err) = spawned {
+         tracing::error!(?err, "could not start the focus thread");

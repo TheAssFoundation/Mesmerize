@@ -1127,3 +1127,4 @@ Review: `dist-local/recovery/review.html`
 - 2026-12-30 18:38: card text limit 150 characters: patch 0006 (mz9), desktop 1.11 installed; a 30-sentence test notification was sent for the owner to look at.
 - 2026-12-30 23:43 UTC: total card limit 150 (summary plus body together), patch 0007 (mz10), desktop 1.12 installed, daemon PID 3714414; the owner has not yet seen this build.
 - 2026-12-30 23:50 UTC: click-to-focus race fix, patch 0008 (mz11), desktop 1.13 installed (daemon PID 3902780). Not reproduced in the nested test; the owner's repeat test is owed.
+- 00:02 UTC: owner's choice: keep anywhere-click and log each click. Patch 0009 (mz12), desktop 1.14 installed (daemon PID 4123217). Log: ~/.local/state/mesmerize/notif-click.log. Owner's test owed.
