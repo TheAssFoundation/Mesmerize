@@ -860,11 +860,29 @@ def usual_applications():
     return [name for name in dict.fromkeys(names) if application(name)][:4]
 
 
+GENERIC_ICON = '/usr/share/icons/Cosmic/scalable/apps/application-default.svg'   # drawn when the theme has no such icon
+
+
+def icon_known(name):
+    """Whether the desktop's icon theme has this icon (False when there is no theme to ask)."""
+    try:
+        gi.require_version('Gtk', '3.0')
+        from gi.repository import Gtk
+        theme = Gtk.IconTheme.get_default()
+        return bool(theme and theme.has_icon(name))
+    except (ImportError, ValueError, AttributeError):
+        return False
+
+
 def picture_css(name):
-    """What to draw for an icon, which may be a name or a file."""
+    """What to draw for an icon, which may be a name or a file. A name the theme does not have (the owner's theme lacks
+    utilities-terminal, for one) draws the generic icon instead of the theme's broken-image mark."""
     if name.startswith('/'):
         return "url('" + urllib.parse.quote('file://' + name, safe=':/') + "')"
-    return f"-gtk-icontheme('{re.sub('[^A-Za-z0-9._+-]', '', name)}')"
+    clean = re.sub('[^A-Za-z0-9._+-]', '', name)
+    if clean and (icon_known(clean) or not os.path.exists(GENERIC_ICON)):
+        return f"-gtk-icontheme('{clean}')"
+    return "url('" + urllib.parse.quote('file://' + GENERIC_ICON, safe=':/') + "')"
 
 
 CRATE = os.environ.get('MESMERIZE_CRATE') or shutil.which('crate') or '/usr/local/bin/crate'
@@ -928,7 +946,8 @@ class Crates(Feed):
         if what == 'drop':                                   # a program or .desktop file dropped on the widget (eww's ondropped gives its URI)
             path = urllib.parse.unquote(urllib.parse.urlparse(rest[0]).path) if rest and rest[0].startswith('file:') else ''
             if path:
-                crate_add(path)
+                # in a thread: adding takes seconds, and the service must go on showing everything meanwhile
+                threading.Thread(target=self.added, args=(path,), daemon=True).start()
             return
         if what == 'menu':                                   # the Settings button: the crate window, one app's menu open if named
             subprocess.run(['mesmerize-widgets', 'finish'], capture_output=True, timeout=20)   # edit mode would keep the focus
@@ -944,9 +963,17 @@ class Crates(Feed):
             else:
                 launch('crate-app')
         elif what == 'net' and len(rest) > 1 and rest[1] in ('on', 'off'):
-            subprocess.run([CRATE, 'set', app['name'], 'net', rest[1]], capture_output=True, timeout=20)
-            if app['running'] and app['approved']:
-                launch(CRATE, 'run', '--id', app['name'], '--', *app['command'])   # the running copy is replaced
+            threading.Thread(target=self.net, args=(app, rest[1]), daemon=True).start()
+
+    def added(self, path):
+        crate_add(path)
+        GLib.idle_add(self.soon)          # back in the main loop: the new app shows at once
+
+    def net(self, app, on):
+        subprocess.run([CRATE, 'set', app['name'], 'net', on], capture_output=True, timeout=20)
+        if app['running'] and app['approved']:
+            launch(CRATE, 'run', '--id', app['name'], '--', *app['command'])   # the running copy is replaced
+        GLib.idle_add(self.soon)
 
 
 class Games(Feed):
@@ -1013,6 +1040,11 @@ class Server:
         os.makedirs(folder, exist_ok=True)
         self.monitor = Gio.File.new_for_path(folder).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
         self.monitor.connect('changed', self.file_changed)
+        # crate's apps (added in its window or here): the crates widget shows a change at once, not at its next look
+        crates = str(HOME / '.config' / 'mesmerize' / 'crates')
+        os.makedirs(crates, exist_ok=True)
+        self.crate_monitor = Gio.File.new_for_path(crates).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        self.crate_monitor.connect('changed', self.crates_changed)
 
     def scratch(self, what, name, end=''):
         """A file in the cache for something made from `name`. The oldest go when there are many."""
@@ -1033,6 +1065,10 @@ class Server:
         names = {one.get_path() for one in (file, other) if one}
         if self.session.layout_path in names:
             self.refresh()
+
+    def crates_changed(self, *_):
+        if self.listeners('crates') and 'crates' in self.feeds:
+            self.feeds['crates'].soon()
 
     def refresh(self):
         self.reload()

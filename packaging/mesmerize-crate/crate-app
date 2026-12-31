@@ -43,6 +43,15 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "app"
 
 
+GENERIC_ICON = "/usr/share/icons/Cosmic/scalable/apps/application-default.svg"   # drawn when the theme has no such icon
+
+
+def icon_in_theme(name):
+    """Whether the desktop's icon theme has this icon name."""
+    display = Gdk.Display.get_default()
+    return display is not None and Gtk.IconTheme.get_for_display(display).has_icon(name)
+
+
 def read_desktop(path):
     """Name, icon and the start words of a .desktop file (field codes such as %U are dropped)."""
     name = icon = exec_ = ""
@@ -134,6 +143,8 @@ class CrateWindow(Gtk.ApplicationWindow):
         box.add_css_class("card")
         if a["icon"].startswith("/") and Path(a["icon"]).exists():
             icon = Gtk.Image.new_from_file(a["icon"])
+        elif (a["icon"] and not icon_in_theme(a["icon"])) and Path(GENERIC_ICON).exists():
+            icon = Gtk.Image.new_from_file(GENERIC_ICON)      # the theme has no such icon: the generic one, not a broken mark
         else:
             icon = Gtk.Image.new_from_icon_name(a["icon"] or "application-x-executable")
         icon.set_pixel_size(48)

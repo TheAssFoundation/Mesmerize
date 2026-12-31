@@ -136,7 +136,7 @@ def start_eww(session):
     return process
 
 
-WEDGE = 4           # beats in a row without an answer from eww's state before eww is restarted (about a minute)
+WEDGE = 2           # beats in a row without an answer from eww's state before eww is restarted (about 30 s; a fresh eww has wedged often)
 
 
 def state_probe(session):
@@ -214,11 +214,24 @@ def run(session):
         loop.quit()
         return GLib.SOURCE_REMOVE
 
-    def ended(_number, _status):        # the service starts both again
+    def ended(number, _status):         # the service starts both again (an eww we ended on purpose is not this one)
         nonlocal status
+        if number != eww.pid:
+            return
         print('eww has ended', file=sys.stderr, flush=True)
         status = 1
         loop.quit()
+
+    def restart_eww():
+        """A fresh eww, inside this watch: the service counts an exit as a failure and pauses after a few, so it is not
+        ended for this. The old one is ended by its exact process id first."""
+        nonlocal eww
+        old = eww
+        old.kill()
+        old.wait()
+        eww = start_eww(session)
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, eww.pid, ended)
+        show(True)
 
     def beat():
         """Nothing may stand still unnoticed. When this is not reached for four beats the program says where it hangs and
@@ -240,11 +253,10 @@ def run(session):
                     print(f'eww gave no state (GUI thread: {gui_trace(eww.pid)})', file=sys.stderr, flush=True)
             probe = state_probe(session)
         if silent == 0 and mute >= WEDGE:
-            print(f'eww gave no state for {WEDGE * BEAT:g} s (GUI thread: {gui_trace(eww.pid)}): ending it, the service starts it again',
+            print(f'eww gave no state for {WEDGE * BEAT:g} s (GUI thread: {gui_trace(eww.pid)}): starting a fresh eww',
                   file=sys.stderr, flush=True)
-            status = 1
-            eww.kill()
-            loop.quit()
+            mute, probe = 0, None
+            restart_eww()
         return GLib.SOURCE_CONTINUE
 
     # the system's text made larger or smaller: the widgets follow

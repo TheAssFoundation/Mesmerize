@@ -159,8 +159,27 @@ class Feeds(unittest.TestCase):
             started.assert_called_once_with('steam', 'steam://rungameid/570')
 
     def test_an_icon_name_cannot_break_out_of_the_style(self):
-        self.assertEqual(feeds.picture_css("a'); evil: url('x"), "-gtk-icontheme('aevilurlx')")
+        with mock.patch.object(feeds, 'icon_known', lambda name: True):
+            self.assertEqual(feeds.picture_css("a'); evil: url('x"), "-gtk-icontheme('aevilurlx')")
         self.assertEqual(feeds.picture_css("/a'b.png"), "url('file:///a%27b.png')")
+
+    def test_an_icon_the_theme_lacks_draws_the_generic_one(self):
+        # the owner's GTK theme has no utilities-terminal: that drew a broken-image mark before
+        with mock.patch.object(feeds, 'icon_known', lambda name: name == 'known'):
+            self.assertEqual(feeds.picture_css('known'), "-gtk-icontheme('known')")
+            missing = feeds.picture_css('utilities-terminal')
+        if os.path.exists(feeds.GENERIC_ICON):
+            self.assertEqual(missing, "url('file:///usr/share/icons/Cosmic/scalable/apps/application-default.svg')")
+        else:
+            self.assertEqual(missing, "-gtk-icontheme('utilities-terminal')")
+
+    def test_a_drop_is_added_in_the_background_not_in_the_service(self):
+        # the add takes seconds: the widget service must not wait for it (eww's drop timed out while it did)
+        with mock.patch.object(feeds.threading, 'Thread') as thread:
+            self.feed(feeds.Crates, 'crates').do('crates-1', 'drop', 'file:///usr/share/applications/a.desktop')
+        thread.assert_called_once()
+        self.assertEqual(thread.call_args.kwargs['args'], ('/usr/share/applications/a.desktop',))
+        thread.return_value.start.assert_called_once()
 
     def test_a_feed_that_fails_says_nothing_and_harms_nobody(self):
         class Broken(feeds.Feed):
