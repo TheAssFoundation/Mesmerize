@@ -1,0 +1,41 @@
+.TH CRATE-APP 1 "2026-12-30" "Mesmerize" "User Commands"
+.SH NAME
+crate-app \- the app window for crate: the apps you run in boxes
+.SH SYNOPSIS
+.B crate-app
+.br
+.B crate-app
+\fB\-\-screenshot\fR \fIFILE\fR [\fB\-\-settings\fR \fINAME\fR]
+.SH DESCRIPTION
+.B crate-app
+shows one card per app you put in a box. A card has Launch, an Internet mark (on or off at a glance), and a hamburger
+menu with that app's settings: Internet, desktop services (session bus), browser sandbox (user namespaces), own private
+home, memory, CPU and task limits, the folders the app may use, "What it asks for", and "Take out of the window".
+.PP
+Add an app by dropping a program or a .desktop file on the window, or with the window menu. The first start shows what the
+app asks for; allowing it is remembered for those program files. Changing Internet, desktop services, browser sandbox or
+home restarts a running copy of the app with the new setting, and the window says so.
+.PP
+The window calls the
+.B crate
+command for everything (apps, approval, settings, folders, start). Each app's settings are in
+.IR ~/.config/mesmerize/crates/NAME.toml .
+.SH OPTIONS
+.TP
+.B \-\-screenshot \fIFILE\fR
+Save the window as a PNG and quit. Used for the evidence pages.
+.TP
+.B \-\-settings \fINAME\fR
+With \fB\-\-screenshot\fR: open that app's hamburger menu before the picture.
+.SH FILES
+.TP
+.I ~/.config/mesmerize/crates/NAME.toml
+Settings of one app, including the window's label, icon and command.
+.TP
+.I ~/.local/state/mesmerize/crate/NAME.log
+Output of the last start of an app.
+.SH SEE ALSO
+.BR crate (1),
+.BR crate-restart (1)
+.SH AUTHORS
+Mesmerize project. Written with AI assistance (Claude).

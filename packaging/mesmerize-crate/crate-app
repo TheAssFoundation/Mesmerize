@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Crate app window (GTK4): the apps you put in boxes. One card per app: Launch, the Internet mark (on or off at a glance),
+# and a hamburger menu with the box's switches, limits and folders. Drop a program or a .desktop file on the window to
+# add it. A program is shown before its first start (what it asks for) and is remembered after you allow it.
+# A change of Internet, desktop services, browser sandbox or home restarts a running app, and the window says so.
+#   crate-app                       open the window
+#   crate-app --screenshot FILE     save the window as a PNG and quit (for the evidence pages)
+#   crate-app --screenshot FILE --settings NAME   the same, with that app's hamburger menu open
+# Uses the crate command beside this file (or on PATH). Written with AI assistance (Claude).
+import json, os, re, shlex, subprocess, sys
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+CRATE = [sys.executable, "-I", str(HERE / "crate")] if (HERE / "crate").exists() else ["crate"]
+LOGS = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "mesmerize/crate"
+RESTART_KEYS = ("net", "dbus", "userns", "home")
+
+
+def crate(*args):
+    try:
+        r = subprocess.run(CRATE + list(args), capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", str(e)
+
+
+def list_apps():
+    code, out, _ = crate("apps", "--json")
+    if code != 0 or not out.strip():
+        return []
+    return json.loads(out)
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "app"
+
+
+def read_desktop(path):
+    """Name, icon and the start words of a .desktop file (field codes such as %U are dropped)."""
+    name = icon = exec_ = ""
+    in_entry = False
+    for line in Path(path).read_text(errors="ignore").splitlines():
+        if line.strip() == "[Desktop Entry]":
+            in_entry = True
+            continue
+        if line.startswith("["):
+            in_entry = False
+            continue
+        if not in_entry:
+            continue
+        k, _, v = line.partition("=")
+        if k == "Name" and not name:
+            name = v.strip()
+        elif k == "Icon" and not icon:
+            icon = v.strip()
+        elif k == "Exec" and not exec_:
+            exec_ = v.strip()
+    words = [w for w in shlex.split(exec_) if not re.fullmatch(r"%[a-zA-Z]", w)] if exec_ else []
+    while words and (words[0] == "env" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])):
+        words = words[1:]
+    return name, icon, words
+
+
+class CrateWindow(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app)
+        self.set_title("Crate")
+        self.set_default_size(780, 540)
+        self.apps = []
+        self.cards = {}
+        self.menus = {}
+        self.children = []
+
+        header = Gtk.HeaderBar()
+        self.set_titlebar(header)
+        menu = Gio.Menu()
+        menu.append("Add an app from a file…", "win.add-file")
+        menu.append("Check a program…", "win.check")
+        menu.append("Refresh", "win.refresh")
+        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
+        menu_btn.set_tooltip_text("Menu")
+        header.pack_end(menu_btn)
+        for name, fn in (("add-file", self.on_add_file), ("check", self.on_check_file), ("refresh", lambda *_: self.refresh())):
+            act = Gio.SimpleAction.new(name, None)
+            act.connect("activate", fn)
+            self.add_action(act)
+
+        self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, max_children_per_line=4,
+                                min_children_per_line=1, row_spacing=12, column_spacing=12, margin_top=12,
+                                margin_bottom=12, margin_start=12, margin_end=12, valign=Gtk.Align.START)
+        scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_child(self.flow)
+        self.empty = Gtk.Label(label="No apps yet. Drop a program or a .desktop file on this window to add one.",
+                               wrap=True, margin_top=48, css_classes=["dim-label"])
+        self.status = Gtk.Label(xalign=0, margin_start=12, margin_end=12, margin_bottom=6, css_classes=["caption"])
+        self.stack = Gtk.Stack()
+        self.stack.add_named(scroll, "apps")
+        self.stack.add_named(self.empty, "empty")
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.append(self.stack)
+        root.append(self.status)
+        self.set_child(root)
+
+        drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop.connect("drop", self.on_drop)
+        self.add_controller(drop)
+        self.refresh()
+
+    # --- apps ---------------------------------------------------------------------------------------------
+    def say(self, text):
+        self.status.set_text(text)
+
+    def refresh(self):
+        self.apps = list_apps()
+        while (child := self.flow.get_first_child()) is not None:
+            self.flow.remove(child)
+        self.cards = {}
+        for a in self.apps:
+            self.flow.append(self.make_card(a))
+        self.stack.set_visible_child_name("apps" if self.apps else "empty")
+        return False
+
+    def make_card(self, a):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=12, margin_bottom=12,
+                      margin_start=12, margin_end=12, width_request=170)
+        box.add_css_class("card")
+        if a["icon"].startswith("/") and Path(a["icon"]).exists():
+            icon = Gtk.Image.new_from_file(a["icon"])
+        else:
+            icon = Gtk.Image.new_from_icon_name(a["icon"] or "application-x-executable")
+        icon.set_pixel_size(48)
+        title = Gtk.Label(label=a["label"], wrap=True, justify=Gtk.Justification.CENTER, css_classes=["heading"])
+        net_on = a["net"] == "on"
+        net = Gtk.Label(label="Internet on" if net_on else "Internet off",
+                        css_classes=["success" if net_on else "dim-label"])
+        run = Gtk.Label(label=f"running ({a['running']})" if a["running"] else "stopped", css_classes=["caption", "dim-label"])
+        launch = Gtk.Button(label="Launch", css_classes=["suggested-action"])
+        launch.connect("clicked", lambda *_: self.launch(a))
+        menu = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text="Settings for this app")
+        menu.set_popover(self.settings_popover(a))
+        self.menus[a["name"]] = menu
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, halign=Gtk.Align.CENTER)
+        row.append(launch)
+        row.append(menu)
+        for w in (icon, title, net, run, row):
+            box.append(w)
+        self.cards[a["name"]] = {"net": net, "run": run}
+        return box
+
+    def settings_popover(self, a):
+        pop = Gtk.Popover()
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12,
+                        margin_start=12, margin_end=12, width_request=360)
+        pop.set_child(outer)
+        outer.append(Gtk.Label(label=a["label"], xalign=0, css_classes=["heading"]))
+
+        def switch_row(title, hint, active, on_change):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            text.append(Gtk.Label(label=title, xalign=0))
+            text.append(Gtk.Label(label=hint, xalign=0, wrap=True, css_classes=["caption", "dim-label"]))
+            sw = Gtk.Switch(active=active, valign=Gtk.Align.CENTER)
+            sw.connect("notify::active", lambda s, _p: on_change(s.get_active()))
+            row.append(text)
+            row.append(sw)
+            outer.append(row)
+            return sw
+
+        switch_row("Internet", "A change restarts the app if it is running.", a["net"] == "on",
+                   lambda on: self.change(a, "net", "on" if on else "off"))
+        switch_row("Desktop services (session bus)",
+                   "Off hides the desktop's bus from the app. A change restarts the app if it is running.",
+                   a["dbus"] == "on", lambda on: self.change(a, "dbus", "on" if on else "off"))
+        switch_row("Browser sandbox (user namespaces)",
+                   "Chromium browsers (Brave, Chrome) need this on. It lets the app make user namespaces.",
+                   a["userns"] == "on", lambda on: self.change(a, "userns", "on" if on else "off"))
+        switch_row("Own private home",
+                   "Off gives the app your real home folder. Shown as a warning on each start.",
+                   a["home"] == "private", lambda on: self.change(a, "home", "private" if on else "shared"))
+
+        outer.append(Gtk.Separator())
+        limits = Gtk.Grid(column_spacing=8, row_spacing=6)
+        for i, (key, label, hint) in enumerate((("mem", "Memory", "16G, 512M, or off"),
+                                                ("cpu", "CPU %", "800 = eight cores, or off"),
+                                                ("tasks", "Tasks", "4096, or off"))):
+            limits.attach(Gtk.Label(label=label, xalign=0), 0, i, 1, 1)
+            entry = Gtk.Entry(text=a[key], width_chars=8, tooltip_text=hint)
+            entry.connect("activate", lambda e, k=key: self.change(a, k, e.get_text().strip()))
+            limits.attach(entry, 1, i, 1, 1)
+            limits.attach(Gtk.Label(label=hint, xalign=0, css_classes=["caption", "dim-label"]), 2, i, 1, 1)
+        outer.append(limits)
+
+        outer.append(Gtk.Separator())
+        outer.append(Gtk.Label(label="Folders the app may use", xalign=0, css_classes=["heading"]))
+        folders_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        outer.append(folders_box)
+        self._fill_folders(a, folders_box)
+        add = Gtk.Button(label="Add a folder…", halign=Gtk.Align.START)
+        add.connect("clicked", lambda *_: self.add_folder(a, folders_box))
+        outer.append(add)
+
+        outer.append(Gtk.Separator())
+        ask = Gtk.Button(label="What it asks for…", halign=Gtk.Align.START)
+        ask.connect("clicked", lambda *_: self.show_check(a["command"]))
+        outer.append(ask)
+        remove = Gtk.Button(label="Take out of the window", halign=Gtk.Align.START, css_classes=["destructive-action"])
+        remove.connect("clicked", lambda *_: self.remove_app(a))
+        outer.append(remove)
+        return pop
+
+    def _fill_folders(self, a, box):
+        while (child := box.get_first_child()) is not None:
+            box.remove(child)
+        if not a["folders"]:
+            box.append(Gtk.Label(label="None. The app sees only its box home.", xalign=0, css_classes=["caption", "dim-label"]))
+        for entry in a["folders"]:
+            mode, _, path = entry.partition(":")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.append(Gtk.Label(label=f"{'read only' if mode == 'ro' else 'read and write'}: {path}", xalign=0,
+                                 hexpand=True, ellipsize=3))
+            rm = Gtk.Button(icon_name="list-remove-symbolic", tooltip_text="Take this folder away")
+            rm.connect("clicked", lambda *_, p=path: self.remove_folder(a, p, box))
+            row.append(rm)
+            box.append(row)
+
+    # --- changes ------------------------------------------------------------------------------------------
+    def change(self, a, key, value):
+        if a.get(key) == value:
+            return
+        code, _, err = crate("set", a["name"], key, value)
+        if code != 0:
+            self.say((err.strip().splitlines() or ["could not change the setting"])[-1])
+            return
+        a[key] = value
+        card = self.cards.get(a["name"])
+        if key == "net" and card:
+            on = value == "on"
+            card["net"].set_text("Internet on" if on else "Internet off")
+            card["net"].remove_css_class("dim-label" if on else "success")
+            card["net"].add_css_class("success" if on else "dim-label")
+        if key in RESTART_KEYS and a["running"]:
+            self.say(f"{a['label']} restarts with the new setting, since it is running.")
+            self.launch(a)
+        else:
+            self.say(f"{a['label']}: {key} = {value}")
+
+    def add_folder(self, a, box):
+        dialog = Gtk.FileDialog(title=f"Folder for {a['label']}")
+
+        def done(d, res):
+            try:
+                f = d.select_folder_finish(res)
+            except GLib.Error:
+                return
+            path = f.get_path()
+            code, _, err = crate("folder", a["name"], "add", path)
+            if code != 0:
+                self.say((err.strip().splitlines() or ["not added"])[-1])
+                return
+            self.reload_app(a)
+            self._fill_folders(a, box)
+            self.say(f"Folder added to {a['label']}: {path}")
+
+        dialog.select_folder(self, None, done)
+
+    def remove_folder(self, a, path, box):
+        code, _, err = crate("folder", a["name"], "remove", path)
+        if code != 0:
+            self.say((err.strip().splitlines() or ["not removed"])[-1])
+            return
+        self.reload_app(a)
+        self._fill_folders(a, box)
+        self.say(f"Folder taken away from {a['label']}: {path}")
+
+    def reload_app(self, a):
+        for fresh in list_apps():
+            if fresh["name"] == a["name"]:
+                a.update(fresh)
+
+    def remove_app(self, a):
+        code, _, err = crate("app", "remove", a["name"])
+        self.say(f"{a['label']} taken out of the window." if code == 0 else err.strip())
+        self.refresh()
+
+    # --- running ------------------------------------------------------------------------------------------
+    def launch(self, a):
+        if not a["approved"]:
+            code, _, err = crate("check", *a["command"])
+            dialog = Gtk.AlertDialog()
+            dialog.set_message(f"Start {a['label']} in its box?")
+            dialog.set_detail((err.strip() or "No report.") + "\n\nAllow it once you have read this. It is remembered "
+                              "for these program files; a changed program asks again.")
+            dialog.set_buttons(["Cancel", "Allow and start"])
+            dialog.set_cancel_button(0)
+            dialog.set_default_button(1)
+            dialog.choose(self, None, self._allowed, a)
+            return
+        self.start(a)
+
+    def _allowed(self, dialog, res, a):
+        try:
+            idx = dialog.choose_finish(res)
+        except GLib.Error:
+            return
+        if idx == 1:
+            code, _, err = crate("approve", a["name"])
+            if code != 0:
+                self.say(err.strip())
+                return
+            a["approved"] = True
+            self.start(a)
+
+    def start(self, a):
+        LOGS.mkdir(parents=True, exist_ok=True)
+        log = open(LOGS / f"{a['name']}.log", "ab")
+        proc = subprocess.Popen(CRATE + ["run", "--id", a["name"], "--"] + a["command"], stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log, start_new_session=True, close_fds=True)
+        log.close()
+        self.children.append(proc)
+        self.say(f"Started {a['label']} in its box. Log: {LOGS / (a['name'] + '.log')}")
+        GLib.timeout_add(2500, self.refresh)
+
+    def show_check(self, command):
+        if not command:
+            return
+        code, _, err = crate("check", *command)
+        dialog = Gtk.AlertDialog()
+        dialog.set_message(f"What {Path(command[0]).name} asks for")
+        dialog.set_detail(err.strip() or "No report.")
+        dialog.set_buttons(["Close"])
+        dialog.choose(self, None, lambda d, r: None)
+
+    # --- adding -------------------------------------------------------------------------------------------
+    def add_words(self, label, icon, words):
+        existing = {x["name"] for x in self.apps}
+        base = slug(label or Path(words[0]).name)
+        name, n = base, 2
+        while name in existing:
+            name, n = f"{base}-{n}", n + 1
+        code, _, err = crate("app", "add", name, "--label", label or Path(words[0]).name, "--icon", icon or "", "--", *words)
+        if code != 0:
+            self.say((err.strip().splitlines() or ["not added"])[-1])
+            return False
+        self.say(f"Added {label or name} to the window. Launch it; the first start shows what it asks for.")
+        self.refresh()
+        return True
+
+    def add_path(self, path):
+        if path.endswith(".desktop"):
+            name, icon, words = read_desktop(path)
+            if not words:
+                self.say(f"{Path(path).name} has no program to start.")
+                return False
+            return self.add_words(name or Path(path).stem, icon, words)
+        if not os.access(path, os.X_OK) or Path(path).is_dir():
+            self.say(f"{Path(path).name} is not a program or a .desktop file.")
+            return False
+        return self.add_words(Path(path).name, "", [path])
+
+    def on_drop(self, target, value, x, y):
+        path = value.get_path() if value else None
+        if not path:
+            return False
+        return self.add_path(path)
+
+    def on_add_file(self, *_):
+        dialog = Gtk.FileDialog(title="Choose a program or a .desktop file")
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            self.add_path(f.get_path())
+
+        dialog.open(self, None, done)
+
+    def on_check_file(self, *_):
+        dialog = Gtk.FileDialog(title="Choose a program to check")
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            self.show_check([f.get_path()])
+
+        dialog.open(self, None, done)
+
+
+def save_png(widget, path):
+    paintable = Gtk.WidgetPaintable.new(widget)
+    snap = Gtk.Snapshot()
+    paintable.snapshot(snap, widget.get_width(), widget.get_height())
+    node = snap.to_node()
+    texture = widget.get_native().get_renderer().render_texture(node, None)
+    texture.save_to_png(path)
+
+
+def main(argv):
+    shot = None
+    open_menu = None
+    if "--screenshot" in argv:
+        i = argv.index("--screenshot")
+        shot = argv[i + 1]
+    if "--settings" in argv:
+        open_menu = argv[argv.index("--settings") + 1]
+    app = Gtk.Application(application_id="net.mesmerize.Crate", flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def activate(a):
+        win = CrateWindow(a)
+        win.present()
+        if shot:
+            def take():
+                if open_menu and open_menu in win.menus:
+                    win.menus[open_menu].popup()
+                    def grab_popover():
+                        pop = win.menus[open_menu].get_popover()
+                        save_png(pop, shot)
+                        a.quit()
+                        return False
+                    GLib.timeout_add(900, grab_popover)
+                    return False
+                save_png(win, shot)
+                a.quit()
+                return False
+            GLib.timeout_add(1500, take)
+
+    app.connect("activate", activate)
+    quit_action = Gio.SimpleAction.new("quit", None)
+    quit_action.connect("activate", lambda *_: app.quit())
+    app.add_action(quit_action)
+    return app.run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

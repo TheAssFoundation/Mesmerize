@@ -17,7 +17,7 @@ CRATES = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "mes
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
 BOXHOME_ROOT = DATA / "crate/homes"  # a private home per app: ~/.local/share/crate/homes/NAME
 DEFAULT = {"net": "off", "dbus": "off", "home": "private", "userns": "off", "folders": [], "approved": "",
-           "mem": "16G", "cpu": "800", "tasks": "4096"}
+           "mem": "16G", "cpu": "800", "tasks": "4096", "command": [], "label": "", "icon": ""}
 CHOICES = {"net": ("on", "off"), "dbus": ("on", "off"), "userns": ("on", "off"), "home": ("private", "shared")}
 # resource limits: memory (e.g. 16G, 512M, or off), CPU in percent of one core (800 = 8 cores, or off), tasks (or off)
 LIMIT_RE = {"mem": r"off|[0-9]+[MG]", "cpu": r"off|[0-9]+", "tasks": r"off|[0-9]+"}
@@ -59,6 +59,12 @@ def load(name):
     for x in folders:
         split_folder(x)
     out["folders"] = list(folders)
+    cmd = data.get("command", [])
+    if not isinstance(cmd, list) or not all(isinstance(x, str) for x in cmd):
+        raise SystemExit(f"crate: {p}: command must be a list of words")
+    out["command"] = list(cmd)  # the app's program and its fixed words, for the app window and the widget
+    out["label"] = str(data.get("label", ""))
+    out["icon"] = str(data.get("icon", ""))
     for key, pattern in LIMIT_RE.items():
         out[key] = str(data.get(key, DEFAULT[key]))
         if not re.fullmatch(pattern, out[key]):
@@ -74,7 +80,9 @@ def _write(name, cur):
     lines = [f"# Crate settings for {name} (written by crate set, crate folder and the first-start approval)",
              f'net = "{cur["net"]}"', f'dbus = "{cur["dbus"]}"', f'home = "{cur["home"]}"',
              f'userns = "{cur["userns"]}"', f"folders = {folders}", f'approved = "{cur["approved"]}"',
-             f'mem = "{cur["mem"]}"', f'cpu = "{cur["cpu"]}"', f'tasks = "{cur["tasks"]}"']
+             f'mem = "{cur["mem"]}"', f'cpu = "{cur["cpu"]}"', f'tasks = "{cur["tasks"]}"',
+             f"command = {json.dumps(cur['command'])}", f"label = {json.dumps(cur['label'])}",
+             f"icon = {json.dumps(cur['icon'])}"]
     p.write_text("\n".join(lines) + "\n")
     return p
 
@@ -467,6 +475,33 @@ def bwrap_argv(net, program, dbus="off", home="private", userns="off", folders=(
     return argv + ["--"] + list(program), [r]
 
 
+def list_apps(as_json):
+    """The apps in the app window: settings, whether approved, whether running. Read-only."""
+    rows = []
+    for p in sorted(CRATES.glob("*.toml")):
+        try:
+            cur = load(p.stem)
+        except SystemExit:
+            continue
+        if not cur["command"]:
+            continue
+        try:
+            files = analyse(cur["command"][0])[0]
+            approved = bool(cur["approved"]) and cur["approved"] == fingerprint(files)
+        except OSError:
+            approved = False
+        rows.append({"name": p.stem, "label": cur["label"] or p.stem, "icon": cur["icon"], "command": cur["command"],
+                     "net": cur["net"], "dbus": cur["dbus"], "home": cur["home"], "userns": cur["userns"],
+                     "mem": cur["mem"], "cpu": cur["cpu"], "tasks": cur["tasks"], "folders": cur["folders"],
+                     "approved": approved, "running": len(running_instances(cur["command"]))})
+    if as_json:
+        print(json.dumps(rows, indent=1))
+    else:
+        for r in rows:
+            print(f"{r['name']}\t{'on' if r['net'] == 'on' else 'off'}\t{r['running']} running\t{r['label']}")
+    return 0
+
+
 def describe(cur):
     cpu = "no limit" if cur["cpu"] == "off" else f"{cur['cpu']}%"
     return (f"network {cur['net']}, desktop services {cur['dbus']}, home {cur['home']}, userns {cur['userns']}, "
@@ -528,6 +563,14 @@ def main(argv):
     r.add_argument("--keep-running", action="store_true", help="do not stop a copy of the program that is already running")
     r.add_argument("--yes", action="store_true", help="skip the questions (extra words, and the first-start approval; the approval is then not remembered)")
     r.add_argument("program", nargs=argparse.REMAINDER)
+    ap_ = sub.add_parser("apps", help="list the apps in the app window (add --json for machine reading)")
+    ap_.add_argument("--json", action="store_true")
+    ap2 = sub.add_parser("app", help="add or remove an app in the app window")
+    ap2.add_argument("action", choices=["add", "remove"])
+    ap2.add_argument("name")
+    ap2.add_argument("rest", nargs=argparse.REMAINDER, help="--label TEXT --icon NAME -- PROGRAM [WORDS]")
+    apv = sub.add_parser("approve", help="remember the approval of an app's program files (after the owner read the check)")
+    apv.add_argument("name")
     s = sub.add_parser("set", help="remember a switch or a resource limit for an app")
     s.add_argument("name")
     s.add_argument("what", choices=sorted(CHOICES) + sorted(LIMIT_RE))
@@ -543,6 +586,48 @@ def main(argv):
     c.add_argument("program", nargs=argparse.REMAINDER)
     a = ap.parse_args(argv)
 
+    if a.cmd == "apps":
+        return list_apps(a.json)
+    if a.cmd == "approve":
+        cur = load(a.name)
+        if not cur["command"]:
+            raise SystemExit(f"crate: {a.name} is not an app in the app window (crate app add first)")
+        save(a.name, "approved", fingerprint(analyse(cur["command"][0])[0]))
+        print(f"crate: {a.name}: approved for these program files")
+        return 0
+    if a.cmd == "app":
+        rest = list(a.rest)
+        label = icon = ""
+        if "--" in rest:
+            head, prog = rest[:rest.index("--")], rest[rest.index("--") + 1:]
+        else:
+            head, prog = [], rest
+        i = 0
+        while i < len(head):
+            if head[i] == "--label" and i + 1 < len(head):
+                label, i = head[i + 1], i + 2
+            elif head[i] == "--icon" and i + 1 < len(head):
+                icon, i = head[i + 1], i + 2
+            else:
+                raise SystemExit(f"crate: unknown option {head[i]!r} for app (use --label TEXT, --icon NAME)")
+        a.label, a.icon = label, icon
+        if a.action == "remove":
+            save(a.name, "command", [])
+            print(f"crate: {a.name}: taken out of the app window (its settings and home are kept)")
+            return 0
+        if not prog:
+            raise SystemExit("crate: app add needs the program (crate app add NAME -- PROGRAM [WORDS])")
+        if shutil.which(prog[0]) is None and not os.path.isfile(prog[0]):
+            raise SystemExit(f"crate: {prog[0]}: no such program; not added")
+        cur = load(a.name)
+        cur["command"] = prog
+        if a.label:
+            cur["label"] = a.label
+        if a.icon:
+            cur["icon"] = a.icon
+        _write(a.name, cur)
+        print(f"crate: {a.name}: added to the app window ({' '.join(prog)})")
+        return 0
     if a.cmd == "set":
         if a.what in LIMIT_RE:
             if not re.fullmatch(LIMIT_RE[a.what], a.value):
