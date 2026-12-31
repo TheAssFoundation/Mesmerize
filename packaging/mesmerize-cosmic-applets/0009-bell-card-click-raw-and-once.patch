@@ -1,0 +1,104 @@
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -54,6 +54,12 @@
+     hovered_card: Option<u32>,
+     /// The card that just got a copy: shows "Copied!" for a moment.
+     copied_card: Option<u32>,
++    /// Where the pointer is (window coordinates, from the raw events).
++    pointer: cosmic::iced::Point,
++    /// A left press on a card and where it was (Mesmerize, 31 Dec: the text on a card takes presses, so the click is read raw).
++    left_press: Option<(u32, cosmic::iced::Point)>,
++    /// The last card activated and when: the card's own button and the raw click are one click, not two.
++    last_activation: Option<(u32, std::time::Instant)>,
+ }
+ 
+ impl Notifications {
+@@ -83,6 +89,12 @@
+     Hover(Option<u32>),
+     /// Any right button press; copies the hovered card's text.
+     RightPressed,
++    /// Left press and release anywhere, and the pointer's place (raw events).
++    LeftPressed,
++    LeftReleased,
++    PointerAt(cosmic::iced::Point),
++    /// A click on a card has settled (a moment after its release): the card is activated.
++    ClickCommit(u32),
+     /// Copy a card's summary and body to the clipboard.
+     CopyNotification(u32),
+     /// The "Copied!" note of a card goes away.
+@@ -171,6 +183,9 @@
+             notifications_tx: None,
+             hovered_card: None,
+             copied_card: None,
++            pointer: cosmic::iced::Point::new(0.0, 0.0),
++            left_press: None,
++            last_activation: None,
+         };
+         _self.update_icon();
+         (_self, Task::none())
+@@ -203,6 +218,15 @@
+                 cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
+                     cosmic::iced::mouse::Button::Right,
+                 )) => Some(Message::RightPressed),
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonPressed(
++                    cosmic::iced::mouse::Button::Left,
++                )) => Some(Message::LeftPressed),
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::ButtonReleased(
++                    cosmic::iced::mouse::Button::Left,
++                )) => Some(Message::LeftReleased),
++                cosmic::iced::Event::Mouse(cosmic::iced::mouse::Event::CursorMoved {
++                    position,
++                }) => Some(Message::PointerAt(position)),
+                 _ => None,
+             }),
+             subscriptions::dbus::proxy().map(Message::DbusEvent),
+@@ -282,6 +306,34 @@
+             Message::Hover(card) => {
+                 self.hovered_card = card;
+             }
++            Message::LeftPressed => {
++                self.left_press = self.hovered_card.map(|id| (id, self.pointer));
++            }
++            Message::PointerAt(point) => {
++                self.pointer = point;
++            }
++            Message::LeftReleased => {
++                if let Some((id, start)) = self.left_press.take() {
++                    let moved = (self.pointer.x - start.x).hypot(self.pointer.y - start.y);
++                    focus::click_log(&format!(
++                        "bell card {id} released: hovered={:?} moved={moved:.1}px accepted={}",
++                        self.hovered_card,
++                        self.hovered_card == Some(id) && moved <= 10.0
++                    ));
++                    // a click, not a drag (a drag selects text); the close button's click is not one of these
++                    if self.hovered_card == Some(id) && moved <= 10.0 {
++                        return cosmic::task::future(async move {
++                            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
++                            Message::ClickCommit(id)
++                        });
++                    }
++                }
++            }
++            Message::ClickCommit(id) => {
++                if self.cards.iter().any(|list| list.1.iter().any(|n| n.id == id)) {
++                    return self.update(Message::ActivateNotification(id));
++                }
++            }
+             Message::RightPressed => {
+                 if let Some(id) = self.hovered_card {
+                     return self.update(Message::CopyNotification(id));
+@@ -422,6 +474,13 @@
+                 }
+             },
+             Message::ActivateNotification(id) => {
++                // one click reaches here twice (the card's button and the raw click): the second one is dropped
++                if let Some((last, when)) = self.last_activation {
++                    if last == id && when.elapsed() < std::time::Duration::from_secs(1) {
++                        return Task::none();
++                    }
++                }
++                self.last_activation = Some((id, std::time::Instant::now()));
+                 tracing::error!("Received notification action Message");
+                 let Some(notification) = self
+                     .cards

@@ -1132,3 +1132,4 @@ Review: `dist-local/recovery/review.html`
 - 00:15 UTC: owner: remove the card overlay entirely. Patch 0011 (mz14), desktop 1.16 installed (daemon PID 161126). Proposal written: Mesmerize-Handoffs/high/HANDOFF AssCode Queued Owner Messages.md.
 - 00:28 UTC: overlay also in the bell's centre (cosmic-applet-notifications): applets patch 0007 (mz8-3), desktop 1.17 installed; applet restarted (PID 350845).
 - 00:42 UTC: owner's history clicks: built mz9-3 (patch 0008: focus on history click, no dismiss without action), NOT installed; test cards Alpha/Beta/Gamma sent.
+- 00:49 UTC: bell clicks: raw click reading + once-guard (applets patch 0009, mz10-3), desktop 1.18 installed, applet PID 687610. Test cards: Gamma one, Gamma two (same app), Delta one.
