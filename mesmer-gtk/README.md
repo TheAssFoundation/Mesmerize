@@ -26,6 +26,12 @@ glass, which GTK 2 cannot do.
 
 Never set for the whole session: Steam, games, Unreal and everything that is not GTK start without a trace of it.
 
+Browsers (Chromium's family and Firefox's) draw a title bar of their own, but have a setting for the desktop's. `mesmer-gtk scan`
+makes that the default: a file `initial_preferences` beside a Chromium browser, which it reads at a user's first start (a profile
+that exists keeps what it has), and `mesmerize.js` among Firefox's defaults, which also counts for profiles that exist. What the user
+picks in the browser goes over it. A file someone else put there is left alone; a folder name in the skip file (`firefox`,
+`brave-bin`) leaves that browser alone. Browsers from Flatpak are not covered.
+
 Programs it leaves alone: `/usr/share/mesmer-gtk/skip`, and yours in `/etc/mesmer-gtk/skip`.
 
 Tests: `tests/test.py` (made-up system and home).

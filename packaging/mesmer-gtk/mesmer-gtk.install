@@ -1,4 +1,5 @@
 post_remove() {
   # made by `mesmer-gtk scan`
+  [ ! -f /var/lib/mesmer-gtk/browsers ] || xargs -r -d '\n' rm -f -- < /var/lib/mesmer-gtk/browsers
   rm -rf /var/lib/mesmer-gtk
 }

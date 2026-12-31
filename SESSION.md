@@ -1,5 +1,10 @@
 # Mesmerize session log
 
+## 2026-12-31 00:25 EST · BTITLE31: browsers use the desktop's title bar by default (installed, desktop 1.35)
+- mesmer-gtk 0.1.4: `browsers()` in `mesmer-gtk/system/mesmer-gtk`; removal in the install scripts of mesmer-gtk, `scripts/release-arch.py` and `packaging/release/foreign/pack.py`. Unit tests 6 of 6.
+- Tested with real Firefox 162, Chromium 159 and Brave at 1080p and 4K (100 %), plus a user's own choice: `dist-local/browser-title/` (run.sh, driver.sh, review.html).
+- Next: owner looks at Firefox on the real screen; APPBTN31 (the panel's app library button aborts every minute); build mesmer-gtk from source for the next release.
+
 ## 2026-12-30 17:30 UTC · NCLK30: notification left click focuses the sending app; arch-update notice starts the update (nested-tested, not on the live desktop)
 - Done: `packaging/mesmerize-cosmic-notifications/0003-notification-left-click-focus.patch` (on top of 0002), PKGBUILD `1.12.0.mz6`. New code in the cosmic-notifications checkout (`src/focus.rs`: focus through COSMIC's toplevel manager by desktop entry or app name; `src/arch_update.rs`: `gio launch arch-update.desktop`, once; `src/app.rs`: raw left press and release, 4 px click limit, activation guard, 30 ms settle so the close button's dismissal wins).
 - Found: a left click on the notice's body text did nothing because the selectable text (NOTIF29) captured the press; a click on empty card space worked; window listing needed a short wait (first try listed 0 windows).

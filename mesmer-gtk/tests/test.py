@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """The scan on a small made-up system, the D-Bus clean-up and Flatpak parts on a made-up home, and the launcher. Nothing real is touched."""
-import contextlib, importlib.machinery, importlib.util, io, os, pathlib, shutil, subprocess, tempfile, textwrap, unittest
+import contextlib, importlib.machinery, importlib.util, io, json, os, pathlib, shutil, subprocess, tempfile, textwrap, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="mesmer-gtk-"))
@@ -127,6 +127,41 @@ class Tests(unittest.TestCase):
         self.assertTrue((over / "org.a.One").exists())
         t.switch(False, [])
         self.assertFalse((over / "org.a.One").exists())
+
+    def test_browsers(self):
+        t = tool()
+        brave, chrome, electron, fox = (ROOT / p for p in ("opt/brave-bin", "opt/google/chrome", "usr/lib/electron", "usr/lib/firefox"))
+        for folder in (brave, chrome, electron):
+            put(folder / "icudtl.dat", "")
+        put(fox / "browser/omni.ja", "")
+        put(fox / "browser/defaults/preferences/vendor.js", "theirs")
+        put(chrome / "initial_preferences", "someone else's")
+        (ROOT / "usr/lib64").symlink_to("lib")
+        ours = [brave / "initial_preferences", fox / "browser/defaults/preferences/mesmerize.js"]
+        t.scan()
+        # 0.1.3 wrote one file down twice
+        with (ROOT / "var/lib/mesmer-gtk/browsers").open("a") as f:
+            f.write(f"{ROOT}/usr/lib64/firefox/browser/defaults/preferences/mesmerize.js\n")
+        t.scan()
+        self.assertIs(json.loads(ours[0].read_text())["browser"]["custom_chrome_frame"], False)
+        self.assertIn('pref("browser.tabs.inTitlebar", 0);', ours[1].read_text())
+        self.assertEqual((chrome / "initial_preferences").read_text(), "someone else's")
+        self.assertFalse((electron / "initial_preferences").exists())
+        self.assertEqual((ROOT / "var/lib/mesmer-gtk/browsers").read_text(), "".join(f"{p}\n" for p in ours))
+        put(ROOT / "etc/mesmer-gtk/skip", "firefox\n")
+        t.scan()
+        self.assertEqual([p.name for p in ours[1].parent.iterdir()], ["vendor.js"])
+        (ROOT / "etc/mesmer-gtk/skip").unlink()
+        t.scan()
+        self.assertTrue(ours[1].exists())
+        # both uninstalled: the package manager takes its own files only
+        for path in (brave / "icudtl.dat", fox / "browser/omni.ja", fox / "browser/defaults/preferences/vendor.js"):
+            path.unlink()
+        t.scan()
+        self.assertFalse(brave.exists() or fox.exists())
+        self.assertTrue((ROOT / "usr/lib").exists())
+        shutil.rmtree(chrome.parent)
+        (ROOT / "usr/lib64").unlink()
 
     def test_gtk2_colours(self):
         t, out = tool(), io.StringIO()

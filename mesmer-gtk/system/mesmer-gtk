@@ -11,7 +11,7 @@
 """
 import configparser, functools, mmap, os, pathlib, re, shutil, struct, subprocess, sys
 
-ROOT = pathlib.Path(os.environ.get("MESMER_GTK_ROOT", "/"))  # for the tests
+ROOT = pathlib.Path(os.environ.get("MESMER_GTK_ROOT", "/")).resolve()  # for the tests
 LIB = "/opt/mesmer-gtk"  # a copy of /usr/lib/mesmer-gtk/*.so: Flatpaks cannot see /usr
 LAUNCH = "/usr/lib/mesmer-gtk/launch"
 STATE = ROOT / "var/lib/mesmer-gtk"
@@ -23,6 +23,13 @@ GTK2 = "libgtk-x11-2.0.so.0"
 COMMON = ("libc.", "libm.", "libgcc", "libstdc++", "libQt", "libKF", "libglib", "libgio", "libgobject", "libcairo", "libpango",
           "libX", "libxcb", "libwayland", "ld-linux", "libav", "libssl", "libcrypto")
 SCRIPT = re.compile(r"""(?m)require_version\(\s*['"](?:Gtk|Adw|Handy)['"]|gi\.repository\s+import\s[^\n]*\bGtk\b|imports\.gi\.(?:Gtk|Adw)|gi://(?:Gtk|Adw)""")
+# Browsers draw a title bar of their own until a setting says otherwise. This is that setting's default, in the place where
+# each browser looks for defaults; what the user picks in the browser goes over it.
+CHROMIUM = ("opt/brave*", "opt/brave.com/*", "opt/google/chrome*", "opt/chromium*", "opt/ungoogled-chromium*", "opt/vivaldi*",
+            "opt/microsoft/msedge*", "opt/helium*", "opt/thorium*", "usr/lib/chromium*", "usr/lib64/chromium*")
+CHROMIUM_DEFAULT = '{"browser": {"custom_chrome_frame": false}}\n'  # read once, when a user starts the browser for the first time
+FIREFOX = ("opt/*", "usr/lib/*", "usr/lib64/*")  # and what is built from it: known by its browser/omni.ja
+FIREFOX_DEFAULT = '// Mesmerize: the title bar of the desktop\npref("browser.tabs.inTitlebar", 0);\n'
 VARIABLES = {"LD_PRELOAD": f"{LIB}/libgtk-nocsd.so:{LIB}/libmesmer-gtk.so"}
 
 
@@ -122,6 +129,49 @@ def program_of(entry):
     return None
 
 
+def browsers(skip, before):
+    """Writes the defaults, takes back those of browsers that are gone or skipped, and returns the files that are there now.
+    A file that someone else made is left as it is."""
+    wanted = {}
+    for pattern in CHROMIUM:
+        for folder in ROOT.glob(pattern):
+            if (folder / "icudtl.dat").is_file() and not (folder / "master_preferences").exists():
+                wanted[folder / "initial_preferences"] = folder, CHROMIUM_DEFAULT
+    for pattern in FIREFOX:
+        for folder in ROOT.glob(pattern):
+            if (folder / "browser/omni.ja").is_file():
+                wanted[folder / "browser/defaults/preferences/mesmerize.js"] = folder, FIREFOX_DEFAULT
+    ours = []
+    for path, (folder, text) in sorted(wanted.items()):
+        if folder != folder.resolve() or folder.name in skip:  # a link: /usr/lib64 is /usr/lib on Arch
+            continue
+        try:
+            if path.exists() and path.read_text() != text and str(path) not in before:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o644)
+        except OSError as error:
+            print(f"mesmer-gtk: {path}: {error.strerror}", file=sys.stderr)
+            continue
+        ours.append(str(path))
+    for name in set(before) - set(ours):
+        path = pathlib.Path(name)
+        if str(path.resolve()) in ours:
+            continue
+        path.unlink(missing_ok=True)
+        for folder in path.parents:  # the package manager leaves the folders of a removed browser because of our file
+            if folder in (ROOT, ROOT / "opt", ROOT / "usr/lib", ROOT / "usr/lib64"):
+                break
+            try:
+                folder.rmdir()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                break
+    return ours
+
+
 def scan():
     skip = {name for path in SYSTEM_SKIP for name in lines(path)}
     also = set(lines(ROOT / "usr/share/mesmer-gtk/also"))
@@ -141,6 +191,8 @@ def scan():
                 changed[entry.name] = own
     found |= {name for name in also - skip if (ROOT / "usr/bin" / name).is_file()}
 
+    own_title = browsers(skip, lines(STATE / "browsers"))
+
     new = STATE.with_name("mesmer-gtk.new")
     shutil.rmtree(new, ignore_errors=True)
     (new / "bin").mkdir(parents=True)
@@ -152,6 +204,7 @@ def scan():
         (new / "bin" / name).symlink_to(LAUNCH)
     (new / "programs").write_text("".join(f"{name}\n" for name in sorted(found | two)))
     (new / "gtk2").write_text("".join(f"{name}\n" for name in sorted(two)))
+    (new / "browsers").write_text("".join(f"{name}\n" for name in own_title))
     old = STATE.with_name("mesmer-gtk.old")
     shutil.rmtree(old, ignore_errors=True)
     if STATE.exists():
@@ -159,7 +212,8 @@ def scan():
     new.rename(STATE)
     shutil.rmtree(old, ignore_errors=True)
     print(f"mesmer-gtk: {len(found)} GTK programs get the desktop's title bar and glass"
-          + (f", {len(two)} with GTK 2 its colours" if two else ""))
+          + (f", {len(two)} with GTK 2 its colours" if two else "")
+          + (f", {len(own_title)} browsers its title bar by default" if own_title else ""))
 
 
 def gtk2():
@@ -303,6 +357,8 @@ def status():
         print(f"  {name}{'  (off)' if name in skip else ''}")
     for app in lines(CONF / "flatpaks"):
         print(f"  {app}  (Flatpak)")
+    for name in lines(STATE / "browsers"):
+        print(f"  {name}  (a browser's default: the desktop's title bar)")
 
 
 def main(args):

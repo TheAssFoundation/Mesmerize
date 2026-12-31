@@ -194,7 +194,7 @@
   - `tests/`: `guest.sh` a computer in memory with the real SDDM, `overlay.sh` unpacks packages for it, `drive.py` keys and pictures; scenarios `login.py`, `wrong.py`, `fallback.py`, `plain.py`
 - `packaging/mesmer-login-sddm-theme/`: its package
 - `dist-local/login-scene/`: install, undo, check, evidence page of LOGIN26
-- `mesmer-gtk/`: one title bar, colours and glass for GTK programs and Flatpaks, on and off with `mesmer-gtk`; `tests/`
+- `mesmer-gtk/`: one title bar, colours and glass for GTK programs and Flatpaks, the desktop's title bar as the default of browsers, on and off with `mesmer-gtk`; `tests/`
 - `packaging/mesmerize-cosmic-session/mesmerize-safe-mode`, `mesmerize-safe.desktop`: safe mode for one login; `faces.py`: the 12 included user pictures; `tests/guest-recovery.py`
 - `packaging/mesmerize-update/update-lib/left-alone`: the "Left as it is" list at the end of an update
 - `docs/architecture/compositor-restart.md`: why windows cannot survive a compositor restart yet

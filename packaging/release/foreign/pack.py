@@ -139,7 +139,8 @@ if [ -d /run/systemd/system ]; then systemctl daemon-reload 2> /dev/null || :; f
 '''
 INSTALLED = AFTER + '[ -x /usr/bin/mesmer-gtk ] && /usr/bin/mesmer-gtk scan > /dev/null 2>&1 || :\ncat <<\'EOF\'\n' + NOTE + '\nEOF\n'
 BEFORE_REMOVAL = '# SDDM must not be left with a theme that is gone\n[ -x /usr/bin/mesmer-login ] && /usr/bin/mesmer-login off > /dev/null 2>&1 || :\n'
-REMOVED = AFTER + '''rm -rf /var/lib/mesmer-gtk /var/lib/mesmer-login
+REMOVED = AFTER + '''[ ! -f /var/lib/mesmer-gtk/browsers ] || xargs -r -d '\\n' rm -f -- < /var/lib/mesmer-gtk/browsers
+rm -rf /var/lib/mesmer-gtk /var/lib/mesmer-login
 rm -f /var/lib/mesmerize/fsr/amd_fidelityfx_upscaler_vk.dll /var/lib/mesmerize/fsr/AMD-FidelityFX-SDK-*-license.md
 rmdir /var/lib/mesmerize/fsr /var/lib/mesmerize 2> /dev/null || :
 echo 'Mesmerize is removed. Settings of yours stay in ~/.config/cosmic and ~/.config/mesmerize; delete them if you like.'

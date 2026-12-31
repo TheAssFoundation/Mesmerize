@@ -3,7 +3,7 @@
 # libgtk-nocsd.so is GTK-NoCSD by MorsMortium (GPL-3.0-or-later, https://codeberg.org/MorsMortium/gtk-nocsd) with the patches
 # beside this file. It is this package's own copy: the package gtk-nocsd is neither needed nor in the way.
 pkgname=mesmer-gtk
-pkgver=0.1.2
+pkgver=0.1.4
 pkgrel=1
 pkgdesc='Mesmerize: GTK programs get the title bar and the glass of the desktop'
 arch=('x86_64')

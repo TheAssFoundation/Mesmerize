@@ -144,6 +144,7 @@ post_upgrade() {
 }
 
 post_remove() {
+  [ ! -f /var/lib/mesmer-gtk/browsers ] || xargs -r -d '\\n' rm -f -- < /var/lib/mesmer-gtk/browsers
   rm -rf /var/lib/mesmer-gtk
   # pacman's icon hook leaves its cache file behind in the folders of the icon themes that were ours alone
   for d in /usr/share/icons/Cosmic "/usr/share/icons/Universe - "*; do
