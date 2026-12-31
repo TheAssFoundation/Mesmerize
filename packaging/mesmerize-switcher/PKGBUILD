@@ -1,0 +1,41 @@
+# Mesmerize's Alt+Tab: the open windows as a carousel of live preview cards. See README.md.
+# Own program; parts of it come from Pivot (Sigma Studios, MIT). Written with AI assistance (Claude).
+pkgname=mesmerize-switcher
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Mesmerize's Alt+Tab: the open windows as a carousel of live preview cards"
+arch=(x86_64)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-3.0-only MIT)
+depends=(glibc hicolor-icon-theme libgcc libglvnd mesa wayland)
+makedepends=(cargo)
+options=(!lto)
+
+prepare() {
+  : "${MESMERIZE_REPO:?the Mesmerize checkout}"
+  rm -rf "$srcdir/switcher"
+  mkdir "$srcdir/switcher"
+  cp -r "$MESMERIZE_REPO"/packaging/mesmerize-switcher/{Cargo.toml,Cargo.lock,LICENSE.pivot,README.md,src,mesmerize-switcher.1,mesmerize-switcher.service} "$srcdir/switcher"
+  cd switcher
+  cargo fetch --locked
+}
+
+build() {
+  cd switcher
+  cargo build --release --frozen
+}
+
+check() {
+  cd switcher
+  cargo test --release --frozen
+}
+
+package() {
+  cd switcher
+  install -Dm755 target/release/mesmerize-switcher -t "$pkgdir/usr/bin"
+  install -Dm644 mesmerize-switcher.1 -t "$pkgdir/usr/share/man/man1"
+  install -Dm644 mesmerize-switcher.service -t "$pkgdir/usr/lib/systemd/user"
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../mesmerize-switcher.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/mesmerize-switcher.service"
+  install -Dm644 LICENSE.pivot "$pkgdir/usr/share/licenses/$pkgname/LICENSE.pivot"
+}

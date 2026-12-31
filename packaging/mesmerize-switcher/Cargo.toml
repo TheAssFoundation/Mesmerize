@@ -1,0 +1,28 @@
+[package]
+name = "mesmerize-switcher"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Mesmerize's Alt+Tab: the open windows as a carousel of live preview cards"
+license = "GPL-3.0-only AND MIT"
+repository = "https://github.com/TheAssFoundation/Mesmerize"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-egl = "0.32"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+cosmic-protocols = { version = "0.2", default-features = false, features = ["client"] }
+gbm = { version = "0.18", default-features = false }
+khronos-egl = { version = "6", features = ["static"] }
+glow = "0.16"
+rustix = { version = "1", features = ["fs", "event", "time", "shm", "mm"] }
+cosmic-text = "0.14"
+resvg = "0.45"
+freedesktop-icons = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

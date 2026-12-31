@@ -18,6 +18,7 @@ AMD, FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc. Mesmerize
 |---|---|
 | `auto-fsr/` ([LICENSE](auto-fsr/LICENSE)) | 2026 The Ass Foundation and fsr4-unreal-linux contributors |
 | `extras/gamescope-desktop/` ([LICENSE](extras/gamescope-desktop/LICENSE)) | 2026 Gamescope Desktop contributors |
+| `packaging/mesmerize-switcher/`: following and copying windows, icon lookup, text, from [Pivot](https://github.com/Sigma-studios/pivot) ([LICENSE.pivot](packaging/mesmerize-switcher/LICENSE.pivot)); the rest is GPL-3.0-only | 2026 Sigma Studios |
 
 ## ffx-vk-linux (built into the `mesmerize-auto-fsr` package)
 

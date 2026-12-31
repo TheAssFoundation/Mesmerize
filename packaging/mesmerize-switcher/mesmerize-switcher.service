@@ -1,0 +1,13 @@
+[Unit]
+Description=Mesmerize window switcher (Alt+Tab)
+Documentation=man:mesmerize-switcher(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+# other desktops have a switcher of their own
+ConditionEnvironment=XDG_CURRENT_DESKTOP=COSMIC
+
+[Service]
+ExecStart=/usr/bin/mesmerize-switcher run
+Restart=on-failure
+RestartSec=1
+Slice=session.slice
