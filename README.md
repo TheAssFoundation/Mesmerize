@@ -1,4 +1,6 @@
 
+<p align="center"><img src="packaging/mesmerize-branding/icons/mesmerize-logo.png" width="280" alt="The Mesmerize logo: a four-lobed dish of green frosted glass"></p>
+
 # Mesmerize
 
 **Version:** development snapshot of 24 December 2026 ([milestone](#milestone-24-december-2026)), based on [COSMIC Epoch 

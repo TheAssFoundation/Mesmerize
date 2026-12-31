@@ -7,7 +7,7 @@
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
 pkgver=1.12.0.mz14
-pkgrel=1
+pkgrel=3
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews on hover in the app list)'
 arch=(x86_64)
@@ -35,7 +35,7 @@ source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
 0011-bell-plain-text-and-long-card-expand.patch
 0012-focus-by-name-bell.patch
 0013-bell-group-click-through-and-expand-button.patch
-        rebrand.py assle.svg text-outline.py)
+        rebrand.py mesmerize-logo-panel.svg text-outline.py)
 b2sums=('SKIP'
         '7c4793e8f5b18cd3d780bf8e99082863c54b70c51f51c945f82b75da3b12f98831b19930ebbefc6a8b932dfa198a27398bff6014cd46acaf3884ae0a7af68d4e'
         '39e48e6b773a6442653117101589026c4c9b38e4c24ec5424a8ebbd00106fd4f430adce61476ce72339e0049314b021772802933349a00adfea910a9b21b409c'
@@ -92,8 +92,8 @@ prepare() {
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .
-  # the App Library button is the desktop's start button: it carries the Assle logo
-  cp "$srcdir/assle.svg" cosmic-panel-app-button/data/icons/scalable/apps/com.system76.CosmicPanelAppButton.svg
+  # the App Library button is the desktop's start button: it carries the Mesmerize logo
+  cp "$srcdir/mesmerize-logo-panel.svg" cosmic-panel-app-button/data/icons/scalable/apps/com.system76.CosmicPanelAppButton.svg
   cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
