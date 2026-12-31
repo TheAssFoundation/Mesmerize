@@ -909,6 +909,7 @@ class Crates(Feed):
 
     def do(self, name, what, *rest):
         if what == 'menu':                                   # the Settings button: the crate window, one app's menu open if named
+            subprocess.run(['mesmerize-widgets', 'finish'], capture_output=True, timeout=20)   # edit mode would keep the focus
             launch('crate-app', *(['--settings', rest[0]] if rest and rest[0] in {one['name'] for one in crate_apps()} else []))
             return
         boxed = {one['name']: one for one in crate_apps()}

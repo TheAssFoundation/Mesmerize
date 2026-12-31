@@ -2,12 +2,12 @@
 # The widgets are drawn by a stock eww; the source is widgets/ of the Mesmerize repository.
 pkgname=mesmerize-widgets
 pkgver=0.7.0
-pkgrel=6
+pkgrel=7
 pkgdesc='Mesmerize: desktop widgets you drag, resize and set up with the mouse (drawn by eww)'
 arch=(x86_64)
 url='https://github.com/TheAssFoundation/Mesmerize'
 license=(GPL-3.0-only)
-depends=(eww gtk3 gtk-layer-shell python python-gobject python-cairo gdk-pixbuf2 libnotify systemd wireplumber libpulse)
+depends=(eww adwaita-icon-theme gtk3 gtk-layer-shell python python-gobject python-cairo gdk-pixbuf2 libnotify systemd wireplumber libpulse)
 optdepends=('mesmerize-cosmic-files: "Edit widgets" in the desktop menu'
             'mesmerize-videos: moving wallpapers for the wallpaper widget'
             'noto-fonts: the moon in "Sun and moon"'

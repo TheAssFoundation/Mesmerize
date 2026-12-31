@@ -238,7 +238,9 @@
 (defwindow crates [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "320px" :height "140px" :anchor "top right")
   (card :id id :kind "crates"
-    (label :class "quiet" :wrap true :visible {arraylength(crates[id].apps ?: "[]") == 0} :text "Empty. Its apps are chosen in its settings.")
+    (box :class "drop-hint" :orientation "v" :space-evenly false :halign "center" :valign "center" :visible {arraylength(crates[id].apps ?: "[]") == 0}
+      (box :class "drop-folder")
+      (label :class "quiet" :wrap true :text "Drop a program or a .desktop file here, or use Settings"))
     (box :space-evenly false
       (box :space-evenly true :hexpand true :visible {arraylength(crates[id].apps ?: "[]") > 0}
         (for app in {crates[id].apps ?: "[]"}

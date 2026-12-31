@@ -92,8 +92,10 @@ class Feeds(unittest.TestCase):
 
     def test_crate_settings_button_opens_the_crate_window(self):
         boxed = [{'name': 'a', 'label': 'A', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/a'], 'running': 0}]
-        with mock.patch.object(feeds, 'crate_apps', lambda: boxed), mock.patch.object(feeds, 'launch') as launch:
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed), mock.patch.object(feeds, 'launch') as launch, \
+                mock.patch.object(feeds.subprocess, 'run') as run:
             feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'menu')
+            self.assertEqual(run.call_args.args[0], ['mesmerize-widgets', 'finish'])
             feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'menu', 'a')
             feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'menu', 'not-a-crate-app')
         self.assertEqual([call.args for call in launch.call_args_list],
