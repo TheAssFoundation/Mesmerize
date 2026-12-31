@@ -252,11 +252,10 @@ def run(session):
                 if mute == 1:
                     print(f'eww gave no state (GUI thread: {gui_trace(eww.pid)})', file=sys.stderr, flush=True)
             probe = state_probe(session)
-        if silent == 0 and mute >= WEDGE:
-            print(f'eww gave no state for {WEDGE * BEAT:g} s (GUI thread: {gui_trace(eww.pid)}): starting a fresh eww',
+        if silent == 0 and mute == WEDGE:
+            # the automatic restart is off (owner, 31 Dec: it made the widgets flash every 30 s); this line says it once
+            print(f'eww gave no state for {WEDGE * BEAT:g} s (GUI thread: {gui_trace(eww.pid)}): not restarting it',
                   file=sys.stderr, flush=True)
-            mute, probe = 0, None
-            restart_eww()
         return GLib.SOURCE_CONTINUE
 
     # the system's text made larger or smaller: the widgets follow
