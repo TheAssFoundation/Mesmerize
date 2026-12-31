@@ -1,0 +1,48 @@
+# Mesmer Widgets: the desktop widgets with their engine and edit mode: right-click the desktop, "Edit widgets" (that entry is in
+# mesmerize-cosmic-files). An application of its own since 31 December 2026: https://github.com/TheAssFoundation/mesmer-widgets.
+# The engine is eww, by ElKowar and contributors (MIT), and sits in this package's own folder: an eww of the user's is not touched.
+# Written with AI assistance (Claude).
+pkgname=mesmer-widgets
+pkgver=0.8.0
+pkgrel=1
+pkgdesc='Desktop widgets you drag, resize and set up with the mouse'
+arch=(x86_64)
+url='https://github.com/TheAssFoundation/mesmer-widgets'
+license=(GPL-3.0-only MIT)
+depends=(adwaita-icon-theme gtk3 gtk-layer-shell libdbusmenu-gtk3 gcc-libs glibc python python-gobject python-cairo gdk-pixbuf2 libnotify systemd wireplumber libpulse)
+makedepends=(cargo git)
+checkdepends=(desktop-file-utils)
+optdepends=('mesmerize-cosmic-files: "Edit widgets" in the desktop menu'
+            'mesmerize-crate: programs in a box, for the crates widget'
+            'mesmerize-videos: moving wallpapers for the wallpaper widget'
+            'noto-fonts: the moon in "Sun and moon"'
+            'steam: the recent games')
+provides=("mesmerize-widgets=$pkgver")
+conflicts=(mesmerize-widgets)
+replaces=(mesmerize-widgets mesmerize-eww)
+# a local checkout instead: MESMER_WIDGETS_REPO=file:///path
+_commit=0c0c297568a449be9cb679e3843a9dd71a3ae0e8
+source=("mesmer-widgets::git+${MESMER_WIDGETS_REPO:-$url.git}#commit=$_commit")
+sha256sums=(SKIP)
+
+prepare() {
+  cd mesmer-widgets
+  cargo fetch --locked --manifest-path engine/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+build() {
+  cd mesmer-widgets
+  CARGO_TARGET_DIR=$srcdir/target make CARGOFLAGS=--offline
+}
+check() {
+  cd mesmer-widgets
+  make test
+  desktop-file-validate frontend/net.mesmerize.Widgets.desktop
+}
+package() {
+  cd mesmer-widgets
+  make install DESTDIR="$pkgdir" PREFIX=/usr
+  python3 -m compileall -q -s "$pkgdir" -p / --invalidation-mode unchecked-hash "$pkgdir/usr/lib/mesmer-widgets/mesmer_widgets"
+  # the name until 0.7: the session's process protection, "Edit widgets" in Files, and the service people have enabled
+  ln -s mesmer-widgets "$pkgdir/usr/bin/mesmerize-widgets"
+  ln -s mesmer-widgets.service "$pkgdir/usr/lib/systemd/user/mesmerize-widgets.service"
+}

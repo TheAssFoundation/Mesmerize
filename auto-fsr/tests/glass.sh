@@ -1,6 +1,7 @@
 # What glass over a moving film costs the compositor, for nested.sh: PANES="0 1 4" of SIZE pixels (as on the screen), ON="false true".
 mkdir -p $C/net.mesmerize.Glass/v1; [ -z "${GLASS:-}" ] || cp "$GLASS"/* $C/net.mesmerize.Glass/v1/  # GLASS: a folder of glass settings to use
 [ -z "${SCALE:-}" ] || cosmic-randr mode X11-0 $OUT_W $OUT_H --scale $SCALE; sleep 1
+eww() { /usr/lib/mesmer-widgets/mesmer-engine "$@"; }      # the engine of Mesmer Widgets is eww
 set_ media false; set_ games false; set_ frames false; set_ apps '{}'; comp=$(sed -n 's/^compositor pid \([0-9]*\).*/\1/p' $OUT/run.txt); E=$OUT/eww; mkdir -p $E
 python3 - <<'P'
 import os; e=os.environ; s=float(e.get("SCALE") or 1); w,h=(int(v) for v in e["SIZE"].split("x")); W,H=int(e["OUT_W"]),int(e["OUT_H"]); o=open(e["OUT"]+"/eww/eww.yuck","w")

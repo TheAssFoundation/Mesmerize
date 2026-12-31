@@ -14,7 +14,7 @@ import argparse, json, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Programs of the Mesmerize desktop that show controls to the accessibility bus when they run.
-DEFAULT_TARGETS = ["eww", "asscode-desktop", "mesmerize-widgets"]
+DEFAULT_TARGETS = ["mesmer-engine", "asscode-desktop", "mesmerize-widgets"]
 
 
 def audit(app, wait):
