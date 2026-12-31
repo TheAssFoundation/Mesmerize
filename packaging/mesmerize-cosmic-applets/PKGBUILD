@@ -6,7 +6,7 @@
 #
 # cosmic-applets is by System76 (GPL-3.0-only). The install step is upstream's justfile.
 pkgname=mesmerize-cosmic-applets
-pkgver=1.12.0.mz11
+pkgver=1.12.0.mz12
 pkgrel=3
 epoch=1
 pkgdesc='Panel applets (Mesmerize; from COSMIC applets by System76: window previews on hover in the app list)'
@@ -32,6 +32,7 @@ source=("git+https://github.com/pop-os/cosmic-applets.git#tag=${_tag}"
         0008-notification-center-click-focus.patch
         0009-bell-card-click-raw-and-once.patch
 0010-bell-copy-button-and-group-clear-log.patch
+0011-bell-plain-text-and-long-card-expand.patch
         rebrand.py assle.svg text-outline.py)
 b2sums=('SKIP'
         '7c4793e8f5b18cd3d780bf8e99082863c54b70c51f51c945f82b75da3b12f98831b19930ebbefc6a8b932dfa198a27398bff6014cd46acaf3884ae0a7af68d4e'
@@ -44,6 +45,7 @@ b2sums=('SKIP'
         '1708dd353d4a6f00844119cbd097d8f63793cd552401ee30664f5e3b3d298c9737c894102afbf1005369f016532f0940c42501e17162998239ac74c4b7bc3ab9'
         '71b9339f12bed4c9aaa89f4f8bae507c768d80e835150284ceeedd4a72eea68c18de164bc2c5faebd49f140033acc5838d6da365fbb3dc2b590b383eda74929a'
         '2bf3e858c66ecc87eacff8ea3773f869afd08cb3f45cf9226cac05199012da1dad26ac99449613bc626f2b4226ed6159a4d884324e717fbda4baa2ca603d2fe7'
+        'e8537a750ed0e79897814988bd313a047712ed39215d944a6e32e9a554612880c26643a5a7c7c1e458bfcba40fddb134e57a8db418090f5241ffab0df175405e'
         'SKIP'
         'SKIP'
         'SKIP')
@@ -77,6 +79,8 @@ prepare() {
   git apply ../0009-bell-card-click-raw-and-once.patch
   git apply --check ../0010-bell-copy-button-and-group-clear-log.patch
   git apply ../0010-bell-copy-button-and-group-clear-log.patch
+  git apply --check ../0011-bell-plain-text-and-long-card-expand.patch
+  git apply ../0011-bell-plain-text-and-long-card-expand.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .

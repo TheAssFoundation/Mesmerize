@@ -1,0 +1,160 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -18,7 +18,6 @@
+ use cosmic::iced::runtime::platform_specific::wayland::CornerRadius;
+ use cosmic::iced::runtime::platform_specific::wayland::popup::{SctkPopupSettings, SctkPositioner};
+ use cosmic::iced::widget::{column, mouse_area, row, space};
+-use cosmic::widget::selectable_text;
+ use cosmic::iced::window::Id as SurfaceId;
+ use cosmic::iced::{self, Length, Limits, Subscription, id};
+ use cosmic::surface;
+@@ -97,6 +96,10 @@
+     /// The card being activated: a second activation of it (from the card and from the click on its text) is dropped
+     /// until the card is dismissed.
+     activating: Option<u32>,
++    /// Long cards the owner expanded (31 Dec: a long card shows "…", its expansion the copy button).
++    expanded_cards: Vec<u32>,
++    /// When a card's own button (copy, "…", collapse) was last pressed: that press is not also a card click.
++    button_at: Option<std::time::Instant>,
+ }
+ 
+ /// Most characters of text that a card shows, summary and body together (Mesmerize, 30 Dec: 150).
+@@ -179,6 +182,10 @@
+     ClickCommit(u32),
+     /// Copy a card's summary and body to the clipboard.
+     CopyNotification(u32),
++    /// The copy button of a card was pressed (not a card click).
++    CopyPressed(u32),
++    /// Expand or collapse a long card ("…" / collapse arrow); not a card click.
++    ToggleExpand(u32),
+     /// The "Copied!" note of a card goes away.
+     CopiedFade(u32),
+     Surface(surface::Action<Message>),
+@@ -546,29 +553,54 @@
+                             )
+                             .on_press(Message::Dismissed(n.id))
+                             .class(cosmic::theme::Button::Text);
+-                            // copy button (Mesmerize, 31 Dec): copies the card's summary and body
+-                            let copy_notif = button::custom(
+-                                icon::from_name("edit-copy-symbolic").size(16).symbolic(true),
+-                            )
+-                            .on_press(Message::CopyNotification(n.id))
+-                            .class(cosmic::theme::Button::Text);
+-
+-                            // Text is selectable (drag to highlight); the card's
+-                            // left click still activates the notification.
+-                            // the summary and the body share one limit of CARD_TEXT_MAX characters
++                            // Mesmerize, 31 Dec: the text is plain (nothing on the card takes the press, so a click
++                            // anywhere works). A long card (summary and body over CARD_TEXT_MAX) shows "…" where the
++                            // copy button is; expanded, it shows the whole text and the copy button there.
++                            let expanded = app.expanded_cards.contains(&n.id);
+                             let summary_full = n.summary.lines().next().unwrap_or_default().to_string();
+-                            let summary_text = clip_to(&summary_full, CARD_TEXT_MAX);
+-                            let body_room = CARD_TEXT_MAX.saturating_sub(summary_text.chars().count());
+-                            let summary = selectable_text(summary_text)
+-                            .size(14.0)
+-                            .font(cosmic::font::default())
+-                            .context_menu(false)
+-                            .width(Length::Fill);
+-                            let body = selectable_text(clip_to(&plain_body(&n.body), body_room))
++                            let body_full = plain_body(&n.body);
++                            let long = summary_full.chars().count() + body_full.chars().count() > CARD_TEXT_MAX;
++                            let (summary_shown, body_shown) = if expanded || !long {
++                                (summary_full, body_full)
++                            } else {
++                                // the summary and the body share one limit of CARD_TEXT_MAX characters
++                                let st = clip_to(&summary_full, CARD_TEXT_MAX);
++                                let room = CARD_TEXT_MAX.saturating_sub(st.chars().count());
++                                (st, clip_to(&body_full, room))
++                            };
++                            let summary = cosmic::widget::text(summary_shown)
++                                .size(14.0)
++                                .font(cosmic::font::default())
++                                .width(Length::Fill);
++                            let body = cosmic::widget::text(body_shown)
+                                 .size(12.0)
+                                 .font(cosmic::font::default())
+-                                .context_menu(false)
+                                 .width(Length::Fill);
++                            let copy_btn = button::custom(
++                                icon::from_name("edit-copy-symbolic").size(16).symbolic(true),
++                            )
++                            .on_press(Message::CopyPressed(n.id))
++                            .class(cosmic::theme::Button::Text);
++                            let action: Element<'_, Message> = if long && !expanded {
++                                button::custom(cosmic::widget::text("…").size(16.0))
++                                    .on_press(Message::ToggleExpand(n.id))
++                                    .class(cosmic::theme::Button::Text)
++                                    .into()
++                            } else if long {
++                                row![
++                                    copy_btn,
++                                    button::custom(
++                                        icon::from_name("pan-up-symbolic").size(16).symbolic(true),
++                                    )
++                                    .on_press(Message::ToggleExpand(n.id))
++                                    .class(cosmic::theme::Button::Text)
++                                ]
++                                .spacing(4)
++                                .align_y(Alignment::Center)
++                                .into()
++                            } else {
++                                copy_btn.into()
++                            };
+ 
+                             // the pointer over the WHOLE card is tracked (padding and hint included), so a left
+                             // click anywhere on the card activates it (Mesmerize, 30 Dec: "anywhere on the notification")
+@@ -577,11 +609,11 @@
+                                 app.hovered_card == Some(n.id),
+                                 column!(
+                                     if let Some(icon) = n.notification_icon() {
+-                                        row![icon.size(16), app_name, copy_notif, close_notif]
++                                        row![icon.size(16), app_name, action, close_notif]
+                                             .spacing(8)
+                                             .align_y(Alignment::Center)
+                                     } else {
+-                                        row![app_name, copy_notif, close_notif]
++                                        row![app_name, action, close_notif]
+                                             .spacing(8)
+                                             .align_y(Alignment::Center)
+                                     },
+@@ -896,6 +928,8 @@
+                 hidden: VecDeque::new(),
+                 hovered_card: None,
+                 copied_card: None,
++            expanded_cards: Vec::new(),
++            button_at: None,
+                 pointer: cosmic::iced::Point::new(0.0, 0.0),
+                 left_press: None,
+                 activating: None,
+@@ -964,6 +998,10 @@
+                 }
+             }
+             Message::ClickCommit(id) => {
++                // a press on a card's own button is not a click on the card
++                if self.button_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
++                    return Task::none();
++                }
+                 if self.cards.iter().any(|n| n.id == id) {
+                     return self.update(Message::ActivateNotification(id));
+                 }
+@@ -976,6 +1014,18 @@
+                     return self.update(Message::CopyNotification(id));
+                 }
+             }
++            Message::CopyPressed(id) => {
++                self.button_at = Some(std::time::Instant::now());
++                return self.update(Message::CopyNotification(id));
++            }
++            Message::ToggleExpand(id) => {
++                self.button_at = Some(std::time::Instant::now());
++                if let Some(pos) = self.expanded_cards.iter().position(|e| *e == id) {
++                    self.expanded_cards.remove(pos);
++                } else {
++                    self.expanded_cards.push(id);
++                }
++            }
+             Message::CopyNotification(id) => {
+                 if let Some(n) = self.cards.iter().find(|n| n.id == id) {
+                     let mut text = n.summary.lines().next().unwrap_or_default().to_string();

@@ -1,6 +1,6 @@
 # System76 COSMIC Notifications, with Mesmerize's applet disconnect fix.
 pkgname=mesmerize-cosmic-notifications
-pkgver=1.12.0.mz15
+pkgver=1.12.0.mz16
 pkgrel=1
 epoch=1
 pkgdesc='COSMIC notification daemon with disconnected applet cleanup'
@@ -14,7 +14,7 @@ provides=('cosmic-notifications=1:1.12.0')
 conflicts=(cosmic-notifications)
 options=(!lto)
 _commit=ec04a74d4f68be668d4b4b1e8f6a78ea413e167c
-source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch 0002-notification-copy-and-select.patch 0003-notification-left-click-focus.patch 0004-log-the-daemon-info-lines-without-RUST_LOG.patch 0005-notification-click-anywhere-on-the-card.patch 0006-notification-card-text-150-characters.patch 0007-notification-card-text-total-150-characters.patch 0008-focus-wait-for-every-window-app-id.patch 0009-card-click-log-file.patch 0010-popup-no-invisible-box.patch 0011-card-no-hover-overlay.patch 0012-popup-copy-button.patch text-outline.py)
+source=("git+${url}.git#commit=${_commit}" 0001-prune-disconnected-applets.patch 0002-notification-copy-and-select.patch 0003-notification-left-click-focus.patch 0004-log-the-daemon-info-lines-without-RUST_LOG.patch 0005-notification-click-anywhere-on-the-card.patch 0006-notification-card-text-150-characters.patch 0007-notification-card-text-total-150-characters.patch 0008-focus-wait-for-every-window-app-id.patch 0009-card-click-log-file.patch 0010-popup-no-invisible-box.patch 0011-card-no-hover-overlay.patch 0012-popup-copy-button.patch 0013-popup-plain-text-and-long-card-expand.patch text-outline.py)
 b2sums=('SKIP'
         '8beb6c8aa7a61c5c1e36a3ab720c337b83c4271f5101a15f87ca0b47ae8c54069a2843dec1942af206a3d8f2e5e4d65f455d949f8f547701933c2f06b47aa085'
         '22871714cc0d9aa3c762dd6ada55730bcd68c9ec6354b94c004dfd220c33a89366e8b233f5af74ddef930b0c8c2de7be271a7cfb810c76045e0eb6e113f4401b'
@@ -28,6 +28,7 @@ b2sums=('SKIP'
         '042f48b17c0df20a706ca8438ab303bbe46cbbe5cc0684406708aa302917f3c810db24047454797fd8171ab16019cee7248fe8d7aa33146f1143f7b59c0ea7c2'
         '2f3b796f9fc0414b25178675cefdec230ccecbaa4ffb953b327a0490b429569b2b86a49f5af7721849cbbae79a3c7400f218827b18f764602e367842759c2764'
         'a1dc0ebc536b2d1ff41d01271d81e18d1935df98294b919d18198520dce4881d8b60d81dab1a0145f026e61d4fb7272fd8a7b4617096d019434255ea6c2b3941'
+        'e83295ebbe4d9a54eddc0be1a29e5d17692cb0e84b435c12ec6a1d38cacc2c6182d1c15ca4de5b89f849168ff29184496bdfd836f2a1aeba349b820e725f9650'
         'SKIP')
 prepare() {
   cd cosmic-notifications
@@ -66,6 +67,8 @@ prepare() {
   git apply ../0011-card-no-hover-overlay.patch
   git apply --check ../0012-popup-copy-button.patch
   git apply ../0012-popup-copy-button.patch
+  git apply --check ../0013-popup-plain-text-and-long-card-expand.patch
+  git apply ../0013-popup-plain-text-and-long-card-expand.patch
   cargo fetch --locked
   # outlined system fonts (../mesmerize-iced/text-outline.py patches the renderers cargo just fetched)
   python3 -I "$srcdir/text-outline.py" "${CARGO_HOME:?}/git/checkouts"
