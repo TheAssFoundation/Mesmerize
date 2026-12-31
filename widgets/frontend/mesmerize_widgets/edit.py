@@ -84,6 +84,11 @@ tooltip label { font-size: 18px; }
 """
 
 
+
+def applet(info):
+    """A panel applet (its desktop file says X-CosmicApplet=true): it lives in the panel, so it is not offered as an app."""
+    return hasattr(info, 'get_string') and info.get_string('X-CosmicApplet') == 'true'
+
 def rounded(context, left, top, width, height, radius):
     radius = min(radius, width / 2, height / 2)
     context.new_sub_path()
@@ -577,13 +582,13 @@ class Screen:
             everything = [(one['label'], one['name'], one['icon']) for one in sorted(boxed, key=lambda one: one['label'].lower())]
             for info in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()):
                 path = info.get_filename() if hasattr(info, 'get_filename') else None
-                if info.should_show() and path and info.get_display_name().lower() not in boxed_labels:
+                if info.should_show() and path and not applet(info) and info.get_display_name().lower() not in boxed_labels:
                     everything.append((info.get_display_name(), path, program_icon(info)))
             icons = {name: icon_of(icon) for _title, name, icon in everything}
         else:
             picked = usual_applications() if now is None else list(now)
             everything = [(one.get_display_name(), one.get_id(), program_icon(one))
-                          for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and one.get_id()]
+                          for one in sorted(Gio.AppInfo.get_all(), key=lambda one: one.get_display_name().lower()) if one.should_show() and not applet(one) and one.get_id()]
             icons = {name: icon for _title, name, icon in everything}
         line, found = box(spacing=4), box(spacing=4)
         search = Gtk.Entry(placeholder_text='Type to search', primary_icon_name='system-search-symbolic')

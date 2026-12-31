@@ -889,8 +889,7 @@ def crate_add(path):
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
-CRATE_ICON_PX = {'small': 32, 'medium': 48, 'large': 64}   # the icon size the owner chose
-CRATE_CELL_GAP = 28                                       # room around an icon in its cell, in pixels
+CRATE_CELL_PX = {'small': 84, 'medium': 96, 'large': 116}  # one cell's width: its icon, its name (about 11 letters) and the margins, in pixels
 CRATE_BURGER_PX = 40                                      # the Settings button at the end of the row
 
 
@@ -919,9 +918,9 @@ class Crates(Feed):
             names_on = bool(chosen.get('names', True))
             apps = [{'id': one, 'name': boxed[one]['label'], 'css': picture_css(boxed[one]['icon'] or 'application-x-executable'),
                      'net': boxed[one]['net'] == 'on', 'next': 'off' if boxed[one]['net'] == 'on' else 'on', 'names': names_on}
-                    for one in self.names_of(boxed, chosen)][:8]
-            px = CRATE_ICON_PX.get(chosen.get('icons'), 48)
-            columns = max(1, (widget.w - CRATE_BURGER_PX) // (px + CRATE_CELL_GAP))
+                    for one in self.names_of(boxed, chosen)]          # every app: the widget scrolls to the rest
+            cell = CRATE_CELL_PX.get(chosen.get('icons'), 96)
+            columns = max(1, (widget.w - CRATE_BURGER_PX) // cell)     # as many cells as the width holds; the rest go below
             shown[widget.id] = [apps[at:at + columns] for at in range(0, len(apps), columns)]
         return shown
 

@@ -97,6 +97,16 @@ class Feeds(unittest.TestCase):
             self.assertEqual(shown(apps=['a'], hidden=['new']), ['a'])      # taken off: stays off
             self.assertEqual(shown(hidden=['a']), ['new'])                  # no list yet: all but the hidden ones
 
+    def test_crates_shows_every_app_in_rows_that_fit_the_width(self):
+        # no cap on how many apps: the widget scrolls to the rest; the columns follow the width (the test widget is 300 wide:
+        # (300 - 40) // 84 = 3 cells of the small size per row)
+        boxed = [{'name': f'app{n}', 'label': f'App {n}', 'icon': 'x', 'net': 'off', 'approved': True, 'command': ['/bin/x'], 'running': 0}
+                 for n in range(20)]
+        with mock.patch.object(feeds, 'crate_apps', lambda: boxed):
+            rows = feeds.Crates(Server(self.folder, 'crates', icons='small')).value()['crates-1']
+        self.assertEqual(len(flat(rows)), 20)
+        self.assertEqual([len(row) for row in rows], [3] * 6 + [2])
+
     def test_a_drop_on_the_widget_adds_that_file_to_crate(self):
         with mock.patch.object(feeds, 'crate_add', return_value='mesmerterm') as added:
             feeds.Crates(Server(self.folder, 'crates')).do('crates-1', 'drop', 'file:///usr/share/applications/my%20app.desktop')

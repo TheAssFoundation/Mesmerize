@@ -248,7 +248,8 @@
         (box :class "drop-hint" :orientation "v" :space-evenly false :halign "center" :valign "center" :visible {arraylength(crates[id] ?: "[]") == 0}
           (box :class "drop-folder")
           (label :class "quiet" :wrap true :text "Drop a program or a .desktop file here, or use Settings"))
-        (box :class "crates-grid size-${set[id]?.icons ?: 'medium'}" :orientation "h" :space-evenly false :visible {arraylength(crates[id] ?: "[]") > 0}
+        (scroll :vscroll true :hscroll false :vexpand true :hexpand true :visible {arraylength(crates[id] ?: "[]") > 0}
+         (box :class "crates-grid size-${set[id]?.icons ?: 'medium'}" :orientation "h" :space-evenly false
           (box :orientation "v" :space-evenly false :hexpand true
             (for row in {crates[id] ?: "[]"}
               (box :orientation "h" :space-evenly false :class "row"
@@ -261,7 +262,7 @@
                     (button :class {app.net ? "net net-on" : "net net-off"} :timeout "2s"
                             :tooltip {app.net ? "Internet is on. Click to turn it off; a running app restarts." : "Internet is off. Click to turn it on; a running app restarts."}
                             :onclick "\"$MESMERIZE_WIDGETS_FEED\" do crates ${id} net '${app.id}' ${app.next}"
-                      (label :class "tiny" :text {app.net ? "Internet on" : "Internet off"}))))))))))))
+                      (label :class "tiny" :text {app.net ? "Internet on" : "Internet off"})))))))))))))
 
 (defwindow games [id] :monitor 0 :stacking "bottom" :exclusive false :focusable false
   :geometry (geometry :x "40px" :y "40px" :width "380px" :height "190px" :anchor "top right")
