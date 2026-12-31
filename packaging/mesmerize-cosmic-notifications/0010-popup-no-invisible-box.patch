@@ -1,0 +1,25 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -541,10 +541,10 @@
+                 move |_: &mut CosmicNotifications| settings.clone(),
+                 Some(Box::new(move |app: &CosmicNotifications| {
+                     let Some((_, autosize_id, _)) = app.surface(layer).popups.get(nth) else {
+-                        return space::horizontal().height(300).into();
++                        return space::horizontal().height(1).into();
+                     };
+                     if app.cards_on(layer).count() <= nth {
+-                        return space::horizontal().height(300).into();
++                        return space::horizontal().height(1).into();
+                     }
+ 
+                     let (ids, notif_elems) = app
+@@ -630,7 +630,7 @@
+                     Element::from(
+                         autosize::autosize(card_list, autosize_id.clone())
+                             .min_width(200.)
+-                            .min_height(100.)
++                            .min_height(1.)
+                             .max_width(300.)
+                             .max_height(1920.),
+                     )
