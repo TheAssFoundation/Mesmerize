@@ -1,0 +1,75 @@
+diff --git a/cosmic-applet-notifications/src/lib.rs b/cosmic-applet-notifications/src/lib.rs
+--- a/cosmic-applet-notifications/src/lib.rs
++++ b/cosmic-applet-notifications/src/lib.rs
+@@ -60,6 +60,8 @@
+     left_press: Option<(u32, cosmic::iced::Point)>,
+     /// The last card activated and when: the card's own button and the raw click are one click, not two.
+     last_activation: Option<(u32, std::time::Instant)>,
++    /// When the last card click was accepted (a group clear right after it is ignored).
++    card_clicked_at: Option<std::time::Instant>,
+ }
+ 
+ impl Notifications {
+@@ -186,6 +188,7 @@
+             pointer: cosmic::iced::Point::new(0.0, 0.0),
+             left_press: None,
+             last_activation: None,
++            card_clicked_at: None,
+         };
+         _self.update_icon();
+         (_self, Task::none())
+@@ -322,6 +325,7 @@
+                     ));
+                     // a click, not a drag (a drag selects text); the close button's click is not one of these
+                     if self.hovered_card == Some(id) && moved <= 10.0 {
++                        self.card_clicked_at = Some(std::time::Instant::now());
+                         return cosmic::task::future(async move {
+                             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                             Message::ClickCommit(id)
+@@ -397,6 +401,11 @@
+                 }
+             },
+             Message::ClearAll(Some(app_name)) => {
++                if self.card_clicked_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500)) {
++                    focus::click_log(&format!("group clear of {app_name:?} ignored: a card was clicked just before"));
++                    return Task::none();
++                }
++                focus::click_log(&format!("group clear of {app_name:?} pressed"));
+                 if let Some(pos) = self
+                     .cards
+                     .iter_mut()
+@@ -417,6 +426,7 @@
+                 }
+             }
+             Message::ClearAll(None) => {
++                focus::click_log("clear all pressed");
+                 for n in self.cards.drain(..).flat_map(|n| n.1) {
+                     if let Some(tx) = &self.dbus_sender {
+                         let tx = tx.clone();
+@@ -600,6 +610,12 @@
+                         )
+                         .on_press(Message::Dismissed(n.id))
+                         .class(cosmic::theme::Button::Text);
++                        // copy button (Mesmerize, 31 Dec): copies the card's summary and body
++                        let copy_notif = button::custom(
++                            icon::from_name("edit-copy-symbolic").size(16).symbolic(true),
++                        )
++                        .on_press(Message::CopyNotification(n.id))
++                        .class(cosmic::theme::Button::Text);
+                         (
+                             n.id,
+                             wrap_card(
+@@ -608,11 +624,11 @@
+                                 mouse_area(
+                                 column!(
+                                     if let Some(icon) = n.notification_icon() {
+-                                        row![icon.size(16), app_name, duration_since, close_notif]
++                                        row![icon.size(16), app_name, duration_since, copy_notif, close_notif]
+                                             .spacing(8)
+                                             .align_y(Alignment::Center)
+                                     } else {
+-                                        row![app_name, duration_since, close_notif]
++                                        row![app_name, duration_since, copy_notif, close_notif]
+                                             .spacing(8)
+                                             .align_y(Alignment::Center)
+                                     },

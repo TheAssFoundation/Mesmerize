@@ -1,0 +1,30 @@
+diff --git a/src/app.rs b/src/app.rs
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -546,6 +546,12 @@
+                             )
+                             .on_press(Message::Dismissed(n.id))
+                             .class(cosmic::theme::Button::Text);
++                            // copy button (Mesmerize, 31 Dec): copies the card's summary and body
++                            let copy_notif = button::custom(
++                                icon::from_name("edit-copy-symbolic").size(16).symbolic(true),
++                            )
++                            .on_press(Message::CopyNotification(n.id))
++                            .class(cosmic::theme::Button::Text);
+ 
+                             // Text is selectable (drag to highlight); the card's
+                             // left click still activates the notification.
+@@ -571,11 +577,11 @@
+                                 app.hovered_card == Some(n.id),
+                                 column!(
+                                     if let Some(icon) = n.notification_icon() {
+-                                        row![icon.size(16), app_name, close_notif]
++                                        row![icon.size(16), app_name, copy_notif, close_notif]
+                                             .spacing(8)
+                                             .align_y(Alignment::Center)
+                                     } else {
+-                                        row![app_name, close_notif]
++                                        row![app_name, copy_notif, close_notif]
+                                             .spacing(8)
+                                             .align_y(Alignment::Center)
+                                     },
