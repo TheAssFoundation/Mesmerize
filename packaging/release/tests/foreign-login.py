@@ -39,8 +39,8 @@ try:
     g.check("it is the Mesmerize compositor", g.until("pgrep -u kim -af cosmic-comp; readlink -f /usr/lib/cosmic-hdr/cosmic-comp", "/opt/mesmerize/usr/lib/cosmic-hdr/cosmic-comp", 20))
     time.sleep(25); g.shot("2-first-login")
     g.check("the desktop draws", brightness(g.out / "2-first-login.ppm") > 10)
-    print(g.run("ps -u kim -o pid,etimes,args | grep -E 'cosmic|flux|mesmer|eww' | grep -v grep; " + AS_KIM + "systemctl --user --failed --no-legend"))
-    for name in ("cosmic-panel", "cosmic-settings-daemon", "cosmic-bg|cosmic-ext-flux", "eww"):
+    print(g.run("ps -u kim -o pid,etimes,args | grep -E 'cosmic|flux|mesmer' | grep -v grep; " + AS_KIM + "systemctl --user --failed --no-legend"))
+    for name in ("cosmic-panel", "cosmic-settings-daemon", "cosmic-bg|cosmic-ext-flux", "mesmer-engine"):
         g.check(f"runs: {name}", g.until(f"pgrep -u kim -f '{name}' > /dev/null && echo yes", "yes", 30))
     # AMD's library: not there, the tool says so; fetched from AMD on the user's yes; intact afterwards
     before = g.run("mesmerize-fsr-setup status; echo status=$?")

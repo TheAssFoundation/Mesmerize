@@ -14,7 +14,7 @@ try:
     user = "runuser -u kim -- env XDG_RUNTIME_DIR=/run/user/1000 "
     g.run(user + "systemctl --user start xdg-desktop-portal.service org.freedesktop.impl.portal.desktop.cosmic.service xdg-desktop-portal-gtk.service")
     g.check("the portals run", g.until("pgrep -af xdg-desktop-portal-cosmic", "/usr/lib/xdg", 20)); time.sleep(3)
-    print(g.run("cat /proc/[0-9]*/comm | sort | uniq -c | grep -E 'portal|flux|osd|eww'"))
+    print(g.run("cat /proc/[0-9]*/comm | sort | uniq -c | grep -E 'portal|flux|osd|mesmer-engine'"))
     print(g.run(user + "systemctl --user show cosmic-panel.scope cosmic-ext-flux-daemon.service session.slice -p Id,CPUWeight; systemctl show 'session-*.scope' -p Id,CPUWeight; systemd-inhibit --list --no-pager | cat"))
     g.shot("desktop")
     start = time.monotonic(); before = (g.out / "serial.log").stat().st_size

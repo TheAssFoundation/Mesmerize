@@ -1,10 +1,9 @@
 # Recipes that hold machine code and are compiled again inside each foreign system (Fedora, Ubuntu), in this order.
 # The parts without machine code (artwork, fonts, videos) are taken as built for Arch: they are the same files.
 # name                      settings for this recipe (NAME=value ...)
-mesmerize-eww
 mesmerize-gtk-nocsd
 mesmer-gtk                  MESMERIZE_REPO=/repo
-mesmerize-widgets           MESMERIZE_REPO=/repo
+mesmer-widgets
 mesmerize-auto-fsr
 mesmer-login-sddm-theme     MESMERIZE_REPO=/repo
 mesmerize-clippy-land

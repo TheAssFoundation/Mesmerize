@@ -232,11 +232,11 @@ Since mz10 (2026-12-26):
 - **Settings put back** by group (displays, look, panel, shortcuts), at the next login, into a backup that can be brought back.
 - Windows across a compositor restart: [compositor-restart.md](compositor-restart.md).
 - Session-preserving compositor recovery (investigation not started).
-- **Desktop widgets** (28 December): the 13th protected part, where `mesmerize-widgets` is installed and not in safe mode. Bus name
+- **Desktop widgets** (28 December): the 13th protected part, where [Mesmer Widgets](https://github.com/TheAssFoundation/mesmer-widgets) is installed (`mesmerize-widgets`, the name this part keeps) and not in safe mode. Bus name
   `net.mesmerize.Widgets`; a hang is restarted; 1 GiB memory limit. Its systemd unit asks the ledger first (`ExecCondition`,
-  `mesmerize-widgets protected`) and stays off when cosmic-session has it, so there is one supervisor. It watches its own eww and main
-  loop (the bus library answers pings from another thread, so a ping alone would not notice) and takes eww down with it.
-  Tests: `tests/recovery_session.rs` and `widgets/frontend/tests/desktop/session.sh`, `protect.sh`.
+  `mesmerize-widgets protected`) and stays off when cosmic-session has it, so there is one supervisor. It watches its own engine and main
+  loop (the bus library answers pings from another thread, so a ping alone would not notice) and takes the engine down with it.
+  Tests: `tests/recovery_session.rs` and `frontend/tests/desktop/session.sh`, `protect.sh` of Mesmer Widgets.
 - User services under systemd (Flux, Kron Shuffle, Ass Reconnect): still on their units'
   `Restart=` settings; not yet reviewed against the budget, quarantine and ledger requirements.
 - Resource cost of the supervisor on a real session; notification appearance on the real desktop.

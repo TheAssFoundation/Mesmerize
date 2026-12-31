@@ -3,7 +3,7 @@
 # is the memory limit and the RAM folder, so there is no systemd scope here; on a normal desktop use build-package.sh.
 # For packages that need nothing downloaded and nothing installed for the build. makepkg's settings are not visible in the sandbox:
 # dist-local/tools/makepkg is a copy of /etc/makepkg.conf and /etc/makepkg.conf.d.
-# Usage: scripts/build-package-sandbox.sh mesmerize-widgets
+# Usage: scripts/build-package-sandbox.sh mesmerize-menu
 # Output: dist-local/<name>-<pkgver>-<pkgrel>/ (package + logs); never overwrites.
 set -euo pipefail
 n=${1:?package folder under packaging/}; M=$(cd "$(dirname "$0")/.." && pwd); S=$M/packaging/$n; conf=$M/dist-local/tools/makepkg/makepkg.conf

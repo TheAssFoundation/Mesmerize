@@ -29,7 +29,7 @@ And, naturally, Rust up the butt.
 |---|---|
 | Mesmerize Compositor | Wayland composition, HDR, adaptive synchronization, input handling and display scaling |
 | Mesmer Glass | Unified material and appearance system with experimental optical effects |
-| MesmerWidget | Configurable desktop widgets and composite information panels |
+| [Mesmer Widgets](https://github.com/TheAssFoundation/mesmer-widgets) | Desktop widgets you drag, resize and set up with the mouse; a repository of its own. Its engine is [eww](https://github.com/elkowar/eww) by ElKowar and contributors (MIT) |
 | MesmerTerm | Native terminal experience with improved usability and development workflows |
 | Ingress | Integrated application discovery and launching |
 | Kron Shuffle | Automated live wallpaper management |
@@ -153,7 +153,7 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 | [`mesmerize-lbp6030`](packaging/mesmerize-lbp6030) | 0.1.0 | Open driver for the Canon LBP6030/6040/6018L over USB, built on [lbp6030-printer-app](https://github.com/juliusneu/lbp6030-printer-app) by juliusneu (MIT) |
 
 After every installed build the session is checked with [`scripts/boot-check.sh`](scripts/boot-check.sh) ([method](docs/DEBUGGING.md)).
-Not built yet: an editor for the desktop widgets, an installer.
+Not built yet: an installer.
 
 There is no artificial release deadline. Features will be integrated and published as they become sufficiently coherent, stable and reproducible.
 

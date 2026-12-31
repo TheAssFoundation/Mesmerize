@@ -16,12 +16,10 @@ for old in (OUT / 'pkgs').iterdir(): old.unlink()  # a name taken off the list m
 SWAP = {'cosmic-ext-applet-clippy-land': 'dist-local/mesmerize-clippy-land-2.0.0-3/cosmic-ext-applet-clippy-land-2.0.0-3-x86_64.pkg.tar.zst',
         'gtk-nocsd-git': 'dist-local/mesmerize-gtk-nocsd-r360.5e933b8-1/mesmerize-gtk-nocsd-r360.5e933b8-1-x86_64.pkg.tar.zst',
         'mesmerize-libdisplay-info3': 'dist-local/mesmerize-libdisplay-info3-0.3.0-2/mesmerize-libdisplay-info3-0.3.0-2-x86_64.pkg.tar.zst',
-        'mesmerize-auto-fsr': 'dist-local/mesmerize-auto-fsr-0.5.0-1/mesmerize-auto-fsr-0.5.0-1-x86_64.pkg.tar.zst',
-        'eww': 'dist-local/mesmerize-eww-0.6.0-1/mesmerize-eww-0.6.0-1-x86_64.pkg.tar.zst'}
+        'mesmerize-auto-fsr': 'dist-local/mesmerize-auto-fsr-0.5.0-1/mesmerize-auto-fsr-0.5.0-1-x86_64.pkg.tar.zst'}
 PLAIN_SINCE = time.mktime(time.strptime('2026-12-25 13:34', '%Y-%m-%d %H:%M'))
 DATA_ONLY = {'mesmerize-icon-theme', 'mesmerize-theme-bundles', 'mesmerize-wallpapers'}      # no machine code in them (checked below)
 names = [(l.split()[0], 'optional' in l.split()[1:]) for l in (M / 'packaging/release/desktop.list').read_text().splitlines() if l.strip() and not l.startswith('#')]
-names.append(('eww', False))
 
 
 def sh(*a, **k):
@@ -38,7 +36,7 @@ if os.environ.get('MZ_PARTS'):
 
 def find(n):
     if PARTS:
-        return PARTS.get(n) or PARTS.get({'gtk-nocsd-git': 'mesmerize-gtk-nocsd', 'eww': 'mesmerize-eww'}.get(n))
+        return PARTS.get(n) or PARTS.get({'gtk-nocsd-git': 'mesmerize-gtk-nocsd'}.get(n))
     if n in SWAP:
         return M / SWAP[n] if (M / SWAP[n]).exists() else None
     v = sh('pacman', '-Q', n).stdout.split()[1]
