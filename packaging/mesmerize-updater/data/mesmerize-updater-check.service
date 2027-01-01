@@ -1,0 +1,29 @@
+# Part of Mesmerize. Looks for updates and writes down what kind they are. It may write to its own folder and to pacman's
+# download folder, nothing else: pacman is asked what it would do, in a system it cannot change.
+[Unit]
+Description=Mesmerize Update: look for updates
+Documentation=man:mesmerize-updater(1)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/mesmerize-updater/updaterd check
+StateDirectory=mesmerize-updater
+RuntimeDirectory=mesmerize-updater
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/var/cache/pacman/pkg
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID CAP_KILL
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

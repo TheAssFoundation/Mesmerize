@@ -1,0 +1,11 @@
+# Part of Mesmerize.
+[Unit]
+Description=Mesmerize Update: look for updates at start and every 6 hours
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=6h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,15 @@
+# Part of Mesmerize. Installs the set of updates with this fingerprint, if it is still the one that was checked.
+# Nothing ends it half way: stopping waits until pacman is done, and if its program should die, pacman goes on.
+[Unit]
+Description=Mesmerize Update: install updates
+Documentation=man:mesmerize-updater(1)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/mesmerize-updater/updaterd install %i
+StateDirectory=mesmerize-updater
+RuntimeDirectory=mesmerize-updater
+RuntimeDirectoryPreserve=yes
+KillMode=process
+TimeoutStartSec=infinity
+TimeoutStopSec=45min

@@ -1,17 +1,21 @@
 #!/bin/bash
 # The part of an update that needs root: mirrors, snapshot, packages. Called by mesmerize-update through sudo.
 # Part of Mesmerize. GPL-3.0-only. Written with AI assistance (Claude).
-#   system-upgrade [--verbose] [--mirrors] [--mirrors-only] PACMAN-ARGUMENTS
+#   system-upgrade [--verbose] [--events FILE] [--need-snapshot] [--mirrors] [--mirrors-only] PACMAN-ARGUMENTS
+#     --events FILE     for the update window: see mesmerize-step --help
+#     --need-snapshot   for the update window: change nothing when there is no snapshot to go back to (exit status 3)
 set -uo pipefail
 step=${MESMERIZE_STEP:-/usr/bin/mesmerize-step}      # sudo does not pass this variable on; only the tests set it
 [ -x "${step}" ] || exec pacman "$@"
 list=/etc/pacman.d/mirrorlist
 tried=/var/lib/mesmerize/mirrors-tried
 limit=15
-verbose=() force='' only=''
+verbose=() force='' only='' need=''
 while :; do
   case ${1:-} in
-    --verbose) verbose=(--verbose) ;;
+    --verbose) verbose+=(--verbose) ;;
+    --events) verbose+=(--events "${2:?}"); shift ;;
+    --need-snapshot) need=1 ;;
     --mirrors) force=1 ;;
     --mirrors-only) force=1 only=1 ;;
     *) break ;;
@@ -44,7 +48,7 @@ snapshot() {
   ! pacman -Qq snap-pac > /dev/null 2>&1 || return 0
   "${step}" --protect --usual 15 "${verbose[@]}" 'Taking a snapshot to go back to' -- \
     snapper -c root create -t single --cleanup-algorithm number --description 'before update' ||
-    echo 'The update goes on without a snapshot.'
+    { [ -z "${need}" ] || { echo 'No snapshot: nothing is installed.'; exit 3; }; echo 'The update goes on without a snapshot.'; }
 }
 
 mirrors

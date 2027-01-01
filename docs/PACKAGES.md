@@ -12,6 +12,7 @@ Commands have a man page (`man NAME`) and `--help` where they take options. Pack
 | mesmerize-login-bin | The login screen for SDDM: wallpaper video and glass before you log in. Off until you switch it on. | `mesmer-login` (man page) |
 | mesmerize-boot-safety | Keeps a copy of the boot partition in every snapshot, checks each snapshot would start, keeps the previous kernel and a rescue image. | `mesmerize-boot`, `mesmerize-rescue` (man pages) |
 | mesmerize-update | Updates the system (packages, AUR, Flatpak) with every step visible. | `mesmerize-update`, `mesmerize-step` (man pages) |
+| mesmerize-updater | The window and the panel icon for updates (not in a release yet). | `mesmerize-updater`; `/usr/lib/mesmerize-updater/updaterd decisions` (man page) |
 | mesmerize-lbp6030 | Printer driver for Canon LBP6030/6040/6018L laser printers over USB. | `pdftolbp6030`, a CUPS filter run by CUPS, not by you (man page) |
 | mesmerize-tuning | Settings for plain Arch: compressed swap in RAM, memory and disk behaviour, NTSYNC, file limits, out-of-memory handling, audio priorities. | none (settings only) |
 | mesmerize-desktop-basics | Firewall, disk-health and firmware notifications, the password store for apps, GameMode. | none (background services) |

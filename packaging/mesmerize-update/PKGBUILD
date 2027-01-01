@@ -1,7 +1,7 @@
 # Updates without silent steps: arch-update with a visible line for everything that takes time, and the wrapper every
 # Mesmerize script uses for that. Written for Mesmerize (GPL-3.0-only). arch-update itself is a dependency, unchanged.
 pkgname=mesmerize-update
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Mesmerize: update this computer with every step visible (arch-update with progress lines)'
 arch=('any')

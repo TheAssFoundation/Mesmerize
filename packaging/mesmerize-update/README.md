@@ -7,6 +7,9 @@
     mesmerize-update --verbose   the same with the raw output of every step
     mesmerize-update --mirrors   look for the fastest mirrors first, however recent the list is
 
+For a window with plain words instead of a terminal see [`mesmerize-updater`](../mesmerize-updater). It installs through
+`system-upgrade` of this package and reads `mesmerize-step --events`.
+
 After the next login `arch-update`, its menu entry, its tray icon and the notifications do the same and are called
 "Mesmerize Update": `/etc/profile.d/mesmerize-update.sh` for shells, `/usr/lib/environment.d/60-mesmerize-update.conf` for what
 systemd starts, `/usr/local/share/applications/arch-update*.desktop` in front of the original entries. `tests/tray.py`

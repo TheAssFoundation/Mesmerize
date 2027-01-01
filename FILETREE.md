@@ -100,6 +100,9 @@
 - `packaging/mesmerize-cosmic-comp/`, `packaging/mesmerize-iced/`: patches without a package yet
 - `packaging/mesmerize-cosmic-hdr/wip/`: unfinished work, saved only
 - `packaging/mesmerize-update/`: `mesmerize-step` (one command as one visible line), `mesmerize-update` (arch-update with those lines), `update-lib/` (what arch-update reads instead of its own two files, and the root part), `tests/` (test.py, update.sh, record.py = list silent gaps of any command)
+- `packaging/mesmerize-updater/`: the update window (UPDWIN1). `core/src/`: `pacman.rs` (asks pacman, reads its answers), `judge.rs` (routine, restart, needs you), `news.rs` (Arch News), `state.rs` (records, locks, power cuts), `words.rs` (every sentence), `bin/updaterd.rs` (root: check, install, finish, decisions), `bin/updater-request.rs` (the only door for a user); `window/src/`: window, tray icon, Flatpak and AUR
+- `packaging/mesmerize-updater/data/`: units, polkit actions, menu and autostart entries, the owner's icons, the start mark (`mesmerize-updater.conf`)
+- `packaging/mesmerize-updater/tests/`: `scenarios.py` (real pacman in a folder), `desktop/` (pictures; `tray.sh` the icon), `system/` (virtual machine, power cuts)
 - `scripts/step`: link to `mesmerize-step`; used by every script that can stay silent
 - `scripts/verify-patches.sh`: check every series (offline, `--fetch`, `--apply`, `--record`)
 - `scripts/hdr-source.sh`, `scripts/build-hdr-from-patches.sh`: HDR source and package from the repository alone

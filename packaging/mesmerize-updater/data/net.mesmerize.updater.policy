@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Mesmerize</vendor>
+  <vendor_url>https://github.com/TheAssFoundation/Mesmerize</vendor_url>
+  <!-- Who sits at the computer may look for updates and install what root's own check found in Arch's own sources,
+       without a password. Never anyone else (remote or switched away). What the program accepts: src/bin/updater-request.rs -->
+  <action id="net.mesmerize.updater.check">
+    <description>Look for updates</description>
+    <message>Mesmerize Update looks for updates</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/mesmerize-updater/updater-request</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">check</annotate>
+  </action>
+  <action id="net.mesmerize.updater.install">
+    <description>Install updates</description>
+    <message>Mesmerize Update installs the updates that are ready</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/mesmerize-updater/updater-request</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install</annotate>
+  </action>
+  <action id="net.mesmerize.updater.install-other">
+    <description>Install updates from other sources</description>
+    <message>Some of these updates come from someone other than the makers of this system</message>
+    <defaults><allow_any>auth_admin</allow_any><allow_inactive>auth_admin</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/mesmerize-updater/updater-request</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-other</annotate>
+  </action>
+</policyconfig>

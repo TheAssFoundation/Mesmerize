@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mesmerize Update icon
+Comment=Shows when updates are ready
+Icon=mesmerize-update-none
+Exec=mesmerize-updater --tray
+NoDisplay=true
+Categories=System;

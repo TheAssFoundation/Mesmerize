@@ -1,0 +1,23 @@
+# Part of Mesmerize. The power went during an update: finish it before anyone logs in. A program the desktop needs may be
+# the one that is half there. Needs no network; everything was fetched before the installation began.
+# If something was exchanged that runs since the start, the computer starts once more, still before the login.
+[Unit]
+Description=Mesmerize Update: finish the update that was cut off
+Documentation=man:mesmerize-updater(1)
+ConditionPathExists=/var/lib/mesmerize-updater/running.json
+After=basic.target systemd-tmpfiles-setup.service
+Before=systemd-user-sessions.service display-manager.service mesmerize-updater-check.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/mesmerize-updater/updaterd finish
+StandardOutput=journal+console
+StateDirectory=mesmerize-updater
+RuntimeDirectory=mesmerize-updater
+RuntimeDirectoryPreserve=yes
+KillMode=process
+TimeoutStartSec=45min
+TimeoutStopSec=45min
+
+[Install]
+WantedBy=multi-user.target

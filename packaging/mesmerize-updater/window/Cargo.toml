@@ -1,0 +1,21 @@
+[package]
+name = "mesmerize-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "tokio"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+updater-core = { path = "../core" }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+rev = "3479b2fdd44c91d573628afd28888beefbb62ddc"
+default-features = false
+features = ["winit", "tokio", "a11y", "wayland", "multi-window", "single-instance", "dbus-config"]

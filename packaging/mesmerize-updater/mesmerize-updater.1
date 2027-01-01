@@ -1,0 +1,34 @@
+.\" Part of Mesmerize. GPL-3.0-only.
+.TH MESMERIZE\-UPDATER 1 2027-01-01 "Mesmerize" "User Commands"
+.SH NAME
+mesmerize\-updater \- keep this computer up to date, in a window
+.SH SYNOPSIS
+.B mesmerize\-updater
+.RB [ \-\-tray | \-\-version ]
+.SH DESCRIPTION
+One sentence says how things are, one button does what is next. Everything technical is behind Details.
+.PP
+.B \-\-tray
+shows the icon in the panel. It starts with the desktop.
+.PP
+The window only reads records and asks. Root's units
+.I mesmerize\-updater\-check.service
+(at start and every 6 hours) and
+.I mesmerize\-updater\-install@.service
+do the work, so closing the window does not touch an update. If the power goes during one,
+.I mesmerize\-updater\-finish.service
+finishes it at the next start, before the login, and the computer then starts once more. For updates in a terminal there is
+.BR mesmerize\-update (1).
+.SH FILES
+.TP
+.I /var/lib/mesmerize\-updater
+What was found, how the last updates ended, and their full output (kept for 90 days).
+.SH EXAMPLES
+What was decided about every set of updates, and what was really installed afterwards:
+.PP
+.RS
+/usr/lib/mesmerize\-updater/updaterd decisions
+.RE
+.SH SEE ALSO
+.BR mesmerize\-update (1),
+.BR pacman (8)

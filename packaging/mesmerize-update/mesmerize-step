@@ -20,12 +20,14 @@ A question from the command stops the spinner and is shown together with the out
                      AUR helpers; a script may also start a line itself by printing "mesmerize-step: Label")
   --log FILE         append the output to FILE (default: $MESMERIZE_STEP_LOG, else a new file, which is then named)
   --verbose          show the raw output ($MESMERIZE_VERBOSE=1 does the same)
+  --events FILE      also append one line of JSON to FILE for every line of output, and for an unfinished line the
+                     command waits behind (for the update window; what is printed stays the same)
   --new-log NAME     only print the path of a new log file, for a script that runs several steps
 
 Exit status: that of the command; 128+N if signal N ended it; 124 at the limit; 127 if it could not be started. With
 --stages pacman also 1 when pacman reports success although the boot image or a kernel module failed to build.
 """
-import codecs, encodings.idna, encodings.latin_1, encodings.utf_8, errno, fcntl, os, queue, re, select, signal  # noqa: E401,F401
+import codecs, encodings.idna, encodings.latin_1, encodings.utf_8, errno, fcntl, json, os, queue, re, select, signal  # noqa: E401,F401
 import struct, sys, termios, threading, time  # noqa: E401
 # Everything is imported above, at the start: an update may replace Python while this program is running.
 
@@ -99,7 +101,7 @@ def fail(text):
 
 def options(argv):
     o = dict(usual=30.0, limit=None, on_limit='gave up', protect=False, ok=set(), capture=False, after=0.0, stages=None,
-             log=os.environ.get('MESMERIZE_STEP_LOG') or None, verbose=os.environ.get('MESMERIZE_VERBOSE') == '1')
+             log=os.environ.get('MESMERIZE_STEP_LOG') or None, events=None, verbose=os.environ.get('MESMERIZE_VERBOSE') == '1')
     while argv and argv[0].startswith('--') and argv[0] != '--':
         a = argv.pop(0)
         k = a[2:].replace('-', '_')
@@ -109,7 +111,7 @@ def options(argv):
         if k in ('protect', 'capture', 'verbose'):
             o[k] = True
             continue
-        if not argv or k not in ('usual', 'limit', 'on_limit', 'ok', 'after', 'stages', 'log', 'new_log'):
+        if not argv or k not in ('usual', 'limit', 'on_limit', 'ok', 'after', 'stages', 'log', 'events', 'new_log'):
             fail(f'unknown or incomplete option {a} (see --help)')
         v = argv.pop(0)
         try:
@@ -236,6 +238,8 @@ class Step:
         self.log_path = o['log'] or new_log(label)
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
         self.log = os.open(self.log_path, flags, 0o600)
+        self.events = None if o['events'] is None else os.open(o['events'], flags, 0o600)
+        self.told = b''             # the unfinished line that was already reported
         self.notebook, self.writer = queue.SimpleQueue(), None
         self.stages = STAGES.get(o['stages'], [])
         self.stage = Stage(None, label, o['usual'], protect=o['protect'],
@@ -321,6 +325,10 @@ class Step:
             self.put(f'  {len(lines) - most} more {title} in the log\n')
 
     # ---- what the command prints
+    def event(self, kind, text):
+        if self.events is not None:
+            write(self.events, json.dumps({'event': kind, 'text': text}).encode() + b'\n')
+
     def note(self, text):
         self.notebook.put(text.encode('utf-8', 'replace') + b'\n')
 
@@ -362,6 +370,8 @@ class Step:
     def line(self, raw):
         text = plain(raw)
         now = time.monotonic()
+        self.event('line', text)
+        self.told = b''
         for s in self.stages:
             m = s.pattern.search(text) if self.hooks or not s.hook else None
             if not m:
@@ -720,6 +730,9 @@ class Step:
                 while self.pump(0) and time.monotonic() < until:
                     pass
                 return self.end(status, now)
+            if self.events is not None and self.partial.strip() and self.partial != self.told and now - self.last_out > 0.2:
+                self.told = self.partial
+                self.event('waits', plain(self.partial))
             if self.o['limit'] is not None and not self.stopped_by and now - self.begin > self.o['limit']:
                 self.stopped_by = 'limit'
                 self.send(signal.SIGTERM)

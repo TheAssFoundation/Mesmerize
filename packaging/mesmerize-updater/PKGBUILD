@@ -1,0 +1,59 @@
+# Mesmerize Update, the window: plain words, one button. The terminal version is mesmerize-update, which does the installing
+# for both. Written for Mesmerize (GPL-3.0-only), with AI assistance (Claude).
+pkgname=mesmerize-updater
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Mesmerize Update: keep this computer up to date, in a window with plain words'
+arch=(x86_64)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-3.0-only)
+depends=(curl glibc hicolor-icon-theme libgcc libnotify libxkbcommon 'mesmerize-update>=0.3.0' pacman polkit systemd wayland xdg-utils)
+makedepends=(cargo)
+checkdepends=(fakeroot)
+optdepends=('snapper: a copy to go back to' 'pacman-contrib: old package files are tidied up' 'flatpak: update apps from Flatpak' 'paru: update programs from the AUR')
+options=(!lto !debug)
+_parts=(Cargo.toml Cargo.lock core window data tests mesmerize-updater.1 README.md)
+
+prepare() {
+  rm -rf "$srcdir/updater" "$srcdir/mesmerize-update"; mkdir "$srcdir/updater"
+  cd "$startdir" && cp -r "${_parts[@]}" "$srcdir/updater/"
+  cp -r "${MESMERIZE_REPO:?the Mesmerize checkout}/packaging/mesmerize-update" "$srcdir/"   # the tests run the real one
+  cd "$srcdir/updater"
+  export CARGO_HOME=${CARGO_HOME:-$srcdir/cargo}
+  cargo fetch --locked
+  # outlined system fonts, as every Mesmerize program (../mesmerize-iced/text-outline.py)
+  python3 -I "$MESMERIZE_REPO/packaging/mesmerize-iced/text-outline.py" "$CARGO_HOME/git/checkouts"
+}
+
+build() {
+  cd updater
+  export CARGO_HOME=${CARGO_HOME:-$srcdir/cargo}
+  cargo build --release --frozen --workspace
+}
+
+check() {
+  cd updater
+  export CARGO_HOME=${CARGO_HOME:-$srcdir/cargo}
+  cargo test --release --frozen -p updater-core
+  python3 tests/scenarios.py "${CARGO_TARGET_DIR:-target}/release/updaterd"
+}
+
+package() {
+  cd updater
+  local t=${CARGO_TARGET_DIR:-target}/release u=$pkgdir/usr
+  install -Dm755 "$t/mesmerize-updater" -t "$u/bin"
+  install -Dm755 "$t/updaterd" "$t/updater-request" -t "$u/lib/mesmerize-updater"
+  install -Dm644 data/pacman.conf -t "$u/share/mesmerize-updater"
+  install -Dm644 data/*.service data/*.timer -t "$u/lib/systemd/system"
+  install -Dm644 data/mesmerize-updater.conf -t "$u/lib/tmpfiles.d"
+  install -d "$u/lib/systemd/system/"{timers,multi-user}.target.wants
+  ln -s ../mesmerize-updater-finish.service "$u/lib/systemd/system/multi-user.target.wants/"
+  ln -s ../mesmerize-updater-check.timer "$u/lib/systemd/system/timers.target.wants/"
+  install -Dm644 data/net.mesmerize.updater.policy -t "$u/share/polkit-1/actions"
+  install -Dm644 data/net.mesmerize.Updater.desktop -t "$u/share/applications"
+  install -Dm644 data/mesmerize-updater-tray.desktop -t "$pkgdir/etc/xdg/autostart"
+  install -Dm644 data/icons/mesmerize-update-{none,ready}.svg -t "$u/share/icons/hicolor/scalable/apps"
+  install -Dm644 data/icons/mesmerize-update-{none,ready}-symbolic.svg -t "$u/share/icons/hicolor/symbolic/apps"
+  install -Dm644 mesmerize-updater.1 -t "$u/share/man/man1"
+  install -Dm644 README.md -t "$u/share/doc/$pkgname"
+}

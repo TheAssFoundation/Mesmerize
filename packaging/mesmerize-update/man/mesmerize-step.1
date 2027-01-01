@@ -34,6 +34,10 @@ The command's standard output is data for the caller. It is passed on; the step 
 .BI \-\-after " SECONDS"
 Show nothing at all if the command is done before this.
 .TP
+.BI \-\-events " FILE"
+Also append one line of JSON to FILE for every line of output, and for an unfinished line the command waits behind.
+For the update window. What is printed stays the same.
+.TP
 .BI \-\-stages " NAME"
 Split the command into several lines by what it prints. NAME is
 .BR pacman ,
