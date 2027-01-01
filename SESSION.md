@@ -1,5 +1,11 @@
 # Mesmerize session log
 
+## 2027-01-01 13:10 EST · UPDWIN1: the update window (mesmerize-updater 0.1.0, mesmerize-update 0.3.0 installed)
+- New packaging/mesmerize-updater (own package, not in the desktop package). Steps 1 and 2 of the handoff; nothing installs by itself. The terminal tool prints the same as before.
+- Tests: tests/scenarios.py (runs in the package build), tests/desktop/run.sh (private_net; CLIENT=tray.sh for the icon), tests/system/run.sh PK OUT image cut off clean (desktop command in a capped scope, packages in PK). Builds: updater with build-package-sandbox.sh, mesmerize-update with build-package.sh as a desktop command (its test needs nested bwrap, which the sandbox refuses).
+- Learned: an empty `files` record is right for meta packages; on btrfs a cut without a sync rolls everything back, so a power cut test must sync first; no program starts while glibc is exchanged, so a test needs one that stays loaded; finishing at boot breaks logins without one more restart.
+- Next: 8 Jan `/usr/lib/mesmerize-updater/updaterd decisions` (reminder set), then UPDWIN1-AUTO, -SHUTDOWN, -DEFAULT. Back: dist-local/updater/undo.sh.
+
 ## 2026-12-31 08:32 EST · MWID36: Mesmer Widgets is an application of its own (installed, desktop 1.61, pushed)
 - Source now in ~/Documents/mesmer-widgets = github.com/TheAssFoundation/mesmer-widgets (was eww-edit-mode), tag v0.8.0. widgets/, packaging/mesmerize-eww and packaging/mesmerize-widgets are gone here; packaging/mesmer-widgets pins a commit of the new repository (_commit). To ship a change: commit and push there, set _commit and pkgrel here, build-package-sandbox.sh, desktop-local.sh.
 - Engine by hand: /usr/lib/mesmer-widgets/mesmer-engine -c /usr/share/mesmerize/widgets ping|state (there is no /usr/bin/eww any more).
@@ -1217,3 +1223,9 @@ Review: `dist-local/recovery/review.html`
 - 31 Dec 09:53 EST: desktop 1.64 installed by pkexec: applets mz18-1 = bell ringing icon (patch 0017) + card widget ids unique (patch 0018, the candidate fix for the X crash, not reproduced before, not yet seen working). Running bell is the old process until the panel restarts it. Owner test owed: X on one AssCode card; check the journal for "Downcast on stateless state".
 
 - 31 Dec 09:58 EST: the owner's "failed" test ran on the OLD bell (PID 98340, started 09:45:54, before the install). Restarted the bell by exact PID (TERM); the panel started the installed build as PID 130285 (09:57:37, exe /usr/bin/cosmic-applets, not deleted). Sent three AssCode test cards (09:57:45-50) for an X test: click the X on card 1 only. No "Downcast" panic in the journal since 09:57:30. Owner to check the ringing bell icon and the X result.
+
+- 31 Dec 10:03 EST: focus test sent again (nine apps, one each). Commit eae1eb0a4 (icon 0017, card ids 0018, BACKLOG, SESSION) pushed: origin main = eae1eb0a4 (fast-forward, no force). The owner reports the X test and the ringing icon now pass after the bell restart; the cause is not proven. Logs not cleared (owner is doing that). Left uncommitted, not mine: the other modified and untracked paths (scripts, series.tsv, dist-local, cosmic-* submodule dirs).
+
+- 31 Dec 10:08 EST: daemon mz20-1 (patch 0017: focus starts the app from its desktop entry when no window is open) built in the RAM sandbox, repacked as desktop build-65 and installed by pkexec. The running daemon is still the 08:14 process (it holds the bell history): restart needed to test. Not tested live; the launch path was not run in a nested session.
+
+- 31 Dec 10:34 EST: daemon mz21-1 (patch 0017 corrected: an earlier intermediate patch lacked the app.rs change; never installed) with launch logging, desktop 1.66, daemon restarted by exact PID 155376 -> 791713 (the earlier pgrep -x attempt matched nothing: the name is longer than 15 chars). Nine focus notifications sent 10:34:30. Owner's clicks at 10:26 all ended focus Ok(false) with no launch line.
