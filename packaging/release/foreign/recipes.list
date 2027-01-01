@@ -4,6 +4,7 @@
 mesmerize-gtk-nocsd
 mesmer-gtk                  MESMERIZE_REPO=/repo
 mesmer-widgets
+mesmer-monitor
 mesmerize-auto-fsr
 mesmer-login-sddm-theme     MESMERIZE_REPO=/repo
 mesmerize-clippy-land

@@ -99,7 +99,8 @@ package_mesmerize-desktop-bin() {{
   optdepends=('mesmerize-login-bin: the Mesmerize login screen (your wallpaper video and the glass, before you log in)'
               'mpv: frame generation and FSR for fullscreen video'
               'orca: screen reader'
-              'qt5ct: Qt 5 programs in the desktop colours')
+              'qt5ct: Qt 5 programs in the desktop colours'
+              'zensmu: limits, currents, voltages and memory timings of AMD Ryzen in Mesmer Monitor')
 {arr('provides', prov)}
 {arr('conflicts', conf)}
 {unpack(main)}

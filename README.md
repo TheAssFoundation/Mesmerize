@@ -30,6 +30,7 @@ And, naturally, Rust up the butt.
 | Mesmerize Compositor | Wayland composition, HDR, adaptive synchronization, input handling and display scaling |
 | Mesmer Glass | Unified material and appearance system with experimental optical effects |
 | [Mesmer Widgets](https://github.com/TheAssFoundation/mesmer-widgets) | Desktop widgets you drag, resize and set up with the mouse; a repository of its own. Its engine is [eww](https://github.com/elkowar/eww) by ElKowar and contributors (MIT) |
+| [Mesmer Monitor](https://github.com/TheAssFoundation/mesmer-monitor) | System monitor in the colours of the desktop, with an emergency stop for programs; a repository of its own. Its Programs page is built on [cosmic-monitor](https://github.com/pop-os/cosmic-monitor) by Jeremy Soller, System76 and contributors (GPL-3.0-only) |
 | MesmerTerm | Native terminal experience with improved usability and development workflows |
 | Ingress | Integrated application discovery and launching |
 | Kron Shuffle | Automated live wallpaper management |

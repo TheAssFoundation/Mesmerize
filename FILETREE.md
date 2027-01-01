@@ -215,6 +215,7 @@
 - the desktop widgets are a repository of their own: `~/Documents/mesmer-widgets` (github.com/TheAssFoundation/mesmer-widgets)
 - `scripts/build-package-sandbox.sh`: builds a package in AssCode's RAM sandbox (its makepkg settings: `dist-local/tools/makepkg/`, copied from /etc)
 - `packaging/mesmer-widgets/`: their package, built from that repository; `packaging/mesmerize-cosmic-files/0005-edit-widgets-menu.patch`: "Edit widgets" in the desktop menu
+- `packaging/mesmer-monitor/`: the system monitor's package, built from its own repository (`~/projects/mesmer-monitor`, github.com/TheAssFoundation/mesmer-monitor); takes the place of mesmerize-monitor
 - `dist-local/widget-edit/`: install.sh, undo.sh, review.html, gallery.sh, pictures (`out/`, `media/`), the owner's first patch (`incoming/`)
 - `mesmer-login/tests/reboot.py`: guest scenario: restart the computer from a desktop, read what is logged on the way down
 - `packaging/mesmerize-cosmic-ext-flux/0008-…patch`: wallpaper video converted on the graphics card and shown without a copy (upstream/cosmic-ext-flux daemon/src/card.rs)

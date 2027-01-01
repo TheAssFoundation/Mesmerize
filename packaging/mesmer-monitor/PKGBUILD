@@ -1,0 +1,38 @@
+# Mesmer Monitor: the system monitor in the colours of the desktop. An application of its own (GTK4, libadwaita).
+# Since 0.4.0 it also lists and stops programs, with code from cosmic-monitor (GPL-3.0-only, credited there), and
+# takes the place of mesmerize-monitor.
+# Written with AI assistance (Claude).
+pkgname=mesmer-monitor
+pkgver=0.4.0
+pkgrel=1
+pkgdesc='System monitor in the colours of your desktop: programs, processor, graphics, memory, drives, network and every sensor'
+arch=(x86_64)
+url='https://github.com/TheAssFoundation/mesmer-monitor'
+license=(GPL-3.0-only)
+depends=(glib2 glibc gtk4 graphene hwdata libadwaita libgcc pango polkit)
+makedepends=(cargo git glib2-devel)
+checkdepends=(desktop-file-utils)
+optdepends=('zensmu: limits, currents, voltages and memory timings on AMD Ryzen')
+options=(!lto !debug)
+# a local checkout instead: MESMER_MONITOR_REPO=file:///path
+_commit=d616b5d14f77c8180f0c91b5ac0c3b8698a10235
+source=("mesmer-monitor::git+${MESMER_MONITOR_REPO:-$url.git}#commit=$_commit")
+sha256sums=(SKIP)
+
+prepare() {
+  cd mesmer-monitor
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+build() {
+  cd mesmer-monitor
+  CARGO_TARGET_DIR=$srcdir/target make CARGOFLAGS=--offline
+}
+check() {
+  cd mesmer-monitor
+  CARGO_TARGET_DIR=$srcdir/target make test CARGOFLAGS=--offline
+  desktop-file-validate data/org.mesmerize.Monitor.desktop
+}
+package() {
+  cd mesmer-monitor
+  CARGO_TARGET_DIR=$srcdir/target make install DESTDIR="$pkgdir" PREFIX=/usr
+}

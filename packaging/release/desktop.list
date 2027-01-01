@@ -21,7 +21,6 @@ mesmerize-portal
 mesmerize-osk
 mesmerize-screenshot
 mesmerize-initial-setup
-mesmerize-monitor
 mesmerize-player
 mesmerize-store
 mesmerize-text-editor
@@ -34,6 +33,7 @@ mesmerize-libdisplay-info3
 mesmerize-auto-fsr
 mesmerize-videos
 mesmer-widgets
+mesmer-monitor
 mesmerize-crate
 mesmer-gtk
 cosmic-ext-flux-git
