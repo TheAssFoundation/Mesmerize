@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Backup plans: the one program behind the Backups page (status, run, list, restore).
+
+It reads the same plan files as ~/.local/bin/bup-plans (one .conf per plan in
+~/.config/bup-plans) and the same state files, and never changes a plan.
+"Backed up" comes only from the newest save in the bup repository (its git log),
+never from the timer or an exit code.
+
+  mesmerize-backups status [--json]            every plan: last save, result, hours until next run
+  mesmerize-backups run NAME                   back up one plan now (calls bup-plans --now NAME)
+  mesmerize-backups list NAME [PATH]           list the newest snapshot of a plan (PATH inside its folders)
+  mesmerize-backups restore NAME PATH DEST     copy PATH from the newest snapshot into a NEW folder DEST
+
+Environment (tests and other users): BUP_PLANS_CONF, BUP_PLANS_STATE, BUP_PLANS_BIN.
+"""
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = os.path.expanduser("~")
+CONF_DIR = os.environ.get("BUP_PLANS_CONF", os.path.join(HOME, ".config", "bup-plans"))
+STATE_DIR = os.environ.get("BUP_PLANS_STATE", os.path.join(HOME, ".local", "state", "bup-plans"))
+BUP_PLANS_BIN = os.environ.get("BUP_PLANS_BIN", os.path.join(HOME, ".local", "bin", "bup-plans"))
+
+_ASSIGN = re.compile(r'^([A-Z_]+)=(.*)$')
+
+
+def _parse_value(raw):
+    """Values as bup-plans writes them: plain words, or (a b) for PATHS."""
+    raw = raw.strip()
+    if raw.startswith("(") and raw.endswith(")"):
+        return shlex.split(raw[1:-1])
+    return shlex.split(raw)[0] if raw else ""
+
+
+def load_plans(conf_dir=None):
+    """Read every NAME.conf without running it. Returns a list of dicts, sorted by file name."""
+    conf_dir = conf_dir or CONF_DIR
+    plans = []
+    if not os.path.isdir(conf_dir):
+        return plans
+    for fn in sorted(os.listdir(conf_dir)):
+        if not fn.endswith(".conf"):
+            continue
+        plan = {"name": fn[:-5], "dest": "", "paths": [], "branch": "kup",
+                "hours": 12, "check": 0, "exclude_rx_file": ""}
+        with open(os.path.join(conf_dir, fn), encoding="utf-8") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                m = _ASSIGN.match(line)
+                if not m:
+                    continue
+                key, val = m.group(1), _parse_value(m.group(2))
+                if key == "DEST":
+                    plan["dest"] = val
+                elif key == "PATHS":
+                    plan["paths"] = list(val)
+                elif key == "BRANCH":
+                    plan["branch"] = val
+                elif key == "HOURS":
+                    plan["hours"] = int(val)
+                elif key == "CHECK":
+                    plan["check"] = int(val)
+                elif key == "EXCLUDE_RX_FILE":
+                    plan["exclude_rx_file"] = val
+        plans.append(plan)
+    return plans
+
+
+def _read(path, default=""):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def newest_save(dest, branch):
+    """Epoch seconds of the newest save on the branch, or None. Reads the repository only."""
+    if not dest or not os.path.isdir(os.path.join(dest, "objects")):
+        return None
+    env = dict(os.environ, GIT_DIR=dest)
+    out = subprocess.run(["git", "log", "-1", "--format=%ct", f"refs/heads/{branch}"],
+                         env=env, capture_output=True, text=True)
+    if out.returncode != 0 or not out.stdout.strip():
+        return None
+    return int(out.stdout.strip())
+
+
+def drive_ok(dest):
+    """Same rule as bup-plans: the drive holding DEST is mounted and is not the system disk or /home."""
+    if not dest:
+        return False
+    parent = os.path.dirname(dest.rstrip("/")) or "/"
+    if not os.path.isdir(parent):
+        return False
+    out = subprocess.run(["findmnt", "-T", parent, "-n", "-o", "TARGET"],
+                         capture_output=True, text=True)
+    mount = out.stdout.strip()
+    return bool(mount) and mount not in ("/", "/home")
+
+
+def _ago(seconds):
+    if seconds < 90:
+        return "just now"
+    if seconds < 90 * 60:
+        return f"{round(seconds / 60)} minutes ago"
+    if seconds < 36 * 3600:
+        return f"{round(seconds / 3600)} hours ago"
+    return f"{round(seconds / 86400)} days ago"
+
+
+def status(now=None):
+    """One dict per plan, with the plain-words status the Backups page shows."""
+    now = int(time.time()) if now is None else now
+    rows = []
+    for p in load_plans():
+        name = p["name"]
+        used = 0
+        usage = _read(os.path.join(STATE_DIR, f"{name}.usage"), "0 0").split()
+        if len(usage) == 2 and usage[1].isdigit():
+            used = int(usage[1])
+        counted_h = used / 3600
+        left_h = max(0.0, p["hours"] - counted_h)
+        last = newest_save(p["dest"], p["branch"])
+        result_file = _read(os.path.join(STATE_DIR, f"{name}.result"))
+        if not drive_ok(p["dest"]):
+            text = "Drive not connected"
+        elif result_file.startswith("FAILED") or result_file.startswith("skipped") or \
+                result_file.startswith("no path") or result_file.startswith("settings"):
+            text = f"Failed: {result_file}"
+        elif last is None:
+            text = "Never ran"
+        else:
+            text = "Backed up " + _ago(now - last)
+        rows.append({
+            "name": name,
+            "destination": p["dest"],
+            "branch": p["branch"],
+            "folders": p["paths"],
+            "hours_between_runs": p["hours"],
+            "hours_counted": round(counted_h, 1),
+            "next_run": "after about %s more hours of use" % (round(left_h, 1)) if left_h > 0 else "due now (next timer tick)",
+            "last_save_epoch": last,
+            "last_save": time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else None,
+            "result_file": result_file,
+            "status": text,
+        })
+    return rows
+
+
+def cmd_status(args):
+    rows = status()
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for r in rows:
+            print(f"{r['name']:<18} {r['status']:<28} next: {r['next_run']}")
+    return 0
+
+
+def cmd_run(args):
+    env = dict(os.environ)
+    return subprocess.run([BUP_PLANS_BIN, "--now", args.name], env=env).returncode
+
+
+def _plan(name):
+    for p in load_plans():
+        if p["name"] == name:
+            return p
+    raise SystemExit(f"no plan named {name!r}")
+
+
+def _bup(plan, *argv, capture=True):
+    env = dict(os.environ, BUP_DIR=plan["dest"])
+    return subprocess.run(["bup", *argv], env=env, capture_output=True, text=True) if capture else \
+        subprocess.run(["bup", *argv], env=env)
+
+
+def _snapshot_base(plan):
+    return f"/{plan['branch']}/latest"
+
+
+def cmd_list(args):
+    plan = _plan(args.name)
+    if not drive_ok(plan["dest"]):
+        raise SystemExit("drive not connected")
+    # no PATH: show the plan's first folder in the newest snapshot
+    out = _bup(plan, "ls", _snapshot_base(plan) + _source(plan, args.path or plan["paths"][0]))
+    if out.returncode != 0:
+        raise SystemExit(out.stderr.strip() or "bup ls failed")
+    names = [x for x in out.stdout.splitlines() if x]
+    if args.json:
+        print(json.dumps(names, indent=2))
+    else:
+        print("\n".join(names))
+    return 0
+
+
+def _source(plan, path):
+    """A full source path: absolute paths stay, relative ones start at the plan's first folder."""
+    src = path if path.startswith("/") else os.path.join(plan["paths"][0], path)
+    return os.path.normpath(src)
+
+
+def _inside_folders(plan, src):
+    for p in plan["paths"]:
+        p = p.rstrip("/")
+        if src == p or src.startswith(p + "/"):
+            return True
+    return False
+
+
+def cmd_restore(args):
+    plan = _plan(args.name)
+    if not drive_ok(plan["dest"]):
+        raise SystemExit("drive not connected: nothing restored")
+    src = _source(plan, args.path)
+    if not _inside_folders(plan, src):
+        raise SystemExit(f"{src} is not inside this plan's folders")
+    if os.path.exists(args.dest):
+        raise SystemExit(f"{args.dest} already exists: choose a NEW folder")
+    tmp = tempfile.mkdtemp(prefix="mesmerize-restore.")
+    try:
+        out = _bup(plan, "restore", "-C", tmp, _snapshot_base(plan) + src)
+        if out.returncode != 0:
+            raise SystemExit(out.stderr.strip() or "bup restore failed")
+        item = os.path.join(tmp, os.path.basename(src))
+        if not os.path.exists(item):
+            raise SystemExit("restore produced nothing")
+        os.makedirs(os.path.dirname(os.path.abspath(args.dest)), exist_ok=True)
+        shutil.move(item, args.dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"restored {src} -> {args.dest}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="mesmerize-backups")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("status");  s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_status)
+    r = sub.add_parser("run");     r.add_argument("name"); r.set_defaults(fn=cmd_run)
+    l = sub.add_parser("list");    l.add_argument("name"); l.add_argument("path", nargs="?", default="")
+    l.add_argument("--json", action="store_true"); l.set_defaults(fn=cmd_list)
+    t = sub.add_parser("restore"); t.add_argument("name"); t.add_argument("path"); t.add_argument("dest")
+    t.set_defaults(fn=cmd_restore)
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
