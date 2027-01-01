@@ -44,6 +44,7 @@ Mesmerize prioritizes modern Linux graphics technologies:
 
 - Native Wayland operation.
 - HDR10 display support.
+- FSR 4 and frame generation for fullscreen games and video, run by the desktop itself ([Auto FSR](#auto-fsr)).
 - Variable refresh rate and adaptive synchronization.
 - High-refresh-rate desktop presentation.
 - Consistent fractional scaling.
@@ -53,6 +54,27 @@ Mesmerize prioritizes modern Linux graphics technologies:
 - Animated and video wallpapers.
 
 Development includes real hardware testing, compositor regression testing and investigation of rendering and frame-pacing issues.
+
+## Auto FSR
+
+Pick a resolution below your screen's in a game, and the desktop enlarges the picture with AMD FSR 4 instead of stretching it. The game does not have to support FSR. Switches are in **Settings > Displays > Auto FSR** and are off by default.
+
+- **Games and video, fullscreen only.** The rest of the desktop is drawn at full size.
+- **The resolution you pick is the quality setting.** On a 4K screen 2560x1440 equals FSR's "Quality", 1920x1080 "Performance" and 1280x720 "Ultra Performance".
+- **Frame generation** is a switch of its own, for games that cannot keep up with the screen and for films (24 pictures a second fill 60, 120 or 144). It is made by Mesmerize, not AMD, and works from the finished picture.
+
+| Graphics card | State |
+|---|---|
+| Radeon RX 9000 | tested on an RX 9070 XT |
+| Radeon RX 7000 and 6000 | expected to work, not tested |
+| NVIDIA, Intel Arc, older Radeon | built to work, **not tested on a real card yet** |
+| Integrated graphics | as above; many will be too slow, and Settings then says so |
+
+On an RX 9070 XT it takes about 6 ms of the card for each picture from 1080p to 4K. Other cards take longer. A game with FSR 4 of its own looks better with that.
+
+**Have one of the untested cards? Please try it and [tell us](https://github.com/TheAssFoundation/Mesmerize/issues)** the card, the driver and what the Auto FSR page says.
+
+AMD's library is not part of Mesmerize; `mesmerize-fsr-setup` fetches it from AMD. How it works: [AUTO-FSR.md](auto-fsr/docs/AUTO-FSR.md). Test results: [FINDINGS.md](auto-fsr/docs/FINDINGS.md).
 
 ## Mesmer Glass
 
@@ -145,7 +167,7 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 | `mesmerize-cosmic-files` | 1:1.12.0.mz9 | Buttons for grid, list and sort in the header; deletes the oldest trash for good when a drive has less than 10 % free (Settings > Trash: how much, or off). Text files open in the text editor whatever their name ends in (.bak, .old, none); "Open with" can remember the choice; Live wallpaper menu on the desktop, with how often each video plays; "Copy path" always in the right-click menu; desktop icons no longer crash when the display scale changes |
 | `cosmic-ext-flux-git` ([recipe](packaging/mesmerize-cosmic-ext-flux)) | 3.1.1.r34.cc9897d-11 | Flux video wallpaper: no crash on a display scale change, cross-fade (0.5 s) from the first frame of the new video, drawn per video frame instead of per display refresh; the applet's popup is glass |
 | [`mesmerize-videos`](packaging/mesmerize-videos) | 1.0.0 | Six looping 4K wallpaper videos made for this desktop ([sources](videos)) and Kron Shuffle, which plays each a few times and goes on |
-| [`mesmerize-auto-fsr`](packaging/mesmerize-auto-fsr) | 0.3.0 | FSR 4 and frame generation for fullscreen games, run by the compositor |
+| [`mesmerize-auto-fsr`](packaging/mesmerize-auto-fsr) | 0.5.0 | [FSR 4](#auto-fsr) for fullscreen games and video, and frame generation, run by the compositor |
 | [`mesmer-gtk`](packaging/mesmer-gtk) | 0.1.2 | One title bar, colours and glass for GTK programs |
 | `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz3, 8.3.6.mz1 | Desktop clipboard keys in the terminal; numbered command output |
 | [`mesmerize-update`](packaging/mesmerize-update) | 0.3.0 | Updates with every step visible: arch-update (unchanged) with a line, a spinner and the seconds for everything that takes time; also the wrapper all Mesmerize scripts use |
