@@ -259,5 +259,7 @@ dist-local/crate31/               crate window, crates widget and Brave tests wi
 dist-local/menu31/                         nested-compositor test client scripts, steps, screenshots (shots/), toggle-result.txt
 dist-local/open32/               31 Dec: text files by double click, "always open with", never-stack list, dropped file names (review.html; run.sh + dbl.sh, drop.sh, menu.sh = boxes from the Super menu)
 packaging/mesmerize-cosmic-files/0006-open-text-and-always-with.patch   text files of any ending open in the text editor; "always" box in Open with
+packaging/mesmerize-cosmic-files/0007-view-buttons-and-trash-limit.patch   view and sort buttons in the header; oldest trash deleted when a drive is nearly full (src/trash/trim.rs)
+packaging/mesmerize-cosmic-files/mesmerize-trash.{service,timer}   runs that check every five minutes
 packaging/mesmerize-cosmic-hdr/wip/never-stack/   compositor half of the never-stack list (Settings half: cosmic-settings/0032)
 packaging/mesmerize-crate/data/  Crate Yard's menu entry

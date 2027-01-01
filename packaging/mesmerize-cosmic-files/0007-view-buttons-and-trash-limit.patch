@@ -1,0 +1,789 @@
+diff --git a/i18n/en/cosmic_files.ftl b/i18n/en/cosmic_files.ftl
+index ab76eba..0ef2d4d 100644
+--- a/i18n/en/cosmic_files.ftl
++++ b/i18n/en/cosmic_files.ftl
+@@ -316,6 +316,9 @@ error = Error
+ settings = Settings
+ single-click = Single click to open
+ show-recents = Recents folder in the sidebar
++trash-auto = Delete the oldest trash when a drive is nearly full
++trash-auto-description = For good, oldest first, and only as much as is needed. Each drive is checked every five minutes.
++trash-min-free = Keep this much of each drive free
+ 
+ ### Appearance
+ appearance = Appearance
+diff --git a/src/app.rs b/src/app.rs
+index 3906411..7b2e421 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -110,6 +110,10 @@ static MOUNT_ERROR_TRY_AGAIN_BUTTON_ID: LazyLock<widget::Id> =
+ pub(crate) static REPLACE_BUTTON_ID: LazyLock<widget::Id> =
+     LazyLock::new(|| widget::Id::new("replace-button"));
+ 
++/// The choices for how much of a drive stays free of trash, in percent.
++const TRASH_MIN_FREE: [u8; 7] = [3, 5, 10, 15, 20, 25, 30];
++const TRASH_MIN_FREE_LABELS: &[&str] = &["3 %", "5 %", "10 %", "15 %", "20 %", "25 %", "30 %"];
++
+ #[derive(Clone, Debug)]
+ pub enum Mode {
+     App,
+@@ -459,6 +463,8 @@ pub enum Message {
+     SearchInput(String),
+     SetShowDetails(bool),
+     SetShowRecents(bool),
++    SetTrashAuto(bool),
++    SetTrashMinFree(u8),
+     SetTypeToSearch(TypeToSearch),
+     SystemThemeModeChange,
+     Size(window::Id, Size),
+@@ -2309,6 +2315,23 @@ impl App {
+                     Message::SetTypeToSearch,
+                 ))
+                 .into(),
++            settings::section()
++                .title(fl!("trash"))
++                .add(
++                    settings::item::builder(fl!("trash-auto"))
++                        .description(fl!("trash-auto-description"))
++                        .toggler(self.config.trash_auto, Message::SetTrashAuto),
++                )
++                .add_maybe(self.config.trash_auto.then(|| {
++                    settings::item::builder(fl!("trash-min-free")).control(widget::dropdown(
++                        TRASH_MIN_FREE_LABELS,
++                        TRASH_MIN_FREE
++                            .iter()
++                            .position(|percent| *percent == self.config.trash_min_free),
++                        |index| Message::SetTrashMinFree(TRASH_MIN_FREE[index]),
++                    ))
++                }))
++                .into(),
+             settings::section()
+                 .title(fl!("other"))
+                 .add({
+@@ -4483,6 +4506,14 @@ impl Application for App {
+                 config_set!(show_recents, show_recents);
+                 return self.update_config();
+             }
++            Message::SetTrashAuto(trash_auto) => {
++                config_set!(trash_auto, trash_auto);
++                return self.update_config();
++            }
++            Message::SetTrashMinFree(trash_min_free) => {
++                config_set!(trash_min_free, trash_min_free);
++                return self.update_config();
++            }
+             Message::SetTypeToSearch(type_to_search) => {
+                 config_set!(type_to_search, type_to_search);
+                 return self.update_config();
+@@ -6559,7 +6590,7 @@ impl Application for App {
+     }
+ 
+     fn header_end(&self) -> Vec<Element<'_, Self::Message>> {
+-        let mut elements = Vec::with_capacity(2);
++        let mut elements = Vec::with_capacity(4);
+ 
+         if let Some(term) = self.search_get() {
+             if self.core.is_condensed() {
+@@ -6590,6 +6621,40 @@ impl Application for App {
+             );
+         }
+ 
++        // View and sort for the open tab, as the open and save dialogs have them. Where there is room each view has its
++        // own button.
++        if let Some(tab) = self.tab_model.active_data::<Tab>() {
++            let condensed = self.core.is_condensed();
++            if !condensed {
++                for (view, icon_name, label) in [
++                    (tab::View::Grid, "view-grid-symbolic", fl!("grid-view")),
++                    (tab::View::List, "view-list-symbolic", fl!("list-view")),
++                ] {
++                    elements.push(
++                        widget::tooltip(
++                            widget::button::icon(icon::from_name(icon_name))
++                                .on_press(Message::TabView(None, view))
++                                .padding(8)
++                                .class(if tab.config.view == view {
++                                    theme::Button::Standard
++                                } else {
++                                    theme::Button::Icon
++                                }),
++                            widget::text::body(label),
++                            widget::tooltip::Position::Bottom,
++                        )
++                        .into(),
++                    );
++                }
++            }
++            elements.push(menu::header_menu(
++                tab,
++                &self.key_binds,
++                self.config.show_details,
++                condensed,
++            ));
++        }
++
+         elements
+     }
+ 
+diff --git a/src/config.rs b/src/config.rs
+index 0f6ecba..9023db8 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -210,6 +210,9 @@ pub struct Config {
+     pub show_details: bool,
+     pub show_recents: bool,
+     pub tab: TabConfig,
++    /// Delete the oldest trash of a drive that has less than `trash_min_free` percent of its room left
++    pub trash_auto: bool,
++    pub trash_min_free: u8,
+     pub type_to_search: TypeToSearch,
+ }
+ 
+@@ -274,6 +277,8 @@ impl Default for Config {
+             show_details: false,
+             show_recents: true,
+             tab: TabConfig::default(),
++            trash_auto: true,
++            trash_min_free: 10,
+             type_to_search: TypeToSearch::Recursive,
+         }
+     }
+diff --git a/src/lib.rs b/src/lib.rs
+index 135ca74..d7ee973 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -155,6 +155,12 @@ pub fn desktop() -> Result<(), Box<dyn std::error::Error>> {
+ /// Runs application with these settings
+ #[rustfmt::skip]
+ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
++    // For the timer: no window, no desktop needed.
++    if env::args().nth(1).as_deref() == Some("--trim-trash") {
++        trash::trim::run();
++        return Ok(());
++    }
++
+     let log_format = tracing_subscriber::fmt::format()
+         .pretty()
+         .with_line_number(true)
+diff --git a/src/menu.rs b/src/menu.rs
+index 2669d1b..590d144 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -477,6 +477,17 @@ pub fn dialog_menu(
+     tab: &Tab,
+     key_binds: &HashMap<KeyBind, Action>,
+     show_details: bool,
++) -> Element<'static, Message> {
++    header_menu(tab, key_binds, show_details, true)
++}
++
++/// The view, sort and more buttons of a window that shows files. Without `view_button` the caller shows a button of its
++/// own for each view.
++pub fn header_menu(
++    tab: &Tab,
++    key_binds: &HashMap<KeyBind, Action>,
++    show_details: bool,
++    view_button: bool,
+ ) -> Element<'static, Message> {
+     let (sort_name, sort_direction, _) = tab.sort_options();
+     let sort_item = |label, sort, dir| {
+@@ -498,7 +509,7 @@ pub fn dialog_menu(
+         }
+     }
+ 
+-    MenuBar::new(vec![
++    let mut trees = vec![
+         menu::Tree::with_children(
+             Element::from(
+                 widget::button::icon(widget::icon::from_name(match tab.config.view {
+@@ -611,11 +622,15 @@ pub fn dialog_menu(
+                 ],
+             ),
+         ),
+-    ])
+-    .item_height(ItemHeight::Dynamic(40))
+-    .item_width(ItemWidth::Uniform(360))
+-    .spacing(theme::spacing().space_xxxs.into())
+-    .into()
++    ];
++    if !view_button {
++        trees.remove(0);
++    }
++    MenuBar::new(trees)
++        .item_height(ItemHeight::Dynamic(40))
++        .item_width(ItemWidth::Uniform(360))
++        .spacing(theme::spacing().space_xxxs.into())
++        .into()
+ }
+ 
+ pub fn menu_bar<'a>(
+diff --git a/src/tab.rs b/src/tab.rs
+index b226b39..6e98f81 100644
+--- a/src/tab.rs
++++ b/src/tab.rs
+@@ -548,6 +548,8 @@ pub struct Tab {
+     pub thumb_config: ThumbCfg,
+     pub sort_name: HeadingOptions,
+     pub sort_direction: bool,
++    /// The order of search results, newest first until another is chosen. Never saved.
++    search_sort: (HeadingOptions, bool),
+     pub gallery: bool,
+     pub(crate) parent_item_opt: Option<Box<Item>>,
+     pub(crate) items_opt: Option<Vec<Item>>,
+@@ -655,6 +657,7 @@ impl Tab {
+             thumb_config,
+             sort_name,
+             sort_direction,
++            search_sort: (HeadingOptions::Modified, false),
+             gallery: false,
+             parent_item_opt: None,
+             items_opt: None,
+@@ -2365,6 +2368,8 @@ impl Tab {
+                             self.sort_direction,
+                         ));
+                     }
++                } else {
++                    self.search_sort = (heading_option, dir);
+                 }
+             }
+             Message::TabComplete(path, completions) => {
+@@ -2437,6 +2442,16 @@ impl Tab {
+ 
+                     self.sort_direction = heading_sort;
+                     self.sort_name = heading_option;
++                } else {
++                    let (name, direction) = self.search_sort;
++                    self.search_sort = (
++                        heading_option,
++                        if name == heading_option {
++                            !direction
++                        } else {
++                            heading_option != HeadingOptions::Modified
++                        },
++                    );
+                 }
+             }
+             Message::Drop(Some((to, mut from))) => {
+@@ -2647,7 +2662,7 @@ impl Tab {
+ 
+     pub(crate) const fn sort_options(&self) -> (HeadingOptions, bool, bool) {
+         match self.location {
+-            Location::Search(..) => (HeadingOptions::Modified, false, false),
++            Location::Search(..) => (self.search_sort.0, self.search_sort.1, false),
+             _ => (
+                 self.sort_name,
+                 self.sort_direction,
+@@ -2756,7 +2771,7 @@ impl Tab {
+                             _ => check_reverse(a_time_deleted.cmp(&b_time_deleted), sort_direction),
+                         }
+                     } else {
+-                        check_reverse(b_time_deleted.cmp(&a_time_deleted), sort_direction)
++                        check_reverse(a_time_deleted.cmp(&b_time_deleted), sort_direction)
+                     }
+                 });
+             }
+@@ -5705,4 +5720,39 @@ mod tests {
+         }
+         Ok(())
+     }
++
++    #[test]
++    fn search_results_can_be_sorted_without_saving_it() -> io::Result<()> {
++        use super::{Command, HeadingOptions};
++        let fs = empty_fs()?;
++        for (name, size) in [("b", 3), ("a", 2), ("c", 1)] {
++            fs::write(fs.path().join(name), vec![0; size])?;
++        }
++        let (_fs, mut tab) = tab_click_new(NUM_FILES, NUM_NESTED, NUM_DIRS, NUM_NESTED, NAME_LEN)?;
++        tab.items_opt = Some(scan_path(&fs.path().to_path_buf(), IconSizes::default()));
++        tab.location = Location::Search(
++            crate::location::SearchLocation::Path(fs.path().to_path_buf()),
++            "x".into(),
++            false,
++            std::time::Instant::now(),
++        );
++        let names = |tab: &Tab| -> String {
++            let items = tab.column_sort().unwrap();
++            items.iter().map(|(_, item)| item.name.as_str()).collect()
++        };
++        let mut saved = false;
++        let mut sort = |tab: &mut Tab, message| {
++            let commands = tab.update(message, Modifiers::empty());
++            saved |= commands.iter().any(|c| matches!(c, Command::SetSort(..)));
++        };
++        assert_eq!(tab.sort_options().0, HeadingOptions::Modified);
++        sort(&mut tab, Message::SetSort(HeadingOptions::Name, true));
++        assert_eq!(names(&tab), "abc");
++        sort(&mut tab, Message::ToggleSort(HeadingOptions::Name));
++        assert_eq!(names(&tab), "cba");
++        sort(&mut tab, Message::SetSort(HeadingOptions::Size, true));
++        assert_eq!(names(&tab), "cab");
++        assert!(!saved);
++        Ok(())
++    }
+ }
+diff --git a/src/trash/mod.rs b/src/trash/mod.rs
+index f0656f9..9cf42ca 100644
+--- a/src/trash/mod.rs
++++ b/src/trash/mod.rs
+@@ -5,6 +5,8 @@ use std::path::Path;
+ use crate::config::IconSizes;
+ use crate::item::{Item, SearchItem};
+ 
++pub mod trim;
++
+ #[cfg(feature = "gvfs")]
+ #[path = "gvfs.rs"]
+ mod imp;
+diff --git a/src/trash/trim.rs b/src/trash/trim.rs
+new file mode 100644
+index 0000000..615d944
+--- /dev/null
++++ b/src/trash/trim.rs
+@@ -0,0 +1,446 @@
++// SPDX-License-Identifier: GPL-3.0-only
++//! Keeps some room free on each drive by deleting its oldest trash for good. A user timer runs it
++//! (`cosmic-files --trim-trash`), so it works with no window open. What it deletes is in the journal.
++
++use cosmic::cosmic_config::{self, ConfigGet};
++use jiff::civil::DateTime;
++use rustc_hash::FxHashSet;
++use std::ffi::CString;
++use std::fs::{self, File};
++use std::io;
++use std::os::fd::AsRawFd;
++use std::os::unix::ffi::OsStrExt;
++use std::os::unix::fs::{MetadataExt, PermissionsExt};
++use std::path::{Path, PathBuf};
++
++use crate::app::App;
++use crate::config::{CONFIG_VERSION, Config};
++
++struct Entry {
++    deleted: DateTime,
++    file: PathBuf,
++    info: PathBuf,
++}
++
++/// What is in a trash folder. Items without a readable deletion date are left out: their age is unknown.
++fn entries(trash: &Path) -> Vec<Entry> {
++    let Ok(dir) = fs::read_dir(trash.join("info")) else {
++        return Vec::new();
++    };
++    dir.filter_map(|entry| {
++        let info = entry.ok()?.path();
++        if info.extension()? != "trashinfo" {
++            return None;
++        }
++        let file = trash.join("files").join(info.file_stem()?);
++        fs::symlink_metadata(&file).ok()?;
++        let text = fs::read_to_string(&info).ok()?;
++        let date = text
++            .lines()
++            .find_map(|line| line.strip_prefix("DeletionDate="))?;
++        Some(Entry {
++            deleted: date.trim().parse().ok()?,
++            file,
++            info,
++        })
++    })
++    .collect()
++}
++
++/// Bytes on the drive. Files with several names count once; links are not followed.
++fn size(path: &Path, seen: &mut FxHashSet<(u64, u64)>) -> u64 {
++    let Ok(metadata) = fs::symlink_metadata(path) else {
++        return 0;
++    };
++    if metadata.is_dir() {
++        fs::read_dir(path).map_or(0, |dir| {
++            dir.flatten().map(|entry| size(&entry.path(), seen)).sum()
++        })
++    } else if metadata.nlink() > 1 && !seen.insert((metadata.dev(), metadata.ino())) {
++        0
++    } else {
++        metadata.blocks() * 512
++    }
++}
++
++/// Makes the folders below `path` changeable: a write-protected one keeps its files otherwise.
++fn unlock(path: &Path) {
++    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
++        _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
++        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
++            unlock(&entry.path());
++        }
++    }
++}
++
++fn remove(path: &Path) -> io::Result<()> {
++    if !fs::symlink_metadata(path)?.is_dir() {
++        return fs::remove_file(path);
++    }
++    match fs::remove_dir_all(path) {
++        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
++            unlock(path);
++            fs::remove_dir_all(path)
++        }
++        result => result,
++    }
++}
++
++fn wanted(total: u64, percent: u8) -> u64 {
++    (u128::from(total) * u128::from(percent) / 100) as u64
++}
++
++/// Deletes the oldest items of `trashes`, which share one drive, until `percent` of it is free. Returns their names.
++///
++/// The sizes of the deleted items are added up rather than asking the drive again: btrfs reports freed room late, and
++/// waiting for it would delete too much. Where an item freed less than its size, the next run goes on.
++fn trim(
++    trashes: &[PathBuf],
++    mounts: &[PathBuf],
++    mut free: u64,
++    total: u64,
++    percent: u8,
++) -> Vec<String> {
++    let wanted = wanted(total, percent);
++    let mut gone = Vec::new();
++    if free >= wanted {
++        return gone;
++    }
++    let mut queue: Vec<_> = trashes.iter().flat_map(|trash| entries(trash)).collect();
++    queue.sort_by(|a, b| (a.deleted, &a.file).cmp(&(b.deleted, &b.file)));
++    for entry in queue {
++        if free >= wanted {
++            break;
++        }
++        if mounts.iter().any(|mount| mount.starts_with(&entry.file)) {
++            log::warn!("{} has a drive mounted in it, kept", entry.file.display());
++            continue;
++        }
++        let bytes = size(&entry.file, &mut FxHashSet::default());
++        if let Err(err) = remove(&entry.file) {
++            eprintln!("could not delete {}: {err}", entry.file.display());
++            continue;
++        }
++        if let Err(err) = fs::remove_file(&entry.info) {
++            eprintln!("could not delete {}: {err}", entry.info.display());
++        }
++        free = free.saturating_add(bytes);
++        println!(
++            "deleted from the trash: {} ({}, trashed {})",
++            entry.file.display(),
++            crate::format_size(bytes),
++            entry.deleted
++        );
++        gone.extend(
++            entry
++                .file
++                .file_name()
++                .map(|name| name.to_string_lossy().into_owned()),
++        );
++    }
++    gone
++}
++
++struct Mount {
++    source: String,
++    path: PathBuf,
++    writable: bool,
++}
++
++/// Reads the format of `/proc/mounts`.
++fn parse_mounts(text: &str) -> Vec<Mount> {
++    text.lines()
++        .filter_map(|line| {
++            let mut fields = line.split(' ');
++            let source = fields.next()?.to_string();
++            let path = fields
++                .next()?
++                .replace("\\040", " ")
++                .replace("\\011", "\t")
++                .replace("\\012", "\n")
++                .replace("\\134", "\\");
++            let writable = fields.nth(1)?.split(',').any(|option| option == "rw");
++            Some(Mount {
++                source,
++                path: path.into(),
++                writable,
++            })
++        })
++        .collect()
++}
++
++/// The trash folders each local drive can have, by drive. One drive can be mounted in several places.
++fn drives(mounts: &[Mount], home_trash: &Path, uid: u32) -> Vec<(String, Vec<PathBuf>)> {
++    let home_mount = mounts
++        .iter()
++        .filter(|mount| home_trash.starts_with(&mount.path))
++        .max_by_key(|mount| mount.path.components().count());
++    let mut drives: Vec<(String, Vec<PathBuf>)> = Vec::new();
++    for mount in mounts {
++        if !mount.writable || !mount.source.starts_with("/dev/") {
++            continue;
++        }
++        let index = drives
++            .iter()
++            .position(|(source, _)| *source == mount.source)
++            .unwrap_or_else(|| {
++                let home = home_mount.filter(|home| home.source == mount.source);
++                let trashes = home.map(|_| home_trash.to_path_buf()).into_iter().collect();
++                drives.push((mount.source.clone(), trashes));
++                drives.len() - 1
++            });
++        drives[index].1.extend([
++            mount.path.join(format!(".Trash-{uid}")),
++            mount.path.join(format!(".Trash/{uid}")),
++        ]);
++    }
++    drives
++}
++
++/// Free and total bytes of the drive that holds `path`
++fn room(path: &Path) -> Option<(u64, u64)> {
++    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
++    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
++    // SAFETY: `path` is a C string, and `stat` is only read after the call has filled it.
++    let stat = unsafe {
++        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
++            return None;
++        }
++        stat.assume_init()
++    };
++    let block = stat.f_frsize as u64;
++    Some((stat.f_bavail as u64 * block, stat.f_blocks as u64 * block))
++}
++
++/// The user's settings, or `None` when this is switched off or the settings cannot be read: then nothing is deleted.
++fn percent(config: &cosmic_config::Config) -> Option<u8> {
++    fn or_default<T>(value: Result<T, cosmic_config::Error>, default: T) -> Option<T> {
++        match value {
++            Ok(value) => Some(value),
++            Err(err) if !err.is_err() => Some(default), // never set
++            Err(err) => {
++                eprintln!("the trash settings cannot be read, nothing is deleted: {err}");
++                None
++            }
++        }
++    }
++    let default = Config::default();
++    let auto = or_default(config.get("trash_auto"), default.trash_auto)?;
++    let percent = or_default(config.get("trash_min_free"), default.trash_min_free)?;
++    (auto && (1..=50).contains(&percent)).then_some(percent)
++}
++
++pub fn run() {
++    let Some(percent) =
++        cosmic_config::Config::new(<App as cosmic::Application>::APP_ID, CONFIG_VERSION)
++            .ok()
++            .and_then(|config| percent(&config))
++    else {
++        return;
++    };
++    let Ok(text) = fs::read_to_string("/proc/mounts") else {
++        return;
++    };
++    // SAFETY: getuid always succeeds.
++    let uid = unsafe { libc::getuid() };
++    let home_trash = dirs::data_dir().map(|dir| dir.join("Trash"));
++    let home_trash = home_trash
++        .and_then(|trash| fs::canonicalize(trash).ok())
++        .unwrap_or_default();
++    let mounts = parse_mounts(&text);
++    let places: Vec<_> = mounts.iter().map(|mount| mount.path.clone()).collect();
++    let mut seen = FxHashSet::default();
++    for (_, mut trashes) in drives(&mounts, &home_trash, uid) {
++        // Only the user's own real folders, and each once however often its drive is mounted
++        trashes.retain(|trash| {
++            fs::symlink_metadata(trash).is_ok_and(|metadata| {
++                metadata.is_dir()
++                    && metadata.uid() == uid
++                    && seen.insert((metadata.dev(), metadata.ino()))
++            })
++        });
++        let Some(first) = trashes.first() else {
++            continue;
++        };
++        let low = |(free, total): &(u64, u64)| *free < wanted(*total, percent);
++        if !room(first).is_some_and(|room| low(&room)) {
++            continue;
++        }
++        // Another run may be at it, and what was deleted a moment ago counts only once it is written.
++        let Ok(dir) = File::open(first) else { continue };
++        if dir.try_lock().is_err() {
++            continue;
++        }
++        // SAFETY: the descriptor is open for as long as `dir` lives.
++        unsafe { libc::syncfs(dir.as_raw_fd()) };
++        if let Some((free, total)) = room(first) {
++            trim(&trashes, &places, free, total, percent);
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::{PermissionsExt, symlink};
++
++    const MB: u64 = 1 << 20;
++
++    fn trash() -> (tempfile::TempDir, PathBuf) {
++        let dir = tempfile::tempdir().unwrap();
++        let trash = dir.path().join("Trash");
++        fs::create_dir_all(trash.join("files")).unwrap();
++        fs::create_dir_all(trash.join("info")).unwrap();
++        (dir, trash)
++    }
++
++    fn info(trash: &Path, name: &str, date: &str) {
++        let text = format!("[Trash Info]\nPath=/x/{name}\nDeletionDate={date}\n");
++        fs::write(trash.join("info").join(format!("{name}.trashinfo")), text).unwrap();
++    }
++
++    /// A trashed file of 1 MB
++    fn put(trash: &Path, name: &str, date: &str) {
++        fs::write(trash.join("files").join(name), vec![1; MB as usize]).unwrap();
++        info(trash, name, date);
++    }
++
++    fn left(trash: &Path) -> Vec<String> {
++        let mut names: Vec<_> = fs::read_dir(trash.join("files"))
++            .unwrap()
++            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
++            .collect();
++        names.sort();
++        names
++    }
++
++    #[test]
++    fn oldest_goes_first_and_only_as_much_as_needed() {
++        let (_dir, trash) = trash();
++        put(&trash, "a-new", "2027-01-01T10:00:00");
++        put(&trash, "b-oldest", "2026-12-01T10:00:00");
++        put(&trash, "c-old", "2026-12-02T10:00:00");
++        // 8 of 100 MB free, 10 wanted: two items
++        let gone = trim(&[trash.clone()], &[], 8 * MB, 100 * MB, 10);
++        assert_eq!(gone, ["b-oldest", "c-old"]);
++        assert_eq!(left(&trash), ["a-new"]);
++        assert!(!trash.join("info/b-oldest.trashinfo").exists());
++        assert!(trash.join("info/a-new.trashinfo").exists());
++    }
++
++    #[test]
++    fn unreadable_settings_delete_nothing() {
++        let dir = tempfile::tempdir().unwrap();
++        let config =
++            cosmic_config::Config::with_custom_path("x", 1, dir.path().to_path_buf()).unwrap();
++        assert_eq!(percent(&config), Some(10));
++        let file = |name: &str| dir.path().join("cosmic/x/v1").join(name);
++        fs::create_dir_all(file("")).unwrap();
++        fs::write(file("trash_min_free"), "20").unwrap();
++        assert_eq!(percent(&config), Some(20));
++        fs::write(file("trash_min_free"), "100").unwrap();
++        assert_eq!(percent(&config), None);
++        fs::write(file("trash_min_free"), "20").unwrap();
++        fs::write(file("trash_auto"), "fal").unwrap();
++        assert_eq!(percent(&config), None);
++        fs::write(file("trash_auto"), "false").unwrap();
++        assert_eq!(percent(&config), None);
++    }
++
++    #[test]
++    fn nothing_goes_while_there_is_room() {
++        let (_dir, trash) = trash();
++        put(&trash, "a", "2026-12-01T10:00:00");
++        assert!(trim(&[trash.clone()], &[], 10 * MB, 100 * MB, 10).is_empty());
++        // A drive that reports no size says nothing about its room
++        assert!(trim(&[trash.clone()], &[], 0, 0, 10).is_empty());
++        assert_eq!(left(&trash), ["a"]);
++    }
++
++    #[test]
++    fn two_trashes_of_one_drive_are_one_queue() {
++        let (_one, one) = trash();
++        let (_two, two) = trash();
++        put(&one, "newer", "2026-12-05T10:00:00");
++        put(&two, "older", "2026-12-01T10:00:00");
++        let gone = trim(&[one.clone(), two.clone()], &[], 9 * MB, 100 * MB, 10);
++        assert_eq!(gone, ["older"]);
++        assert_eq!(left(&one), ["newer"]);
++    }
++
++    #[test]
++    fn items_of_unknown_age_stay() {
++        let (_dir, trash) = trash();
++        put(&trash, "bad-date", "yesterday");
++        fs::write(trash.join("files/no-info"), "x").unwrap();
++        assert!(trim(&[trash.clone()], &[], 0, 100 * MB, 10).is_empty());
++        assert_eq!(left(&trash), ["bad-date", "no-info"]);
++    }
++
++    #[test]
++    fn folders_go_whole_but_links_are_not_followed() {
++        let (dir, trash) = trash();
++        let outside = dir.path().join("outside");
++        fs::create_dir(&outside).unwrap();
++        fs::write(outside.join("keep"), "x").unwrap();
++        let folder = trash.join("files/folder");
++        fs::create_dir_all(folder.join("locked")).unwrap();
++        fs::write(folder.join("locked/file"), "x").unwrap();
++        symlink(&outside, folder.join("link")).unwrap();
++        fs::set_permissions(folder.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
++        info(&trash, "folder", "2026-12-01T10:00:00");
++        symlink(&outside, trash.join("files/link")).unwrap();
++        info(&trash, "link", "2026-12-02T10:00:00");
++        assert_eq!(
++            trim(&[trash.clone()], &[], 0, 100 * MB, 10),
++            ["folder", "link"]
++        );
++        assert!(left(&trash).is_empty());
++        assert!(outside.join("keep").exists());
++    }
++
++    #[test]
++    fn a_folder_with_a_drive_mounted_in_it_stays() {
++        let (_dir, trash) = trash();
++        fs::create_dir_all(trash.join("files/folder/disk")).unwrap();
++        info(&trash, "folder", "2026-12-01T10:00:00");
++        let mounts = [trash.join("files/folder/disk")];
++        assert!(trim(&[trash.clone()], &mounts, 0, 100 * MB, 10).is_empty());
++        assert_eq!(left(&trash), ["folder"]);
++    }
++
++    #[test]
++    fn each_drive_has_its_own_trashes() {
++        let mounts = parse_mounts(
++            "/dev/a2 / btrfs rw 0 0\n/dev/a2 /home btrfs rw 0 0\nproc /proc proc rw 0 0\n\
++             /dev/b1 /mnt/my\\040disk ext4 rw 0 0\n/dev/c1 /mnt/cd iso9660 ro,x 0 0\n\
++             host:/x /mnt/net nfs rw 0 0\n",
++        );
++        assert_eq!(mounts.len(), 6);
++        assert_eq!(mounts[3].path, Path::new("/mnt/my disk"));
++        let drives: Vec<_> = drives(&mounts, Path::new("/home/me/.local/share/Trash"), 1000);
++        assert_eq!(
++            drives,
++            [
++                (
++                    "/dev/a2".to_string(),
++                    [
++                        "/home/me/.local/share/Trash",
++                        "/.Trash-1000",
++                        "/.Trash/1000",
++                        "/home/.Trash-1000",
++                        "/home/.Trash/1000"
++                    ]
++                    .map(PathBuf::from)
++                    .to_vec()
++                ),
++                (
++                    "/dev/b1".to_string(),
++                    ["/mnt/my disk/.Trash-1000", "/mnt/my disk/.Trash/1000"]
++                        .map(PathBuf::from)
++                        .to_vec()
++                ),
++            ]
++        );
++    }
++}

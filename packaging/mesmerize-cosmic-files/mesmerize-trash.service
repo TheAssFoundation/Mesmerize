@@ -1,0 +1,9 @@
+[Unit]
+Description=Delete the oldest trash of drives that are nearly full
+# Settings: Mesmerize Files, View, Settings, Trash. What was deleted: journalctl --user -u mesmerize-trash
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/cosmic-files --trim-trash
+Nice=19
+IOSchedulingClass=idle

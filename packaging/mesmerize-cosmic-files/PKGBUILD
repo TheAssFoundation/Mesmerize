@@ -7,10 +7,13 @@
 # A file no program claims (.bak, .old, an unknown ending) opens in the text editor when there is text in it; "Open with"
 # has a checkbox that remembers the program for the type of file.
 # "Copy path" is always in the right-click menu (stock: only while Shift is held); on empty space it copies the open folder.
+# The header has buttons for grid, list, sort and more; search results can be sorted.
+# The oldest trash of a drive with less than 10 % free is deleted for good, oldest first (Settings > Trash: how much, or
+# off); mesmerize-trash.timer runs "cosmic-files --trim-trash" every five minutes.
 #
 # cosmic-files is by System76 (GPL-3.0-only). The install steps mirror the upstream justfile.
 pkgname=mesmerize-cosmic-files
-pkgver=1.12.0.mz8
+pkgver=1.12.0.mz9
 pkgrel=1
 epoch=1
 pkgdesc='File manager (Mesmerize; from COSMIC Files by System76: live wallpaper controls in the desktop menu)'
@@ -34,6 +37,8 @@ source=("git+https://github.com/pop-os/cosmic-files.git#tag=${_tag}"
         0004-live-wallpaper-plays.patch
         0005-edit-widgets-menu.patch
         0006-open-text-and-always-with.patch
+        0007-view-buttons-and-trash-limit.patch
+        mesmerize-trash.service mesmerize-trash.timer
         rebrand.py text-outline.py)
 b2sums=('SKIP'
         'a0963b5b70652e80b64b99ad44be3eaf3edeca1be20f576658f1f3222c2d2014033cd606c9ccb7b3f4201fe856fd70074c0e423683ea6fcf269f439f2229b086'
@@ -41,6 +46,9 @@ b2sums=('SKIP'
         '52b60ef1c73e63c011aa92a7ec8dc3834488b292f98da5cf6fd07d402212fc0baa36e2781afec63d2fd21b67fa3ed9aca1d6966b85eb00f6a4292716ab987b1e'
         '795de3408a6836f08794d6af91c3f5eacc8d5f92652d6d729a63a2a2afd25795279343a5d09e4d9330825b2bcd34764820f2fe2a765e335f87a1b5df67d30120'
         '00b96ae7cd4bbb2dc959b41c557edd59c33f7f1d7584dffc6fa20320a5e529cc7290fedf11590a357a455dd2ee50c41e41dafbc9a0e3b3d740bd3bda6f92b757'
+        'c370ef734b967e42aff476eed9fe6c6b66976746f2d8c3ec7e254af989aab1b0d4a0f4a2e6a87e24d41eada2ce2915650897e479f18874b60b961b1e525816f8'
+        'ede68bc08d419400021578c80e23b9be6f981e1ce087042442feda24a1817a8555e95e2c05bdf2c579dabd4eca20a9a4541be12e9375f0c75fb4ecdebc9faf58'
+        'd496bd2d6cd05586dcd3eb05f14a2c47e10032c11031bb752e80389294742de99735e5ea55f20b5829ea78c7bb714dd2038dc9247ed00ccd0ef44f7004b1a615'
         'SKIP' 'SKIP')
 
 prepare() {
@@ -56,6 +64,8 @@ prepare() {
   git apply ../0005-edit-widgets-menu.patch
   git apply --check ../0006-open-text-and-always-with.patch
   git apply ../0006-open-text-and-always-with.patch
+  git apply --check ../0007-view-buttons-and-trash-limit.patch
+  git apply ../0007-view-buttons-and-trash-limit.patch
   # Mesmerize's name where people read it (see ../mesmerize-branding)
   python3 -I "$srcdir/rebrand.py" .
   python3 -I "$srcdir/rebrand.py" --check .
@@ -73,7 +83,7 @@ build() {
 
 check() {
   cd cosmic-files
-  cargo test --release --frozen --lib -- kron:: widgets:: mime_app:: mime_icon::
+  cargo test --release --frozen --lib -- kron:: widgets:: mime_app:: mime_icon:: trash:: tab::
 }
 
 package() {
@@ -87,6 +97,9 @@ package() {
     "$pkgdir/usr/share/metainfo/com.system76.CosmicFiles.metainfo.xml"
   install -Dm0644 res/com.system76.CosmicFiles.thumbnailer \
     "$pkgdir/usr/share/thumbnailers/com.system76.CosmicFiles.thumbnailer"
+  install -Dm0644 -t "$pkgdir/usr/lib/systemd/user" ../mesmerize-trash.service ../mesmerize-trash.timer
+  install -d "$pkgdir/usr/lib/systemd/user/timers.target.wants"
+  ln -s ../mesmerize-trash.timer "$pkgdir/usr/lib/systemd/user/timers.target.wants/"
   for svg in res/icons/hicolor/*/apps/com.system76.CosmicFiles.svg; do
     install -Dm0644 "$svg" "$pkgdir/usr/share/icons/${svg#res/icons/}"
   done

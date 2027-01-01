@@ -1,5 +1,11 @@
 # Mesmerize session log
 
+## 2027-01-01 14:05 EST · FILES37: view and sort buttons, and a limit for the trash (Files mz9, desktop 1.74)
+- packaging/mesmerize-cosmic-files/0007: header_menu in src/menu.rs (shared with the dialogs), src/trash/trim.rs, two settings (trash_auto, trash_min_free). Timer mesmerize-trash.timer; what it deleted: journalctl --user -u mesmerize-trash.
+- It adds up the sizes of what it deletes and never asks the drive again in the same run: btrfs reports freed room late. Unreadable settings = nothing is deleted.
+- Tests: in the package build (trash::, tab::); the real program on a pretend drive: `unshare -rm`, tmpfs mounted with the source name /dev/pretend, private HOME. Pictures with upstream/cosmic-hdr/packaging/arch-mesmerize/nested-settings-test.sh; its windows show the REAL second drive and its trash: click nothing there.
+- Next: owner's look.
+
 ## 2027-01-01 13:10 EST · UPDWIN1: the update window (mesmerize-updater 0.1.0, mesmerize-update 0.3.0 installed)
 - New packaging/mesmerize-updater (own package, not in the desktop package). Steps 1 and 2 of the handoff; nothing installs by itself. The terminal tool prints the same as before.
 - Tests: tests/scenarios.py (runs in the package build), tests/desktop/run.sh (private_net; CLIENT=tray.sh for the icon), tests/system/run.sh PK OUT image cut off clean (desktop command in a capped scope, packages in PK). Builds: updater with build-package-sandbox.sh, mesmerize-update with build-package.sh as a desktop command (its test needs nested bwrap, which the sandbox refuses).
