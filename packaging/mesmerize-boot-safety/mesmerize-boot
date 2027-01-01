@@ -6,6 +6,7 @@
   mesmerize-boot save               copy the boot partition to /.bootbackup (pacman does this before updates that touch it)
   mesmerize-boot restore [NUMBER]   put the boot partition back, from the last copy or from that snapshot's
   mesmerize-boot stay               you started "Previous kernel" and want to keep it: installs it again as the normal one
+  mesmerize-boot drop               forget the kept "Previous kernel": its files and its menu entry go, nothing else
   mesmerize-boot rescue             build the rescue image again from the running kernel, and write its menu entry
   mesmerize-boot usb [/dev/sdX]     make a rescue USB stick (erases the stick, asks first)
 
@@ -419,6 +420,9 @@ def main():
         finally:  # whatever happens to our own entries, the new kernel gets its copy
             with Lock(): save(True)
         return 0
+    if c == "drop":  # the owner does not want the kept kernel: forget it, then rewrite the menu without its entry
+        with Lock(): drop()
+        entries_write(); print("The kept previous kernel is gone. The menu has no Previous kernel entry now."); return 0
     if c == "forget":  # the package is being removed: only our menu entries go
         with Lock(): base = esp(); write(base + "/limine.conf", without_ours(conf_of(base)))
         return 0
