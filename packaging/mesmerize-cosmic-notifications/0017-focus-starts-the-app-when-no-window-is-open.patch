@@ -1,0 +1,70 @@
+diff --git a/src/app.rs b/src/app.rs
+index 0199f47..b0eb3a1 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1004,7 +1004,10 @@ impl cosmic::Application for CosmicNotifications {
+                         return Task::none();
+                     }
+                     // a left click focuses the window of the app that sent the notification (NCLK30)
+-                    focus::focus_app(n.desktop_entry().unwrap_or(&n.app_name).to_string());
++                    focus::focus_app(
++                        n.desktop_entry().unwrap_or(&n.app_name).to_string(),
++                        n.desktop_entry().map(str::to_string),
++                    );
+                 }
+                 return self.request_activation(id, None);
+             }
+diff --git a/src/focus.rs b/src/focus.rs
+index 4ca2400..9e6d8cc 100644
+--- a/src/focus.rs
++++ b/src/focus.rs
+@@ -54,8 +54,36 @@ pub fn click_log(line: &str) {
+     }
+ }
+ 
++/// Starts the app of a desktop entry (its desktop file id) with `gtk-launch`, as the launcher does. Every outcome is
++/// written to the click log, so a click shows what happened (Mesmerize, 31 Dec).
++fn launch_app(entry: &str) {
++    let entry = entry.trim().strip_suffix(".desktop").unwrap_or(entry.trim());
++    if entry.is_empty() || entry.contains('/') {
++        click_log(&format!("launch skipped: not a desktop entry id {entry:?}"));
++        return;
++    }
++    click_log(&format!("launching {entry:?}: no window of it is open"));
++    match std::process::Command::new("gtk-launch").arg(entry).status() {
++        Ok(status) if status.success() => {
++            tracing::info!("started {entry} from its desktop entry");
++            click_log(&format!("started {entry:?} from its desktop entry"));
++        }
++        Ok(status) => {
++            tracing::warn!(?status, "gtk-launch could not start {entry}");
++            click_log(&format!("gtk-launch could not start {entry:?}: {status}"));
++        }
++        Err(err) => {
++            tracing::warn!(?err, "could not run gtk-launch for {entry}");
++            click_log(&format!("could not run gtk-launch for {entry:?}: {err}"));
++        }
++    }
++}
++
+ /// Start focusing the window of `app` on a thread of its own; the notification daemon does not wait for it.
+-pub fn focus_app(app: String) {
++///
++/// When no window of the app is open, `desktop_entry` (the notification's desktop entry) starts the app from its
++/// desktop file, as its launcher does, so the click still brings the app up (Mesmerize, 31 Dec).
++pub fn focus_app(app: String, desktop_entry: Option<String>) {
+     if app.trim().is_empty() {
+         click_log(&format!("focus skipped: no app name for {app:?}"));
+         return;
+@@ -72,6 +100,11 @@ pub fn focus_app(app: String) {
+                 Err(err) => tracing::warn!(?err, "could not focus the window of {app}"),
+             }
+             click_log(&format!("focus of {app:?}: {result:?} after {took} ms"));
++            if matches!(result, Ok(false)) {
++                if let Some(entry) = &desktop_entry {
++                    launch_app(entry);
++                }
++            }
+         });
+     if let Err(err) = spawned {
+         tracing::error!(?err, "could not start the focus thread");
