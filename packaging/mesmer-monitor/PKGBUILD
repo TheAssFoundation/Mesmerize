@@ -3,7 +3,7 @@
 # takes the place of mesmerize-monitor.
 # Written with AI assistance (Claude).
 pkgname=mesmer-monitor
-pkgver=0.6.0
+pkgver=0.6.1
 pkgrel=1
 pkgdesc='System monitor in the colours of your desktop: programs, processor, graphics, memory, drives, network and every sensor'
 arch=(x86_64)
@@ -15,7 +15,7 @@ checkdepends=(desktop-file-utils)
 optdepends=('zensmu: limits, currents, voltages and memory timings on AMD Ryzen')
 options=(!lto !debug)
 # a local checkout instead: MESMER_MONITOR_REPO=file:///path
-_commit=f79b296abcf83d7261338b009ce51de99540e22d
+_commit=317e02edf09f96b8be135eacfc4734c904a4cfec
 source=("mesmer-monitor::git+${MESMER_MONITOR_REPO:-$url.git}#commit=$_commit")
 sha256sums=(SKIP)
 
