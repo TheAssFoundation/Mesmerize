@@ -1,6 +1,6 @@
 # Mesmerize session log
 
-## 2027-01-02 01:45 EST · MMODE: Mesmer Mode, jobs 0 to 4 (built and tested, NOT installed)
+## 2027-01-02 01:37 EST · MMODE: Mesmer Mode, jobs 0 to 4 (built and tested, NOT installed)
 - packaging/mesmer-mode 0.1.0 (service, command, GameMode's place), compositor patch wip/games (mz47), Settings > Games (0035, mz12), desktop-basics 0.1.3, tuning 0.3.1.
 - Install: `bash dist-local/mesmer-mode-install/install.sh`, then log out and in. Back: undo.sh there. install.sh refuses when somebody has put a newer compositor or Settings into the desktop package in the meantime: then repack on top (repack-hdr.sh) and write SHA256SUMS again.
 - Tests: packaging/mesmer-mode/README.md. VM: LOGINS=20 tests/vm/run.sh PACKAGES OUT as a desktop command in a capped scope. Private desktop: windows.sh, signal.sh (desktop commands), settings/run.sh (bash private_net).
