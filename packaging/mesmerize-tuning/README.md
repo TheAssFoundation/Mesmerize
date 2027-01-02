@@ -21,4 +21,9 @@ program that draws 144 pictures a second (28 Dec 2026, 20 seconds each):
 | two cores kept free for the desktop | 0.10 % | 0.06 ms | 127 |
 | the desktop first | 0.00 % | 0.06 ms | 313 |
 
-Games are not included: a game and a compile share as before.
+A game gets the same share, and cores of its own where there are two kinds, from `mesmer-mode`.
+
+## Split locks
+
+`kernel.split_lock_mitigate = 0`: the kernel slows programs down on purpose that lock memory across two cache lines, to protect the users
+of a shared server from each other. Some Windows games do that and stutter. It still writes a line in the log.

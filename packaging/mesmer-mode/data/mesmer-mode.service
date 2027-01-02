@@ -1,0 +1,19 @@
+[Unit]
+Description=Mesmer Mode: the game gets the best cores, everybody else gets out of the way
+Documentation=man:mesmer-mode(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=net.mesmerize.MesmerMode1
+ExecStart=/usr/bin/mesmer-mode service
+# however it ends, also with kill -9: systemd runs this, and everybody has all cores again
+ExecStopPost=/usr/bin/mesmer-mode put-back
+Restart=on-failure
+RestartSec=1
+# not among those it limits
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target

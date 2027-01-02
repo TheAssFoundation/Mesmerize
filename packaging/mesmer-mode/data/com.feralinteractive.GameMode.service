@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=com.feralinteractive.GameMode
+Exec=/bin/false
+SystemdService=mesmer-mode.service

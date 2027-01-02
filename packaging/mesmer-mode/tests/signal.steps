@@ -1,0 +1,24 @@
+# For bench/game.sh with DESKTOP: nobody starts the game with Mesmer Mode; the compositor says that it is one. See signal.sh.
+A=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value app.slice); G=${A%/app.slice}/mesmer.slice/mesmer-game.slice
+all=$(cat /sys/devices/system/cpu/online)
+others() { cat "$A/cpuset.cpus.effective"; }
+# only who is running: of a sleeping thread the kernel names the core it was on last
+ran() { for _ in $(seq 30); do for t in $(cat "$1/cgroup.threads" 2>/dev/null); do sed -n 's/.*) R /R /p' "/proc/$t/stat" 2>/dev/null | cut -d' ' -f37; done; sleep .05; done | sort -n | uniq | tr '\n' ' '; }
+{
+  for _ in $(seq 600); do [ "$(others)" != "$all" ] && break; sleep .1; done
+  echo "others limited $(ps -o etimes= -p "$pid" | tr -d ' ') s after the game's own process started"; sleep 8
+  echo "the compositor says:   $(DBUS_SESSION_BUS_ADDRESS=$BUS busctl --user get-property com.system76.CosmicComp /net/mesmerize/Games1 net.mesmerize.Games1 Windows)"
+  echo "the game is process $pid: $(tr '\0' ' ' < "/proc/$pid/cmdline" | cut -c1-120)"
+  s=$(ls -d "$G"/*.scope); echo "its group:             ${s##*/}, $(wc -l < "$s/cgroup.procs") processes, $(wc -l < "$s/cgroup.threads") threads"
+  echo "processes of it:       $(for p in $(cat "$s/cgroup.procs"); do cat "/proc/$p/comm"; done | sort | uniq -c | awk '{printf "%s%s, ", $2, ($1>1 ? " ×"$1 : "")}')"
+  echo "of its prefix, not there: $(for p in $(pgrep -u "$(id -u)"); do grep -qz "^STEAM_COMPAT_DATA_PATH=$WORK/prefix" "/proc/$p/environ" 2>/dev/null && ! grep -q mesmer-game "/proc/$p/cgroup" && tr '\n' ' ' < "/proc/$p/comm"; done)"
+  echo "its threads ran on:    $(ran "$s")"
+  echo "the others may use:    $(others)"
+  mesmer-mode status
+  env WAYLAND_DISPLAY="$P" mpv --no-config --really-quiet --idle --force-window=yes --ao=null --vo=wlshm --wayland-app-id=firefox & w=$!
+  sleep 7.5; echo "7 s with another window in front: others $(others), game $(cat "$s/cpuset.cpus.effective")"
+  kill $w; sleep .7; echo "0.7 s after closing it:          others $(others)"
+} > "$OUT/signal.txt" 2>&1
+shot end
+t=$(date +%s%N); kill -9 "$pid"; for _ in $(seq 5000); do [ "$(others)" = "$all" ] && break; sleep .001; done
+echo "kill -9 the game: others have $(others) after $((($(date +%s%N) - t) / 1000000)) ms" >> "$OUT/signal.txt"

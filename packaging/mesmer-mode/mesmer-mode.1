@@ -1,0 +1,57 @@
+.TH MESMER-MODE 1 2027-01-01 "Mesmerize"
+.SH NAME
+mesmer-mode \- the game gets the best cores, everybody else gets out of the way
+.SH SYNOPSIS
+.B mesmer-mode
+.I COMMAND
+.RI [ ARGUMENT ...]
+.br
+.B mesmer-mode status
+.br
+.B mesmer-mode put-back
+.SH DESCRIPTION
+On a processor whose halves have caches of different size (Ryzen X3D with two dies), a game runs on the half with the
+big cache, and your other programs run on the other half for as long as the game does. On any other processor nobody is
+moved; the game only goes first when everybody wants the processor at once.
+.PP
+With the Mesmerize desktop this starts by itself when a game is in front. Settings > Games switches it on and off, and has the
+choice of cores for each game.
+.PP
+When the game ends, crashes or is killed, everybody has all cores again. So they do when Mesmer Mode itself is killed.
+.SH COMMANDS
+.TP
+.IR COMMAND " ..."
+Starts a command as a game, with everything it will start itself. It starts also when Mesmer Mode cannot help.
+In Steam, as a launch option:
+.B mesmer-mode %command%
+.TP
+.B status
+Says what is running on which cores, as the kernel sees it.
+.TP
+.B put-back
+Gives everybody all cores back, now.
+.TP
+.B \-\- \fICOMMAND\fR
+For a command that is called like one of the words above.
+.SH FILES
+.TP
+.I /usr/lib/systemd/user/mesmer-mode.service
+The service. It runs as you, not as root.
+.TP
+.I ~/.config/mesmer-mode/settings.json
+What was chosen in Settings > Games.
+.TP
+.I ~/.local/state/mesmer-mode/games.json
+The games that were played, for the list in Settings.
+.TP
+.I $XDG_RUNTIME_DIR/mesmer-mode/before.json
+While others are limited: what they were allowed before.
+.SH NOTES
+Not limited: the desktop itself (compositor), the sound, and everything the system runs, such as virtual machines started by
+the system and programs of root.
+.PP
+.B gamemoderun
+from old launch options goes on working and does the same as
+.BR mesmer-mode .
+.SH SEE ALSO
+.BR systemd.resource-control (5)

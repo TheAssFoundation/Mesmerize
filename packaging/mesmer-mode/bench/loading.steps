@@ -1,0 +1,20 @@
+# For game.sh with DESKTOP: how long the game loads. From its start until the title says "Press any button", and from the click
+# on the save until the rooftop is there; then LOOK seconds on the rooftop. A picture counts as there when it is as close to the one in
+# $WORK/pictures as two pictures of the same scene are. REFERENCE=1 makes those pictures, with plain waiting.
+grab() { "$WORK/tools/grim/usr/bin/grim" -s 0.25 -t ppm - 2>/dev/null; }
+# the mean difference of two pictures, 0 to 255
+apart() { python3 -I -c 'import sys
+a, b = (open(f, "rb").read()[-3 * 320 * 180:] for f in sys.argv[1:])
+print(sum(abs(x - y) for x, y in zip(a, b)) // len(a) if len(a) == len(b) else 255)' "$1" "$2"; }
+# the compositor draws 1280x800, centres the game in it and gives it a title bar: everything is lower than in scene.steps
+now() { date +%s%N; }
+seen() { local t; for _ in $(seq 400); do t=$(now); grab > "$OUT/now.ppm"; [ "$(apart "$OUT/now.ppm" "$WORK/pictures/$1.ppm")" -le "$2" ] && { echo "$t"; return; }; sleep .1; done; echo 0; }
+mkdir -p "$WORK/pictures"; start=$(($(date +%s%N) - $(ps -o etimes= -p $game) * 1000000000))
+if [ -n "${REFERENCE:-}" ]; then
+  sleep 32; grab > "$WORK/pictures/title.ppm"; sleep 2; grab > "$OUT/title2.ppm"; echo "title against itself: $(apart "$WORK/pictures/title.ppm" "$OUT/title2.ppm")"
+else title=$(seen title "${CLOSE:-6}"); echo "title $(((title - start) / 1000000))" | tee "$OUT/loading"; sleep 3; fi
+key enter; sleep 2; click 645 619; sleep 3; key f; sleep 2; click 555 421; from=$(now)
+if [ -n "${REFERENCE:-}" ]; then
+  sleep 30; grab > "$WORK/pictures/rooftop.ppm"; sleep 3; grab > "$OUT/rooftop2.ppm"; echo "rooftop against itself: $(apart "$WORK/pictures/rooftop.ppm" "$OUT/rooftop2.ppm"), against the title: $(apart "$WORK/pictures/rooftop.ppm" "$WORK/pictures/title.ppm")"; shot rooftop
+else there=$(seen rooftop "${CLOSE:-6}"); echo "rooftop $(((there - from) / 1000000))" | tee -a "$OUT/loading"; shot rooftop; sleep 20; measure; fi
+where > "$OUT/where.txt"

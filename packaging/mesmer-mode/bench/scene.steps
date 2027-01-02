@@ -1,0 +1,8 @@
+# One minute on the rooftop at the start of the game.
+. "$HERE/walk.steps"
+shot start
+[ -n "${BEFORE:-}" ] && eval "$BEFORE"
+where > "$OUT/where.txt"
+measure
+where >> "$OUT/where.txt"
+shot end

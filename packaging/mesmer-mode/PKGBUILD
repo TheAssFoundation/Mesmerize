@@ -1,0 +1,73 @@
+# Mesmer Mode: the game gets the best cores, everybody else gets out of the way. See README.md.
+# It answers where GameMode answered, so it takes GameMode's place; GameMode's client library, which games link to, is built from
+# GameMode's own source (Feral Interactive and contributors, BSD-3-Clause) and is unchanged.
+# Written with AI assistance (Claude).
+pkgbase=mesmer-mode
+pkgname=(mesmer-mode lib32-mesmer-mode)
+pkgver=0.1.0
+pkgrel=1
+_gamemode=1.8.2
+pkgdesc='The game gets the best cores, everybody else gets out of the way, and when it ends everything goes back'
+arch=(x86_64)
+url=https://github.com/TheAssFoundation/Mesmerize
+license=(GPL-3.0-only BSD-3-Clause)
+makedepends=(cargo meson dbus lib32-dbus lib32-gcc-libs)
+options=(!lto !debug)
+source=("https://github.com/FeralInteractive/gamemode/releases/download/$_gamemode/gamemode-$_gamemode.tar.xz")
+sha256sums=(98cd1bcf6101c92fe87f974c7776af23c7e18f29ce6ecfe572b1c39dcde5c181)
+
+prepare() {
+  : "${MESMERIZE_REPO:?the Mesmerize checkout}"
+  rm -rf "$srcdir/mode"
+  mkdir "$srcdir/mode"
+  cp -r "$MESMERIZE_REPO"/packaging/mesmer-mode/{Cargo.toml,Cargo.lock,src,data,README.md,mesmer-mode.1} "$srcdir/mode"
+  cd mode
+  cargo fetch --locked
+}
+
+_library() { # FOLDER LIBDIR [options]
+  arch-meson "gamemode-$_gamemode" "$1" --libdir "$2" "${@:3}" -Dwith-sd-bus-provider=no-daemon -Dwith-examples=false -Dwith-util=false -Dwith-pam-renicing=false
+  meson compile -C "$1"
+}
+
+build() {
+  _library library lib
+  _library library32 lib32 --cross-file mode/data/lib32.ini
+  cd mode
+  cargo build --release --frozen
+}
+
+check() {
+  cd mode
+  cargo test --release --frozen
+}
+
+package_mesmer-mode() {
+  depends=(glibc libgcc systemd dbus sh)
+  optdepends=('mesmerize-tuning: lets your systemd hand out cores without root (Delegate=cpuset)'
+              'lib32-mesmer-mode: for 32-bit games that ask for GameMode themselves'
+              'power-profiles-daemon: full speed while a game is in front (or tuned-ppd)')
+  provides=("gamemode=$_gamemode" libgamemode.so libgamemodeauto.so)
+  conflicts=(gamemode)
+  meson install -C library --destdir "$pkgdir"
+  cd mode
+  install -Dm755 target/release/mesmer-mode data/gamemoderun -t "$pkgdir/usr/bin"
+  install -Dm644 data/mesmer{,-game}.slice data/mesmer-mode.service -t "$pkgdir/usr/lib/systemd/user"
+  install -d "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../mesmer-mode.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/"
+  install -Dm644 data/net.mesmerize.MesmerMode1.service data/com.feralinteractive.GameMode.service -t "$pkgdir/usr/share/dbus-1/services"
+  install -Dm644 mesmer-mode.1 -t "$pkgdir/usr/share/man/man1"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/mesmer-mode"
+  install -Dm644 "$srcdir/gamemode-$_gamemode/LICENSE.txt" "$pkgdir/usr/share/licenses/mesmer-mode/LICENSE.gamemode"
+}
+
+package_lib32-mesmer-mode() {
+  pkgdesc="GameMode's client library for 32-bit games, for Mesmer Mode"
+  license=(BSD-3-Clause)
+  depends=(mesmer-mode lib32-dbus lib32-glibc lib32-gcc-libs)
+  provides=("lib32-gamemode=$_gamemode" libgamemode.so libgamemodeauto.so)
+  conflicts=(lib32-gamemode)
+  meson install -C library32 --destdir "$pkgdir"
+  rm -r "$pkgdir/usr/include"
+  install -Dm644 "$srcdir/gamemode-$_gamemode/LICENSE.txt" "$pkgdir/usr/share/licenses/lib32-mesmer-mode/LICENSE.gamemode"
+}

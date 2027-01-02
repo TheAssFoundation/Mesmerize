@@ -1,0 +1,23 @@
+# For bench/game.sh: the promises of Mesmer Mode on the real processor, with a real game and a real kernel build.
+# KILL=game or KILL=mode says who gets kill -9 in the middle.
+. "$HERE/walk.steps"
+G=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value app.slice)
+build=$G/mesmer-bench-build.scope
+"$HERE/build-load.sh" start >/dev/null
+scope=/sys/fs/cgroup$(cut -d: -f3 "/proc/$pid/cgroup")
+# every running thread of a group: on which cores it is, looked at 30 times (of a sleeping one the kernel names the core it was on last)
+ran() { for _ in $(seq 30); do for t in $(cat "$1/cgroup.threads" 2>/dev/null); do sed -n 's/.*) R /R /p' "/proc/$t/stat" 2>/dev/null | cut -d' ' -f37; done; sleep .05; done | sort -n | uniq -c | awk '{printf "%s ", $2} END {print ""}'; }
+{
+  echo "the game's group: ${scope##*/}, cores $(cat "$scope/cpuset.cpus.effective"), $(wc -l < "$scope/cgroup.threads") threads, processes: $(for p in $(cat "$scope/cgroup.procs"); do cat /proc/$p/comm; done | sort | uniq -c | awk '{printf "%s%s ", $2, ($1>1 ? "×"$1 : "")}')"
+  echo "its threads ran on:    $(ran "$scope")"
+  echo "the compilers ran on:  $(ran "$build")"
+  echo "app.slice may use:     $(cat "$G/cpuset.cpus.effective")"
+  mesmer-mode status
+  t=$(date +%s%N)
+  case $KILL in game) kill -9 "$pid" ;; mode) kill -9 "$(systemctl --user show mesmer-mode -p MainPID --value)" ;; esac
+  for _ in $(seq 5000); do [ "$(cat "$G/cpuset.cpus.effective")" = 0-31 ] && break; sleep .001; done
+  echo "kill -9 the $KILL: after $((($(date +%s%N) - t) / 1000000)) ms app.slice may use $(cat "$G/cpuset.cpus.effective")"
+  sleep .5; echo "the compilers ran on:  $(ran "$build")"
+  [ -d "/proc/$pid" ] && echo "the game still runs, on $(cat "$scope/cpuset.cpus.effective")"
+} > "$OUT/promises.txt" 2>&1
+"$HERE/build-load.sh" stop

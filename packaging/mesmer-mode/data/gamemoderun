@@ -1,0 +1,6 @@
+#!/bin/sh
+# Start a command as a game. This used to be GameMode's; Mesmer Mode does it now, and old launch options go on working.
+# A game must start, with or without us.
+# shellcheck disable=SC2086 # GAMEMODERUNEXEC is a command with its arguments, as it was with GameMode
+command -v mesmer-mode > /dev/null && exec $GAMEMODERUNEXEC mesmer-mode -- "$@"
+exec $GAMEMODERUNEXEC "$@"

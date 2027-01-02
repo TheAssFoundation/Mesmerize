@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=net.mesmerize.MesmerMode1
+Exec=/bin/false
+SystemdService=mesmer-mode.service

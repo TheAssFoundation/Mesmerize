@@ -172,7 +172,8 @@ Running as the maintainer's daily session on COSMIC Epoch 1.12.0, built from the
 | `mesmerize-cosmic-terminal`, `mesmerize-readline` | 1:1.12.0.mz3, 8.3.6.mz1 | Desktop clipboard keys in the terminal; numbered command output |
 | [`mesmerize-update`](packaging/mesmerize-update) | 0.3.0 | Updates with every step visible: arch-update (unchanged) with a line, a spinner and the seconds for everything that takes time; also the wrapper all Mesmerize scripts use |
 | [`mesmerize-updater`](packaging/mesmerize-updater) | 0.1.0 | Updates in a window, in plain words, with an icon in the panel; finishes an update the power cut off. Arch only, not in a release yet |
-| [`mesmerize-desktop-basics`](packaging/mesmerize-desktop-basics) | 0.1.1 | Firewall (nothing from outside but Steam streaming on the home network), warnings about failing disks, news about firmware updates (never installed by itself), a password store for apps, GameMode |
+| [`mesmer-mode`](packaging/mesmer-mode) | 0.1.0 | The game gets the cores with the big cache and everybody else the others, by itself while a game is in front; takes the place of GameMode. With a compile running, a game went from 62 to 216 fps ([numbers](packaging/mesmer-mode#is-it-worth-it)). Not in a release yet |
+| [`mesmerize-desktop-basics`](packaging/mesmerize-desktop-basics) | 0.1.3 | Firewall (nothing from outside but Steam streaming on the home network), warnings about failing disks, news about firmware updates (never installed by itself), a password store for apps, Mesmer Mode |
 | [`mesmerize-canon-lbp`](packaging/mesmerize-canon-lbp) | 5.10 | Recipe for Canon's LBP printer driver, fetched from Canon |
 | [`mesmerize-lbp6030`](packaging/mesmerize-lbp6030) | 0.1.0 | Open driver for the Canon LBP6030/6040/6018L over USB, built on [lbp6030-printer-app](https://github.com/juliusneu/lbp6030-printer-app) by juliusneu (MIT) |
 

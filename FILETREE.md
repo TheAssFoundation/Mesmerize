@@ -132,8 +132,17 @@
 - `packaging/mesmerize-settings/`: Settings package (cosmic-hdr settings + our patches, linked from mesmerize-cosmic-hdr/cosmic-settings)
 - `packaging/mesmerize-artwork/`: wallpapers (PAINTINGS.tsv, crop.py), icon theme, theme bundles
 
+## Added 2027-01-02 (Mesmer Mode)
+- `packaging/mesmer-mode/`: the service and command (Rust), README with the numbers, man page
+  - `src/`: cores.rs (which cores have the big cache), family.rs (which processes belong to a game), mode.rs (the rules), systemd.rs (groups and limits), service.rs (bus, windows), gamemode.rs (GameMode's calls), comfort.rs (screen on, full speed), settings.rs (choices, games played)
+  - `data/`: units, bus names, gamemoderun, 32-bit build file
+  - `bench/`: run.sh (the table), loading.sh, game.sh, build-load.sh, table.py
+  - `tests/`: vm/run.sh (throwaway computer), windows.sh, signal.sh (real game), real.sh (real build, kill -9), settings/run.sh (the Games page)
+- `packaging/mesmerize-cosmic-hdr/wip/games/`: the compositor's signal; `cosmic-settings/0035`: the Games page
+- `dist-local/mesmer-mode-install/`: install.sh, undo.sh, root.sh, repack-hdr.sh, review.html (packages in new/ and before/, not in git)
+
 ## Added 2026-12-25 (desktop basics, mz23)
-- `packaging/mesmerize-desktop-basics/`: firewall ruleset and services, disk and firmware notices, password store at login, GameMode rule, test.sh (17 firewall cases)
+- `packaging/mesmerize-desktop-basics/`: firewall ruleset and services, disk and firmware notices, password store at login, test.sh (17 firewall cases)
 - `packaging/mesmerize-canon-lbp/PKGBUILD`: Canon LBP printer driver, fetched from Canon; `free-guard.c` ignores the driver's double free at the end of a job, `cnrsdrvsfp.wrapper` starts Canon's program with it, `test.sh` build check, `guest-test.sh` the installed driver in a guest
 - `packaging/mesmerize-lbp6030/`: open LBP6030 driver; `pdftolbp6030` CUPS filter, `.ppd` printer description, `.usb-quirks` reset after a job, `test.py` compares jobs with their documents (prints nothing)
 - `dist-local/lbp6030-open/`: `install.sh` (queue, two sheets, removes Canon's driver on a yes), `review.html`

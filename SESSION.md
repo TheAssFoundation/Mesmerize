@@ -1,5 +1,13 @@
 # Mesmerize session log
 
+## 2027-01-02 01:45 EST · MMODE: Mesmer Mode, jobs 0 to 4 (built and tested, NOT installed)
+- packaging/mesmer-mode 0.1.0 (service, command, GameMode's place), compositor patch wip/games (mz47), Settings > Games (0035, mz12), desktop-basics 0.1.3, tuning 0.3.1.
+- Install: `bash dist-local/mesmer-mode-install/install.sh`, then log out and in. Back: undo.sh there. install.sh refuses when somebody has put a newer compositor or Settings into the desktop package in the meantime: then repack on top (repack-hdr.sh) and write SHA256SUMS again.
+- Tests: packaging/mesmer-mode/README.md. VM: LOGINS=20 tests/vm/run.sh PACKAGES OUT as a desktop command in a capped scope. Private desktop: windows.sh, signal.sh (desktop commands), settings/run.sh (bash private_net).
+- Learned: a scope needs Delegate=true for its game to keep its own groups; libcosmic's dropdowns and switches have no names for a screen reader, buttons do; the CachyOS build of a package in pacman's cache does not install here any more, the undo uses Arch's own.
+- Committed here but not pushed: Settings 0035 and wip/games, because they stand on the Backups page (0034) and readable-tabs, which are not pushed either.
+- Next: owner installs; then MMODE-DONE with the owner there; then LINEICON.
+
 ## 2027-01-01 14:05 EST · FILES37: view and sort buttons, and a limit for the trash (Files mz9, desktop 1.74)
 - packaging/mesmerize-cosmic-files/0007: header_menu in src/menu.rs (shared with the dialogs), src/trash/trim.rs, two settings (trash_auto, trash_min_free). Timer mesmerize-trash.timer; what it deleted: journalctl --user -u mesmerize-trash.
 - It adds up the sizes of what it deletes and never asks the drive again in the same run: btrfs reports freed room late. Unreadable settings = nothing is deleted.

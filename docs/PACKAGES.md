@@ -15,7 +15,8 @@ Commands have a man page (`man NAME`) and `--help` where they take options. Pack
 | mesmerize-updater | The window and the panel icon for updates (not in a release yet). | `mesmerize-updater`; `/usr/lib/mesmerize-updater/updaterd decisions` (man page) |
 | mesmerize-lbp6030 | Printer driver for Canon LBP6030/6040/6018L laser printers over USB. | `pdftolbp6030`, a CUPS filter run by CUPS, not by you (man page) |
 | mesmerize-tuning | Settings for plain Arch: compressed swap in RAM, memory and disk behaviour, NTSYNC, file limits, out-of-memory handling, audio priorities. | none (settings only) |
-| mesmerize-desktop-basics | Firewall, disk-health and firmware notifications, the password store for apps, GameMode. | none (background services) |
+| mesmerize-desktop-basics | Firewall, disk-health and firmware notifications, the password store for apps; brings Mesmer Mode. | none (background services) |
+| mesmer-mode, lib32-mesmer-mode | The game gets the best cores and everybody else gets out of the way, by itself while a game is in front (not in a release yet). Takes the place of gamemode and lib32-gamemode. | `mesmer-mode` (man page), `gamemoderun`; Settings > Games |
 | mesmerize-readline | GNU readline with Ctrl+V as the terminal's paste key instead of quoted-insert. | none (library) |
 | mesmerize-edid-type7 | EDID patch: reads the CTA-861 Type VII timings for 144 Hz and 288 Hz on HDMI 2.1 TVs. | none (kernel patch) |
 | linux-tv-144hz | The Linux 7.4 kernel with the Type VII timing fix for 144 Hz HDMI TVs (unofficial). | none (kernel) |

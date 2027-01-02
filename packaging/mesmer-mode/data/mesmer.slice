@@ -1,0 +1,8 @@
+[Unit]
+Description=Games (Mesmer Mode)
+Documentation=man:mesmer-mode(1)
+
+# systemd reads the dash in mesmer-game.slice as "inside mesmer.slice", so this is the group that competes with
+# app.slice (100) for the processor. As much as the desktop itself gets.
+[Slice]
+CPUWeight=1000

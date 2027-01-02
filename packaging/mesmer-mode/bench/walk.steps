@@ -1,0 +1,7 @@
+# The rooftop at the start of the game, looking over the city: title, Continue, load the save, stand still.
+sleep "${TITLE:-32}"
+key enter; sleep 2
+click 645 543; sleep 3
+key f; sleep 2
+click 555 381
+sleep "${SETTLE:-25}"
